@@ -14,7 +14,9 @@ vintia/
 │  ├─ admin/        # Panel del personal (React + Vite, PWA)
 │  └─ customer/     # App del cliente por QR (React + Vite, mobile-first, PWA)
 ├─ packages/
-│  └─ shared/       # Enums, constantes, tipos y esquemas Zod compartidos
+│  └─ shared/       # Enums, constantes, permisos, tipos y esquemas Zod compartidos
+├─ docs/
+│  └─ permisos.md   # Árbol de permisos y correspondencia con rutas y endpoints
 ├─ docker-compose.yml
 ├─ tsconfig.base.json
 └─ .env.example
@@ -49,7 +51,11 @@ pnpm prisma:generate
 pnpm prisma:validate
 pnpm db:deploy
 
-# 5. API
+# 5. Datos iniciales (local principal, permisos, rol Administrador y usuario inicial)
+#    El correo y la contraseña del administrador salen de SEED_ADMIN_* en .env
+pnpm db:seed
+
+# 6. API
 pnpm dev:api          # http://localhost:3000/api/health
 ```
 
@@ -91,7 +97,27 @@ Incluido:
 - **Fechas:** se guardan en UTC; la visualización y los turnos usan `America/Lima`.
 - **Montos:** siempre `Decimal`, nunca `Float`.
 
+## Fase 2 — Árbol de permisos
+
+Incluido:
+
+- Catálogo de permisos en `packages/shared/src/permissions.ts`:
+  - `PERMISSIONS`: claves hoja tipadas (`PermissionKey`) agrupadas por módulo.
+  - `PERMISSION_TREE`: árbol completo con módulos, submódulos y acciones.
+  - Helpers `flattenPermissionTree()`, `PERMISSION_LEAF_KEYS` e `isPermissionKey()`.
+- Permisos de **Marcas** (`inventario.marcas.ver`, `inventario.marcas.gestionar`) sumados al árbol.
+- Correspondencia permiso ↔ ruta del frontend ↔ endpoint del backend en `docs/permisos.md`.
+- Seed idempotente en `apps/api/prisma/seed.ts` (`pnpm db:seed`):
+  - Local principal (`Branch`) y `LocalSettings` por defecto (IGV 18%, PEN, `America/Lima`).
+  - Todos los nodos de permisos en `Permission` (padres e hijos).
+  - Rol de sistema **Administrador** (`isSystem = true`) con todas las hojas en `RolePermission`.
+  - Usuario inicial desde `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` y `SEED_ADMIN_NAME`,
+    con contraseña hasheada con argon2id y vínculo `UserBranch` al local principal.
+- El seed es seguro de re-ejecutar: actualiza permisos y el rol de sistema, y no cambia la
+  contraseña de un usuario inicial que ya exista.
+
 ## Siguiente fase
 
-**Fase 2 — Árbol de permisos:** árbol inicial completo, correspondencia con rutas y endpoints,
-seed del rol Administrador de sistema y usuario inicial.
+**Fase 3 — Backend núcleo:** auth (JWT + refresh), módulo de roles y permisos (Guard +
+decorador + caché + evento `permissions.updated`), `ActivityLog` con listener de eventos de
+dominio, `IdempotencyKey` y asistencia/turnos.

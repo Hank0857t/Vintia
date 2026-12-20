@@ -1,0 +1,210 @@
+import { PrismaClient } from '@prisma/client';
+import argon2 from 'argon2';
+import {
+  PERMISSION_LEAF_KEYS,
+  SYSTEM_ROLE_ADMIN,
+  flattenPermissionTree,
+} from '@vintia/shared';
+
+const prisma = new PrismaClient();
+
+const DEFAULT_BRANCH_NAME = 'Local principal';
+
+function requireEnv(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    throw new Error(`Falta la variable de entorno ${name}. Revisa tu archivo .env.`);
+  }
+  return value;
+}
+
+/**
+ * Local principal (multi-local listo desde la Fase 1) y su configuración.
+ * Idempotente: si ya existe un local con ese nombre, lo reutiliza.
+ */
+async function seedBranchAndSettings(): Promise<{ id: number; name: string }> {
+  const existing = await prisma.branch.findFirst({
+    where: { name: DEFAULT_BRANCH_NAME },
+  });
+
+  const branch =
+    existing ??
+    (await prisma.branch.create({
+      data: {
+        name: DEFAULT_BRANCH_NAME,
+        timezone: 'America/Lima',
+        currency: 'PEN',
+        isActive: true,
+      },
+    }));
+
+  await prisma.localSettings.upsert({
+    where: { branchId: branch.id },
+    update: {},
+    create: {
+      branchId: branch.id,
+      businessName: 'Vintia',
+      taxRate: 18,
+      currency: 'PEN',
+    },
+  });
+
+  return { id: branch.id, name: branch.name };
+}
+
+/**
+ * Vuelca el árbol de permisos de `@vintia/shared` a la tabla `Permission`.
+ * Recorre en preorden para que el padre exista antes que sus hijos.
+ */
+async function seedPermissions(): Promise<{
+  idByKey: Map<string, number>;
+  totalNodes: number;
+  totalLeaves: number;
+}> {
+  const nodes = flattenPermissionTree();
+  const idByKey = new Map<string, number>();
+
+  for (const node of nodes) {
+    const parentId = node.parentKey ? (idByKey.get(node.parentKey) ?? null) : null;
+
+    if (node.parentKey && parentId === null) {
+      throw new Error(`El nodo de permiso "${node.key}" referencia un padre inexistente.`);
+    }
+
+    const permission = await prisma.permission.upsert({
+      where: { key: node.key },
+      update: {
+        name: node.name,
+        parentId,
+        sortOrder: node.sortOrder,
+      },
+      create: {
+        key: node.key,
+        name: node.name,
+        parentId,
+        sortOrder: node.sortOrder,
+      },
+    });
+
+    idByKey.set(node.key, permission.id);
+  }
+
+  return {
+    idByKey,
+    totalNodes: nodes.length,
+    totalLeaves: nodes.filter((node) => node.isLeaf).length,
+  };
+}
+
+/**
+ * Rol de sistema "Administrador": no se edita ni elimina desde la interfaz.
+ * Siempre recibe todas las hojas del árbol, incluidas las nuevas que se
+ * agreguen en el futuro (al volver a ejecutar el seed).
+ */
+async function seedAdminRole(permissionIdsByKey: Map<string, number>): Promise<{ id: number }> {
+  const role = await prisma.role.upsert({
+    where: { name: SYSTEM_ROLE_ADMIN },
+    update: {
+      isSystem: true,
+      description: 'Acceso total al sistema. Rol de sistema no editable.',
+    },
+    create: {
+      name: SYSTEM_ROLE_ADMIN,
+      isSystem: true,
+      description: 'Acceso total al sistema. Rol de sistema no editable.',
+    },
+  });
+
+  const permissionIds = PERMISSION_LEAF_KEYS.map((key) => {
+    const id = permissionIdsByKey.get(key);
+    if (id === undefined) {
+      throw new Error(`No se encontró el permiso hoja "${key}" durante el seed.`);
+    }
+    return id;
+  });
+
+  await prisma.$transaction([
+    prisma.rolePermission.deleteMany({ where: { roleId: role.id } }),
+    prisma.rolePermission.createMany({
+      data: permissionIds.map((permissionId) => ({ roleId: role.id, permissionId })),
+      skipDuplicates: true,
+    }),
+  ]);
+
+  return { id: role.id };
+}
+
+/**
+ * Usuario inicial con rol Administrador y vínculo al local principal.
+ * Si el usuario ya existe no se sobrescribe su contraseña (evita resetearla
+ * accidentalmente al volver a correr el seed).
+ */
+async function seedAdminUser(branchId: number, adminRoleId: number): Promise<string> {
+  const email = requireEnv('SEED_ADMIN_EMAIL').toLowerCase();
+  const password = requireEnv('SEED_ADMIN_PASSWORD');
+  const name = process.env.SEED_ADMIN_NAME?.trim() || 'Administrador';
+
+  const existing = await prisma.user.findUnique({ where: { email } });
+
+  let userId: number;
+
+  if (existing) {
+    const updated = await prisma.user.update({
+      where: { id: existing.id },
+      data: { roleId: adminRoleId, isActive: true },
+    });
+    userId = updated.id;
+    console.log(`  · El usuario inicial ${email} ya existía; se conservó su contraseña.`);
+  } else {
+    if (password.length < 8) {
+      throw new Error('SEED_ADMIN_PASSWORD debe tener al menos 8 caracteres.');
+    }
+    const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
+    const created = await prisma.user.create({
+      data: {
+        email,
+        name,
+        passwordHash,
+        roleId: adminRoleId,
+        isActive: true,
+      },
+    });
+    userId = created.id;
+    console.log(`  · Usuario inicial creado: ${email}`);
+  }
+
+  await prisma.userBranch.upsert({
+    where: { userId_branchId: { userId, branchId } },
+    update: { isDefault: true },
+    create: { userId, branchId, isDefault: true },
+  });
+
+  return email;
+}
+
+async function main(): Promise<void> {
+  console.log('Sembrando datos iniciales de Vintia...');
+
+  const branch = await seedBranchAndSettings();
+  console.log(`  · Local: ${branch.name} (id=${branch.id})`);
+
+  const { idByKey, totalNodes, totalLeaves } = await seedPermissions();
+  console.log(`  · Permisos: ${totalNodes} nodos (${totalLeaves} hojas de acción)`);
+
+  const adminRole = await seedAdminRole(idByKey);
+  console.log(`  · Rol de sistema "${SYSTEM_ROLE_ADMIN}" (id=${adminRole.id}) con ${PERMISSION_LEAF_KEYS.length} permisos`);
+
+  const adminEmail = await seedAdminUser(branch.id, adminRole.id);
+  console.log(`  · Usuario administrador: ${adminEmail}`);
+
+  console.log('Seed completado correctamente.');
+}
+
+main()
+  .catch((error: unknown) => {
+    console.error('Error durante el seed:', error);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    void prisma.$disconnect();
+  });

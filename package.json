@@ -19,6 +19,7 @@
     "prisma:generate": "pnpm --filter @vintia/api prisma:generate",
     "db:migrate": "pnpm --filter @vintia/api db:migrate",
     "db:deploy": "pnpm --filter @vintia/api db:deploy",
-    "db:studio": "pnpm --filter @vintia/api db:studio"
+    "db:studio": "pnpm --filter @vintia/api db:studio",
+    "db:seed": "pnpm --filter @vintia/shared build && pnpm --filter @vintia/api db:seed"
   }
 }
