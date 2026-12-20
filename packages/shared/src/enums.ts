@@ -102,3 +102,31 @@ export const PurchaseStatus = {
   ANULADA: 'ANULADA',
 } as const;
 export type PurchaseStatus = (typeof PurchaseStatus)[keyof typeof PurchaseStatus];
+
+/** Tipo de documento de identidad o fiscal (personas y empresas). */
+export const DocumentType = {
+  DNI: 'DNI',
+  RUC: 'RUC',
+  CE: 'CE',
+  PASAPORTE: 'PASAPORTE',
+} as const;
+export type DocumentType = (typeof DocumentType)[keyof typeof DocumentType];
+
+/** Tipo de comprobante electrónico que emitirá el módulo de facturación. */
+export const BillingDocumentType = {
+  BOLETA: 'BOLETA',
+  FACTURA: 'FACTURA',
+  NOTA_CREDITO: 'NOTA_CREDITO',
+  NOTA_DEBITO: 'NOTA_DEBITO',
+} as const;
+export type BillingDocumentType = (typeof BillingDocumentType)[keyof typeof BillingDocumentType];
+
+/** Ciclo de vida de un comprobante electrónico. */
+export const BillingDocumentStatus = {
+  PENDIENTE: 'PENDIENTE',
+  EN_PROCESO: 'EN_PROCESO',
+  ACEPTADO: 'ACEPTADO',
+  RECHAZADO: 'RECHAZADO',
+  ANULADO: 'ANULADO',
+} as const;
+export type BillingDocumentStatus = (typeof BillingDocumentStatus)[keyof typeof BillingDocumentStatus];
