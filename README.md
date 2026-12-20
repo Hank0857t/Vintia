@@ -161,6 +161,39 @@ Incluido:
 - **Fuera de alcance en esta fase:** PIN personal y geolocalización (el esquema aprobado no
   tiene columnas para ellos); no hubo cambios en `schema.prisma`.
 
+## Bases para facturación electrónica y consulta DNI
+
+Se dejaron preparadas antes de la Fase 4 (migración aditiva
+`20261220000000_bases_facturacion_electronica`; el MVP sigue sin facturación electrónica):
+
+- **Enums** `DocumentType` (`DNI`, `RUC`, `CE`, `PASAPORTE`), `BillingDocumentType`
+  (`BOLETA`, `FACTURA`, `NOTA_CREDITO`, `NOTA_DEBITO`) y `BillingDocumentStatus`
+  (`PENDIENTE`, `EN_PROCESO`, `ACEPTADO`, `RECHAZADO`, `ANULADO`), también en `@vintia/shared`.
+- **IGV por producto e ítem:** `Product.priceIncludesIgv` (por defecto `true`) y
+  `Product.taxRate` (18 % por defecto). `OrderItem` copia al vender `taxRate`,
+  `priceIncludesIgv`, `taxableBase`, `igvAmount` y `lineTotal`, de modo que el comprobante
+  se calcule con el precio y la tasa de ese momento.
+- **Personal con documento:** `User.documentType` y `User.documentNumber` (opcionales, únicos
+  por tipo+número). La consulta DNI se conectará con una interfaz `IdentityLookupProvider`
+  y reutilizará los datos guardados; nunca bloqueará una venta.
+- **Clientes:** `Customer` (documento único, nombre, dirección, correo y teléfono) y
+  `Check.customerId?`. Los comensales del QR siguen siendo `Guest` anónimos; el documento
+  solo se pide cuando se requiere comprobante.
+- **Datos fiscales del emisor:** `LocalSettings.tradeName`, `taxId` (RUC) y `fiscalAddress`.
+- **Series por local:** `DocumentSeries` (`branchId`, `documentType`, `serie`, `nextNumber`).
+  El seed crea `B001` (boletas) y `F001` (facturas) para el local principal sin reiniciar
+  correlativos existentes.
+- **Comprobantes:** `BillingDocument` guarda tipo, serie, número, estado, `checkId?`,
+  `customerId?`, copia del cliente y del emisor, totales desglosados (`taxableBase`,
+  `exemptAmount`, `igvAmount`, `total`), respuesta del proveedor (`provider`, `externalId`,
+  `providerResponse`, `pdfUrl`, `xmlUrl`, `cdrCode`, `errorMessage`, `retryCount`) y
+  referencia al comprobante original para notas de crédito/débito. Sus líneas viven en
+  `BillingDocumentItem` como snapshot inmutable.
+- **Pendiente para cuando se implemente `billing`:** interfaces `InvoiceProvider` e
+  `IdentityLookupProvider`, módulo `billing`, cola de reintentos (BullMQ/Redis), permisos de
+  facturación, pantalla de comprobantes y envío al cliente. El evento `check.paid` se
+  emitirá en la Fase 4 al cobrar una cuenta, dentro de la misma transacción.
+
 ## Siguiente fase
 
 **Fase 4 — Backend de negocio:** inventario, caja, mesas/sesiones/cuentas y pedidos, cada
