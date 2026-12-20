@@ -13,9 +13,7 @@
     "incremental": true,
     "removeComments": true,
     "baseUrl": "./",
-    "paths": {
-      "@vintia/shared": ["../../packages/shared/src/index.ts"]
-    }
+    "paths": {}
   },
   "include": ["src/**/*.ts"],
   "exclude": ["node_modules", "dist"]
