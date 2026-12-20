@@ -1,6 +1,7 @@
 # Permisos de Vintia — árbol y correspondencia
 
-Este documento es la referencia de la **Fase 2**. Las claves viven en
+Este documento es la referencia de la **Fase 2** (árbol de permisos y correspondencia) y del
+contrato de endpoints que implementa la **Fase 3**. Las claves viven en
 `packages/shared/src/permissions.ts` (`PERMISSIONS`, `PERMISSION_TREE`), que es la
 fuente de verdad tanto para el seed como para el backend y el frontend.
 
@@ -11,8 +12,9 @@ fuente de verdad tanto para el seed como para el backend y el frontend.
   y responde `403` si falta. En el frontend las rutas y botones se ocultan con las mismas
   claves, pero la seguridad real está en el backend.
 
-> Los endpoints listados son el contrato previsto para las fases 3 y 4. Si alguno cambia
-> al implementarlo, se actualiza este documento y `apps/api/prisma/seed.ts` no requiere
+> Los endpoints de asistencia, turnos, usuarios, roles y autenticación ya están implementados
+> (Fase 3). Los del resto de módulos son el contrato previsto para fases posteriores. Si alguno
+> cambia al implementarlo, se actualiza este documento; `apps/api/prisma/seed.ts` no requiere
 > cambios mientras las claves hoja se mantengan.
 
 ## Rutas del panel (planificadas para la Fase 5)
@@ -116,12 +118,12 @@ ocultan cada botón con `<Can permission="...">` / `usePermissions().can(...)`.
 
 | Permiso | Dónde se usa en el frontend | Endpoints protegidos |
 |---|---|---|
-| `asistencia.marcar` | Botones «Iniciar turno», «Salir a descanso», «Volver» y «Terminar turno» en `/asistencia/mi` | `POST /api/asistencia/entrada`, `/descanso/iniciar`, `/descanso/terminar`, `/salida` |
+| `asistencia.marcar` | Botones «Iniciar turno», «Salir a descanso», «Volver» y «Terminar turno» en `/asistencia/mi` | `POST /api/asistencia/entrada`, `/descanso/iniciar`, `/descanso/terminar`, `/salida` (idempotentes; cuerpo opcional, método `APP` por defecto) |
 | `asistencia.ver_propia` | Ruta `/asistencia/mi` e historial propio | `GET /api/asistencia/mia` |
-| `asistencia.ver_todos` | Ruta `/asistencia` (en vivo, reporte y pendientes de revisión) | `GET /api/asistencia`, `GET /api/asistencia/en-turno`, `GET /api/asistencia/reporte` |
-| `asistencia.corregir` | Acción «Corregir» (con motivo) en `/asistencia` | `PATCH /api/asistencia/:id/corregir` |
-| `asistencia.exportar` | Botón «Exportar» en `/asistencia` | `GET /api/asistencia/exportar` |
-| `turnos.gestionar` | Ruta `/turnos` (calendario semanal) | `GET /api/turnos`, `POST /api/turnos`, `PATCH /api/turnos/:id`, `DELETE /api/turnos/:id` |
+| `asistencia.ver_todos` | Ruta `/asistencia` (en vivo, reporte y pendientes de revisión) y pantalla del local del QR | `GET /api/asistencia`, `GET /api/asistencia/en-turno`, `GET /api/asistencia/reporte`, `GET /api/asistencia/qr` |
+| `asistencia.corregir` | Acción «Corregir» (con motivo) en `/asistencia` y marcación manual por un supervisor | `PATCH /api/asistencia/:id/corregir`; `POST /api/asistencia/{entrada,salida}` con `method: "MANUAL"` + `userId` + `note` |
+| `asistencia.exportar` | Botón «Exportar» en `/asistencia` | `GET /api/asistencia/exportar` (CSV UTF-8 con BOM) |
+| `turnos.gestionar` | Ruta `/turnos` (calendario semanal) | `GET /api/turnos`, `GET /api/turnos/:id`, `POST /api/turnos`, `PATCH /api/turnos/:id`, `DELETE /api/turnos/:id` |
 
 ### Historial
 
@@ -148,7 +150,47 @@ ocultan cada botón con `<Can permission="...">` / `usePermissions().can(...)`.
 ### Endpoints sin permiso específico (autenticados)
 
 - `GET /api/health` — público.
-- `POST /api/auth/login`, `POST /api/auth/refresh` — públicos (con rate limiting).
+- `POST /api/auth/login` (10 intentos/min por IP; 5 fallos bloquean la cuenta 15 min),
+  `POST /api/auth/refresh` (30/min; rota el refresh token y detecta reutilización) — públicos.
 - `POST /api/auth/logout`, `GET /api/auth/me` — requieren JWT del personal.
-- `GET/PUT /api/guias/progreso` — cada usuario gestiona su propio avance de guías.
-- `GET /api/notificaciones/estado` y suscripción Web Push — requieren JWT del personal.
+- `GET/PUT /api/guias/progreso` — cada usuario gestiona su propio avance de guías (fases posteriores).
+- `GET /api/notificaciones/estado` y suscripción Web Push — requieren JWT del personal (fases posteriores).
+
+## Convenciones de la API implementadas en la Fase 3
+
+- **Autenticación:** `Authorization: Bearer <accessToken>` (JWT de 15 min por defecto).
+  `JwtAuthGuard` global verifica el token y recarga usuario y rol desde la base en cada
+  petición: una desactivación o cambio de rol surte efecto inmediato. `refreshToken`
+  (7 días por defecto) se guarda hasheado (SHA-256) en `RefreshToken` y rota en cada uso.
+- **Local de la petición:** cabecera opcional `X-Branch-Id`; si no se envía se usa el local
+  por defecto del usuario. Un local no asignado responde `403`.
+- **Permisos:** `PermissionsGuard` global compara `@RequirePermissions(...)` con los permisos
+  efectivos del rol. La caché en memoria por `roleId` se invalida al crear, editar o eliminar
+  roles; el rol de sistema (`isSystem`) siempre tiene todas las hojas.
+- **Tiempo real:** al editar/eliminar un rol o cambiar el rol de un usuario se emite
+  `permissions.updated` por socket.io en el mismo servidor HTTP (`{ roleId?, userId?, reason, updatedAt }`).
+  La autenticación de sockets y las salas por área llegan en la Fase 6.
+- **Idempotencia:** toda acción de escritura del personal (`POST`, `PATCH`, `DELETE` de
+  usuarios, roles, turnos, asistencia y correcciones) exige `Idempotency-Key` (8–128
+  caracteres). La primera solicitud guarda estado y cuerpo de la respuesta; un reintento con
+  la misma clave y misma solicitud devuelve exactamente esa respuesta sin reejecutar. La
+  misma clave con otra solicitud responde `409`. Las claves vencen a las 24 h.
+- **Validación:** Zod con `ZodValidationPipe` usando los esquemas de `@vintia/shared`. Un
+  cuerpo/query inválido responde `400` con `details: [{ path, message }]`.
+- **Asistencia:** `workDate` es el día de negocio en la zona horaria del local
+  (`America/Lima`). Métodos: `APP` y `QR` (código rotativo de 6 dígitos derivado con HMAC
+  de `ATTENDANCE_QR_SECRET`, mostrado por `GET /api/asistencia/qr` y validado contra la
+  franja actual y la anterior) solo para el propio usuario y si el método está en
+  `LocalSettings.activeClockMethods`; `MANUAL` requiere `asistencia.corregir`, `userId` y
+  motivo. `AUTO` solo lo asigna el cierre automático. Al iniciar turno, descansar, volver o
+  salir se emite `attendance.duty.changed` (lo consumirá notificaciones en la Fase 6).
+  El cron de cada minuto cierra a la hora de fin programada las asistencias abiertas cuyo
+  turno ya venció más `autoCloseToleranceMinutes` y las deja en `PENDING_REVIEW` con
+  `outMethod = AUTO`. PIN personal y geolocalización no se implementan porque no existen
+  columnas para ellos en el esquema aprobado.
+- **Historial:** las operaciones de asistencia (entrada, salida, descansos, corrección y
+  cierre automático) escriben `ActivityLog` en la misma transacción; login, logout, roles,
+  usuarios y turnos se registran mediante eventos de dominio. `ActivityLog` es solo de
+  inserción y su consulta/exportación llega con el módulo de Historial.
+- **Límite general:** 120 peticiones por minuto y por IP (además de los límites propios de
+  login y refresh). Cabeceras de seguridad con `helmet` y CORS restringido a `CORS_ORIGINS`.

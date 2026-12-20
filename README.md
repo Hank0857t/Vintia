@@ -36,7 +36,8 @@ vintia/
 pnpm install
 
 # 2. Variables de entorno
-#    Copia .env.example a .env y ajusta los secretos.
+#    Copia .env.example a .env y ajusta los secretos (JWT_ACCESS_SECRET, JWT_REFRESH_SECRET,
+#    JWT_GUEST_SECRET y ATTENDANCE_QR_SECRET: mínimo 16 caracteres, largos y aleatorios).
 cp .env.example .env
 
 # 3. Crear la base de datos (si no existe) en tu PostgreSQL local.
@@ -116,8 +117,51 @@ Incluido:
 - El seed es seguro de re-ejecutar: actualiza permisos y el rol de sistema, y no cambia la
   contraseña de un usuario inicial que ya exista.
 
+## Fase 3 — Backend núcleo
+
+Incluido:
+
+- **Autenticación (`/api/auth`)**: login con correo/contraseña (argon2id), JWT de acceso de
+  corta duración (15 min por defecto) y refresh token de 7 días con **rotación y revocación**
+  (se guarda su hash SHA-256 en `RefreshToken`). Reutilizar un refresh ya rotado revoca todas
+  las sesiones del usuario. `POST /logout`, `GET /me` (perfil, local, rol y permisos),
+  bloqueo temporal de 15 min tras 5 intentos fallidos y límites de peticiones
+  (login 10/min, refresh 30/min, general 120/min por IP).
+- **Control de acceso en el backend**: `JwtAuthGuard` y `PermissionsGuard` globales,
+  `@Public()`, `@RequirePermissions(...)` y `@CurrentUser()`. Recarga usuario y rol en cada
+  petición y cachea los permisos por rol invalidando la caché al crear, editar o eliminar
+  roles o cambiar el rol de un usuario. Cabecera opcional `X-Branch-Id` (403 si el local no
+  está asignado). `helmet` y CORS restringido a `CORS_ORIGINS`.
+- **Roles, permisos y usuarios**: CRUD de roles con árbol de permisos validado, árbol de
+  permisos (`GET /api/permisos`), CRUD de usuarios con locales, rol, área y contraseña,
+  desactivación (sin poder autodesactivarse ni cambiarse el rol o dejar el sistema sin
+  administradores activos).
+- **Evento `permissions.updated`** emitido por socket.io en el mismo servidor HTTP al editar
+  o eliminar un rol o cambiar el rol de un usuario.
+- **Idempotencia**: interceptor global y `@Idempotent()` con cabecera obligatoria
+  `Idempotency-Key` en las escrituras del personal. Guarda estado y cuerpo de la respuesta
+  24 h: el reintento devuelve la misma respuesta, la misma clave con otro cuerpo responde
+  `409` y un fallo libera la reserva.
+- **Validación**: `ZodValidationPipe` con los esquemas de `@vintia/shared/src/schemas.ts`;
+  los errores responden `400` con `details: [{ path, message }]`.
+- **ActivityLog**: `ActivityService` y listener de eventos de dominio (login, fallos, logout,
+  usuarios, roles, turnos). En asistencia se escribe en la misma transacción que el cambio.
+- **Turnos (`/api/turnos`)**: CRUD con validación de empleado activo del local, turnos que
+  cruzan medianoche sin solaparse, bloqueo de cambios/eliminación si hay asistencias ligadas.
+- **Asistencia (`/api/asistencia`)**: entrada, salida, descanso y vuelta idempotentes;
+  `workDate` como día de negocio en la zona horaria del local. Métodos: `APP`, `QR` (código
+  rotativo de 6 dígitos derivado con HMAC de `ATTENDANCE_QR_SECRET`, pantalla en
+  `GET /api/asistencia/qr`) y `MANUAL` de supervisor con motivo. Cierre automático cada
+  minuto de las asistencias abiertas al terminar el turno más la tolerancia, dejándolas en
+  `PENDING_REVIEW` con `outMethod = AUTO`. Correcciones con motivo y auditoría, vista
+  «quién está de turno», reporte (horas, tardanzas, faltas, pendientes) y exportación CSV.
+- **Eventos de dominio** nuevos: `attendance.duty.changed` (al iniciar turno, descanso,
+  vuelta y salida) y `permissions.updated` (WebSocket). El contrato de endpoints y permisos
+  está en `docs/permisos.md`.
+- **Fuera de alcance en esta fase:** PIN personal y geolocalización (el esquema aprobado no
+  tiene columnas para ellos); no hubo cambios en `schema.prisma`.
+
 ## Siguiente fase
 
-**Fase 3 — Backend núcleo:** auth (JWT + refresh), módulo de roles y permisos (Guard +
-decorador + caché + evento `permissions.updated`), `ActivityLog` con listener de eventos de
-dominio, `IdempotencyKey` y asistencia/turnos.
+**Fase 4 — Backend de negocio:** inventario, caja, mesas/sesiones/cuentas y pedidos, cada
+módulo escribiendo en `ActivityLog` desde su nacimiento.
