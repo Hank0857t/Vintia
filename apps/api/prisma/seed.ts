@@ -10,6 +10,15 @@ const prisma = new PrismaClient();
 
 const DEFAULT_BRANCH_NAME = 'Local principal';
 
+/** Series iniciales de comprobantes para cada local (boletas y facturas). */
+const DEFAULT_DOCUMENT_SERIES: ReadonlyArray<{
+  documentType: 'BOLETA' | 'FACTURA';
+  serie: string;
+}> = [
+  { documentType: 'BOLETA', serie: 'B001' },
+  { documentType: 'FACTURA', serie: 'F001' },
+];
+
 function requireEnv(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
@@ -50,6 +59,42 @@ async function seedBranchAndSettings(): Promise<{ id: number; name: string }> {
   });
 
   return { id: branch.id, name: branch.name };
+}
+
+/**
+ * Series de comprobantes por local (necesarias para la facturación electrónica futura).
+ * Idempotente: solo crea las que faltan y nunca reinicia el correlativo existente.
+ */
+async function seedDocumentSeries(branchId: number): Promise<number> {
+  let created = 0;
+
+  for (const item of DEFAULT_DOCUMENT_SERIES) {
+    const existing = await prisma.documentSeries.findUnique({
+      where: {
+        branchId_documentType_serie: {
+          branchId,
+          documentType: item.documentType,
+          serie: item.serie,
+        },
+      },
+      select: { id: true },
+    });
+
+    if (!existing) {
+      await prisma.documentSeries.create({
+        data: {
+          branchId,
+          documentType: item.documentType,
+          serie: item.serie,
+          nextNumber: 1,
+          isActive: true,
+        },
+      });
+      created += 1;
+    }
+  }
+
+  return created;
 }
 
 /**
@@ -187,6 +232,11 @@ async function main(): Promise<void> {
 
   const branch = await seedBranchAndSettings();
   console.log(`  · Local: ${branch.name} (id=${branch.id})`);
+
+  const seriesCreated = await seedDocumentSeries(branch.id);
+  console.log(
+    `  · Series de comprobantes: ${DEFAULT_DOCUMENT_SERIES.map((item) => `${item.documentType}=${item.serie}`).join(', ')} (nuevas: ${seriesCreated})`,
+  );
 
   const { idByKey, totalNodes, totalLeaves } = await seedPermissions();
   console.log(`  · Permisos: ${totalNodes} nodos (${totalLeaves} hojas de acción)`);

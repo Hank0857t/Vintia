@@ -99,6 +99,31 @@ enum PaymentMethod {
   OTRO
 }
 
+// Tipo de documento de identidad o fiscal (personas y empresas).
+enum DocumentType {
+  DNI
+  RUC
+  CE
+  PASAPORTE
+}
+
+// Tipo de comprobante electrónico que emitirá el módulo de facturación.
+enum BillingDocumentType {
+  BOLETA
+  FACTURA
+  NOTA_CREDITO
+  NOTA_DEBITO
+}
+
+// Ciclo de vida de un comprobante electrónico.
+enum BillingDocumentStatus {
+  PENDIENTE
+  EN_PROCESO
+  ACEPTADO
+  RECHAZADO
+  ANULADO
+}
+
 enum InventoryMovementType {
   COMPRA
   VENTA
@@ -138,6 +163,8 @@ model Branch {
   attendances        Attendance[]
   inventoryMovements InventoryMovement[]
   stockLevels        StockLevel[]
+  documentSeries     DocumentSeries[]
+  billingDocuments   BillingDocument[]
 
   @@index([isActive])
 }
@@ -154,6 +181,9 @@ model User {
   roleId              Int
   role                Role             @relation(fields: [roleId], references: [id])
   preparationArea     PreparationArea?
+  // Documento del personal (validable con la consulta DNI cuando se integre).
+  documentType        DocumentType?
+  documentNumber      String?
   isActive            Boolean          @default(true)
   autoGuidesEnabled   Boolean          @default(true)
   failedLoginAttempts Int              @default(0)
@@ -186,7 +216,9 @@ model User {
   preparedOrderItems   OrderItem[]           @relation("OrderItemPreparedBy")
   deliveredOrderItems  OrderItem[]           @relation("OrderItemDeliveredBy")
   cancelledOrderItems  OrderItem[]           @relation("OrderItemCancelledBy")
+  billingDocuments     BillingDocument[]     @relation("BillingDocumentCreatedBy")
 
+  @@unique([documentType, documentNumber])
   @@index([roleId])
   @@index([isActive])
 }
@@ -269,6 +301,11 @@ model LocalSettings {
   taxRate      Decimal @default(18) @db.Decimal(5, 2) // IGV configurable (%)
   currency     String  @default("PEN")
 
+  // Datos fiscales del emisor para la facturación electrónica (se copian al comprobante).
+  tradeName     String? // nombre comercial
+  taxId         String? // RUC del emisor
+  fiscalAddress String?
+
   // Reglas configurables del local
   requireOrderConfirmation    Boolean       @default(true)
   customerCancelWindowMinutes Int           @default(2)
@@ -308,22 +345,26 @@ model Brand {
 }
 
 model Product {
-  id              Int             @id @default(autoincrement())
-  categoryId      Int
-  category        Category        @relation(fields: [categoryId], references: [id])
-  brandId         Int?
-  brand           Brand?          @relation(fields: [brandId], references: [id])
-  name            String
-  sku             String?         @unique
-  barcode         String?
-  description     String?
-  preparationArea PreparationArea
-  salePrice       Decimal         @db.Decimal(12, 2)
-  cost            Decimal         @default(0) @db.Decimal(12, 2)
-  unit            String          @default("UNIDAD")
-  isActive        Boolean         @default(true)
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
+  id               Int             @id @default(autoincrement())
+  categoryId       Int
+  category         Category        @relation(fields: [categoryId], references: [id])
+  brandId          Int?
+  brand            Brand?          @relation(fields: [brandId], references: [id])
+  name             String
+  sku              String?         @unique
+  barcode          String?
+  description      String?
+  preparationArea  PreparationArea
+  salePrice        Decimal         @db.Decimal(12, 2)
+  // En Perú el precio de venta normalmente incluye IGV. La tasa es por producto para
+  // permitir exonerados o tasas distintas y se copia al pedido al momento de vender.
+  priceIncludesIgv Boolean         @default(true)
+  taxRate          Decimal         @default(18) @db.Decimal(5, 2)
+  cost             Decimal         @default(0) @db.Decimal(12, 2)
+  unit             String          @default("UNIDAD")
+  isActive         Boolean         @default(true)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
 
   stockLevels        StockLevel[]
   inventoryMovements InventoryMovement[]
@@ -582,6 +623,26 @@ model TableSession {
   @@index([tableId, closedAt])
 }
 
+// Cliente identificado con documento (necesario para comprobantes). Los comensales
+// anónimos del QR siguen siendo `Guest`: el DNI/RUC solo se pide si se requiere comprobante.
+model Customer {
+  id             Int          @id @default(autoincrement())
+  documentType   DocumentType
+  documentNumber String
+  name           String
+  address        String?
+  email          String?
+  phone          String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  checks           Check[]
+  billingDocuments BillingDocument[]
+
+  @@unique([documentType, documentNumber])
+  @@index([name])
+}
+
 model Guest {
   id             Int          @id @default(autoincrement())
   sessionId      Int
@@ -601,23 +662,27 @@ model Guest {
 }
 
 model Check {
-  id        Int          @id @default(autoincrement())
-  sessionId Int
-  session   TableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  guestId   Int? // en modo SPLIT identifica al comensal dueño de la cuenta
-  guest     Guest?       @relation(fields: [guestId], references: [id])
-  label     String?
-  status    CheckStatus  @default(ABIERTA)
-  total     Decimal      @default(0) @db.Decimal(14, 2)
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-  closedAt  DateTime?
+  id         Int          @id @default(autoincrement())
+  sessionId  Int
+  session    TableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  guestId    Int? // en modo SPLIT identifica al comensal dueño de la cuenta
+  guest      Guest?       @relation(fields: [guestId], references: [id])
+  customerId Int? // cliente con documento al que se le emitirá el comprobante
+  customer   Customer?    @relation(fields: [customerId], references: [id])
+  label      String?
+  status     CheckStatus  @default(ABIERTA)
+  total      Decimal      @default(0) @db.Decimal(14, 2)
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+  closedAt   DateTime?
 
-  payments   Payment[]
-  orderItems OrderItem[]
+  payments         Payment[]
+  orderItems       OrderItem[]
+  billingDocuments BillingDocument[]
 
   @@index([sessionId, status])
   @@index([guestId])
+  @@index([customerId])
 }
 
 // ============================================================
@@ -633,10 +698,17 @@ model OrderItem {
   productId Int
   product   Product      @relation(fields: [productId], references: [id])
 
-  quantity  Int             @default(1)
-  unitPrice Decimal         @db.Decimal(12, 2) // copiado al momento del pedido
-  notes     String?
-  status    OrderItemStatus @default(PENDIENTE)
+  quantity         Int             @default(1)
+  unitPrice        Decimal         @db.Decimal(12, 2) // copiado al momento del pedido
+  // Snapshot fiscal al momento del pedido: el comprobante se calcula con esto aunque
+  // después cambien el producto o la tasa de IGV.
+  taxRate          Decimal         @default(18) @db.Decimal(5, 2)
+  priceIncludesIgv Boolean         @default(true)
+  taxableBase      Decimal         @default(0) @db.Decimal(12, 2) // base imponible de la línea
+  igvAmount        Decimal         @default(0) @db.Decimal(12, 2) // IGV de la línea
+  lineTotal        Decimal         @default(0) @db.Decimal(12, 2) // base + IGV
+  notes            String?
+  status           OrderItemStatus @default(PENDIENTE)
 
   createdByGuestId Int?
   createdByGuest   Guest? @relation("OrderItemCreatedByGuest", fields: [createdByGuestId], references: [id])
@@ -755,6 +827,114 @@ model PushSubscription {
   lastUsedAt DateTime?
 
   @@index([userId, isActive])
+}
+
+// ============================================================
+// FACTURACIÓN ELECTRÓNICA (bases listas; el módulo `billing` llega después)
+// ============================================================
+
+// Series y correlativos por local y tipo de comprobante (B001 boletas, F001 facturas...).
+model DocumentSeries {
+  id           Int                 @id @default(autoincrement())
+  branchId     Int
+  branch       Branch              @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  documentType BillingDocumentType
+  serie        String
+  nextNumber   Int                 @default(1)
+  isActive     Boolean             @default(true)
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  @@unique([branchId, documentType, serie])
+  @@index([branchId, isActive])
+}
+
+// Comprobante electrónico (boleta, factura, nota de crédito/débito). Se emite a partir
+// del evento `check.paid`. Una vez emitido es inmutable: se corrige con nota de crédito
+// o comunicación de baja, nunca editándolo.
+model BillingDocument {
+  id           Int                   @id @default(autoincrement())
+  branchId     Int
+  branch       Branch                @relation(fields: [branchId], references: [id])
+  documentType BillingDocumentType
+  serie        String
+  number       Int
+  issueDate    DateTime
+  currency     String                @default("PEN")
+  status       BillingDocumentStatus @default(PENDIENTE)
+
+  checkId    Int?
+  check      Check?    @relation(fields: [checkId], references: [id])
+  customerId Int?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+
+  // Snapshot del cliente y del emisor al emitir (inmutabilidad del comprobante).
+  customerDocumentType   DocumentType
+  customerDocumentNumber String
+  customerName           String
+  customerAddress        String?
+  customerEmail          String?
+  issuerName             String?
+  issuerTaxId            String?
+  issuerAddress          String?
+
+  // Totales desglosados.
+  taxableBase  Decimal @default(0) @db.Decimal(14, 2)
+  exemptAmount Decimal @default(0) @db.Decimal(14, 2) // operaciones exoneradas/inafectas
+  igvAmount    Decimal @default(0) @db.Decimal(14, 2)
+  total        Decimal @db.Decimal(14, 2)
+
+  // Notas de crédito/débito: comprobante original que modifican y motivo.
+  originalDocumentId  Int?
+  originalDocument    BillingDocument?  @relation("BillingDocumentReference", fields: [originalDocumentId], references: [id])
+  referencedDocuments BillingDocument[] @relation("BillingDocumentReference")
+  reason              String?
+
+  // Respuesta del proveedor (OSE/PSE) y archivos generados.
+  provider         String?
+  externalId       String?
+  providerResponse Json?
+  pdfUrl           String?
+  xmlUrl           String?
+  cdrCode          String? // código de respuesta de SUNAT (0 = aceptado)
+  cdrDescription   String?
+  errorMessage     String?
+  retryCount       Int       @default(0)
+  acceptedAt       DateTime?
+
+  createdById Int?
+  createdBy   User?    @relation("BillingDocumentCreatedBy", fields: [createdById], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  items BillingDocumentItem[]
+
+  @@unique([branchId, documentType, serie, number])
+  @@index([branchId, issueDate])
+  @@index([status, createdAt])
+  @@index([checkId])
+  @@index([customerId])
+  @@index([originalDocumentId])
+}
+
+// Líneas del comprobante: copia fiel de lo vendido (descripción, precio y desglose de IGV).
+model BillingDocumentItem {
+  id               Int             @id @default(autoincrement())
+  documentId       Int
+  document         BillingDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  orderItemId      Int? // referencia informativa al pedido, sin FK para no atar el comprobante
+  description      String
+  unit             String          @default("UNIDAD")
+  quantity         Int
+  unitPrice        Decimal         @db.Decimal(12, 2)
+  taxRate          Decimal         @db.Decimal(5, 2)
+  priceIncludesIgv Boolean         @default(true)
+  taxableBase      Decimal         @default(0) @db.Decimal(12, 2)
+  igvAmount        Decimal         @default(0) @db.Decimal(12, 2)
+  lineTotal        Decimal         @db.Decimal(12, 2)
+
+  @@index([documentId])
+  @@index([orderItemId])
 }
 
 // ============================================================
