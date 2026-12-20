@@ -1,0 +1,24 @@
+{
+  "name": "vintia",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vintia — Gestión de licorerías, mesas y venta de consumos (monorepo)",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter @vintia/api start:dev",
+    "dev:admin": "pnpm --filter @vintia/admin dev",
+    "dev:customer": "pnpm --filter @vintia/customer dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "prisma:validate": "pnpm --filter @vintia/api prisma:validate",
+    "prisma:format": "pnpm --filter @vintia/api prisma:format",
+    "prisma:generate": "pnpm --filter @vintia/api prisma:generate",
+    "db:migrate": "pnpm --filter @vintia/api db:migrate",
+    "db:deploy": "pnpm --filter @vintia/api db:deploy",
+    "db:studio": "pnpm --filter @vintia/api db:studio"
+  }
+}
