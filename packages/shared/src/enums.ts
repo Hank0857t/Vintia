@@ -59,6 +59,7 @@ export const CheckStatus = {
 export type CheckStatus = (typeof CheckStatus)[keyof typeof CheckStatus];
 
 export const OrderItemStatus = {
+  POR_CONFIRMAR: 'POR_CONFIRMAR',
   PENDIENTE: 'PENDIENTE',
   ACEPTADO: 'ACEPTADO',
   EN_PREPARACION: 'EN_PREPARACION',

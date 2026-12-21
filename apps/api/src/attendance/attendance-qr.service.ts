@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -13,6 +13,20 @@ export interface AttendanceQrCodeResponse {
   generatedAt: string;
 }
 
+/** Intentos fallidos de QR permitidos por usuario dentro de la ventana. */
+const QR_MAX_FAILURES = 5;
+/** Ventana en la que se cuentan los fallos. */
+const QR_FAILURE_WINDOW_MS = 10 * 60_000;
+/** Bloqueo temporal al superar los intentos fallidos. */
+const QR_LOCKOUT_MS = 5 * 60_000;
+/** Máximo de entradas del contador antes de podar las vencidas. */
+const QR_THROTTLE_PRUNE_THRESHOLD = 1000;
+
+interface QrFailureState {
+  failures: number[];
+  lockedUntil: number;
+}
+
 /**
  * QR rotativo del local para marcar asistencia.
  *
@@ -20,13 +34,63 @@ export interface AttendanceQrCodeResponse {
  * actual (`attendanceQrRotationSeconds`, 30 s por defecto); no se guarda en
  * base de datos. Se acepta también el código de la franja anterior para
  * tolerar que la pantalla haya rotado mientras el empleado escribía.
+ *
+ * Los intentos fallidos se limitan por usuario con un contador en memoria
+ * (5 fallos en 10 minutos bloquean 5 minutos). El contador es local al proceso:
+ * con varias instancias de la API el límite se aplica por instancia.
  */
 @Injectable()
 export class AttendanceQrService {
+  private readonly failures = new Map<string, QrFailureState>();
+
   constructor(
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
   ) {}
+
+  /** Lanza 429 si el usuario tiene el intento de QR bloqueado temporalmente. */
+  assertCanAttempt(branchId: number, userId: number): void {
+    const key = this.key(branchId, userId);
+    const state = this.failures.get(key);
+    if (!state || state.lockedUntil === 0) return;
+
+    const now = Date.now();
+    if (state.lockedUntil > now) {
+      const seconds = Math.max(1, Math.ceil((state.lockedUntil - now) / 1000));
+      throw new HttpException(
+        `Demasiados códigos QR incorrectos. Intenta de nuevo en ${seconds} s.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    // El bloqueo venció: se limpia el estado.
+    this.failures.delete(key);
+  }
+
+  /** Registra un código QR incorrecto; lanza 429 si se alcanza el límite. */
+  registerFailure(branchId: number, userId: number): void {
+    const key = this.key(branchId, userId);
+    const now = Date.now();
+    const state = this.failures.get(key) ?? { failures: [], lockedUntil: 0 };
+    state.failures = state.failures.filter((at) => now - at < QR_FAILURE_WINDOW_MS);
+    state.failures.push(now);
+    if (state.failures.length >= QR_MAX_FAILURES) {
+      state.lockedUntil = now + QR_LOCKOUT_MS;
+    }
+    this.failures.set(key, state);
+    this.prune(now);
+
+    if (state.lockedUntil > now) {
+      throw new HttpException(
+        'Demasiados códigos QR incorrectos. Espera unos minutos antes de intentar nuevamente.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  /** Limpia el contador de fallos tras un código válido. */
+  resetFailures(branchId: number, userId: number): void {
+    this.failures.delete(this.key(branchId, userId));
+  }
 
   async getCurrentCode(branchId: number): Promise<AttendanceQrCodeResponse> {
     const rotationSeconds = await this.getRotationSeconds(branchId);
@@ -58,6 +122,20 @@ export class AttendanceQrService {
       const expected = Buffer.from(candidate, 'utf8');
       return expected.length === provided.length && timingSafeEqual(expected, provided);
     });
+  }
+
+  private key(branchId: number, userId: number): string {
+    return `${branchId}:${userId}`;
+  }
+
+  /** Poda contadores viejos para que el mapa no crezca indefinidamente. */
+  private prune(now: number): void {
+    if (this.failures.size <= QR_THROTTLE_PRUNE_THRESHOLD) return;
+    for (const [key, state] of this.failures) {
+      if (state.lockedUntil <= now && state.failures.every((at) => now - at >= QR_FAILURE_WINDOW_MS)) {
+        this.failures.delete(key);
+      }
+    }
   }
 
   private async getRotationSeconds(branchId: number): Promise<number> {

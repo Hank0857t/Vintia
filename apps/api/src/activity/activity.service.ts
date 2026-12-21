@@ -1,10 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { Prisma, type ActorType } from '@prisma/client';
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface ActivityRecordInput {
   branchId: number;
-  actorType: ActorType;
+  actorType: 'USER' | 'GUEST' | 'SYSTEM';
   actorId?: string | null;
   actorName: string;
   /** Acción puntual, por ejemplo `order.item.delivered` o `attendance.clock_in`. */
@@ -29,8 +29,6 @@ export interface ActivityRecordInput {
  */
 @Injectable()
 export class ActivityService {
-  private readonly logger = new Logger(ActivityService.name);
-
   constructor(private readonly prisma: PrismaService) {}
 
   async record(
@@ -59,20 +57,5 @@ export class ActivityService {
         deviceInfo: entry.deviceInfo ?? null,
       },
     });
-  }
-
-  /**
-   * Variante para eventos de dominio no críticos: si el historial falla, se
-   * registra el error pero no se tumba la operación principal.
-   */
-  async recordSafely(entry: ActivityRecordInput): Promise<void> {
-    try {
-      await this.record(entry);
-    } catch (error: unknown) {
-      this.logger.error(
-        `No se pudo registrar la actividad "${entry.action}" para ${entry.entityType}#${entry.entityId}.`,
-        error instanceof Error ? error.stack : undefined,
-      );
-    }
   }
 }

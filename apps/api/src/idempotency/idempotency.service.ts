@@ -6,14 +6,9 @@ import { PrismaService } from '../prisma/prisma.service';
 /** Vigencia de una clave de idempotencia ya respondida. */
 const IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Si una solicitud quedó "en proceso" más de este tiempo (proceso caído a
- * mitad de camino), la clave se libera para que el cliente pueda reintentar.
- */
-const STALE_PROCESSING_MS = 2 * 60 * 1000;
-
 export interface ClaimParams {
-  userId: number;
+  userId?: number;
+  guestId?: number;
   key: string;
   action: string;
   requestHash: string;
@@ -50,13 +45,14 @@ function stableSerialize(value: unknown): string {
 }
 
 /**
- * Almacén de claves de idempotencia (`IdempotencyKey`, única por usuario).
+ * Almacén de claves de idempotencia (`IdempotencyKey`), por usuario del
+ * personal o por invitado de una sesión de mesa.
  *
  * Ciclo de vida:
  * 1. `claim` reserva la clave. Si ya fue completada, devuelve la respuesta
- *    guardada; si está en curso, responde conflicto.
+ *    guardada; si sigue en curso (o quedó huérfana), responde conflicto.
  * 2. `complete` guarda el estado HTTP y el cuerpo de la respuesta original.
- * 3. `release` libera la reserva si la operación falló, para permitir reintentos.
+ * 3. `release` libera la reserva solo si la operación falló antes de completarse.
  */
 @Injectable()
 export class IdempotencyService {
@@ -67,10 +63,21 @@ export class IdempotencyService {
   }
 
   async claim(params: ClaimParams): Promise<ClaimResult> {
+    const hasStaff = params.userId !== undefined;
+    const hasGuest = params.guestId !== undefined;
+    if (hasStaff === hasGuest) {
+      throw new Error('La clave de idempotencia debe tener un único dueño (usuario o invitado).');
+    }
+
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const existing = await this.prisma.idempotencyKey.findUnique({
-        where: { userId_key: { userId: params.userId, key: params.key } },
-      });
+      const existing =
+        params.userId !== undefined
+          ? await this.prisma.idempotencyKey.findUnique({
+              where: { userId_key: { userId: params.userId, key: params.key } },
+            })
+          : await this.prisma.idempotencyKey.findUnique({
+              where: { guestId_key: { guestId: params.guestId as number, key: params.key } },
+            });
 
       if (existing) {
         const evaluated = await this.evaluateExisting(existing, params);
@@ -81,7 +88,8 @@ export class IdempotencyService {
       try {
         const created = await this.prisma.idempotencyKey.create({
           data: {
-            userId: params.userId,
+            userId: params.userId ?? null,
+            guestId: params.guestId ?? null,
             key: params.key,
             action: params.action,
             requestHash: params.requestHash,
@@ -124,17 +132,16 @@ export class IdempotencyService {
     });
   }
 
-  /** Devuelve la respuesta guardada, un conflicto o `null` si la clave caducó y hay que reintentar. */
+  /**
+   * Devuelve la respuesta guardada, un conflicto o `null` si la clave caducó y
+   * puede reutilizarse. Una clave "en proceso" nunca se borra ni se reejecuta:
+   * se responde conflicto para no duplicar una acción que pudo haberse aplicado.
+   */
   private async evaluateExisting(
     existing: IdempotencyKey,
     params: ClaimParams,
   ): Promise<ClaimResult | null> {
     const now = Date.now();
-
-    if (existing.expiresAt !== null && existing.expiresAt.getTime() <= now) {
-      await this.prisma.idempotencyKey.deleteMany({ where: { id: existing.id } });
-      return null;
-    }
 
     if (existing.action !== params.action || existing.requestHash !== params.requestHash) {
       return {
@@ -143,24 +150,23 @@ export class IdempotencyService {
       };
     }
 
-    if (existing.responseStatus !== null) {
+    if (existing.responseStatus === null) {
       return {
-        kind: 'replay',
-        statusCode: existing.responseStatus,
-        body: existing.responseBody ?? null,
+        kind: 'conflict',
+        message:
+          'Ya hay una solicitud en curso o sin confirmar con esta clave de idempotencia. Espera un momento o usa una clave nueva.',
       };
     }
 
-    if (now - existing.createdAt.getTime() > STALE_PROCESSING_MS) {
-      await this.prisma.idempotencyKey.deleteMany({
-        where: { id: existing.id, responseStatus: null },
-      });
+    if (existing.expiresAt !== null && existing.expiresAt.getTime() <= now) {
+      await this.prisma.idempotencyKey.deleteMany({ where: { id: existing.id } });
       return null;
     }
 
     return {
-      kind: 'conflict',
-      message: 'Ya hay una solicitud en curso con esta clave de idempotencia. Espera un momento.',
+      kind: 'replay',
+      statusCode: existing.responseStatus,
+      body: existing.responseBody ?? null,
     };
   }
 }

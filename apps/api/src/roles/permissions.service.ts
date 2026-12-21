@@ -23,6 +23,11 @@ export function sortLeafPermissionKeys(keys: Iterable<string>): PermissionKey[] 
  * - La caché se invalida explícitamente al crear, editar o eliminar roles
  *   (y al cambiar el rol de un usuario no hace falta: la caché es por rol).
  * - TTL corto como red de seguridad ante cambios hechos fuera de la API.
+ * - IMPORTANTE: la caché vive en memoria de cada proceso. La invalidación al
+ *   editar/eliminar un rol solo afecta a la instancia que atiende la petición;
+ *   con varias instancias de la API habría que usar una caché compartida
+ *   (Redis) o invalidación entre procesos. En el MVP se asume una sola instancia
+ *   (el TTL de 60 s acota el desfase si se escala horizontalmente).
  */
 @Injectable()
 export class PermissionsService {

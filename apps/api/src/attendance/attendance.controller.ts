@@ -123,7 +123,7 @@ export class AttendanceController {
 
   /** Código QR rotativo que se muestra en la pantalla del local. */
   @Get('qr')
-  @RequirePermissions(PERMISSIONS.asistencia.verTodos)
+  @RequirePermissions(PERMISSIONS.asistencia.qrPantalla)
   getQrCode(@CurrentUser() actor: AuthUser): Promise<AttendanceQrCodeResponse> {
     return this.qr.getCurrentCode(actor.branchId);
   }
@@ -140,6 +140,9 @@ export class AttendanceController {
     response.setHeader('Content-Type', 'text/csv; charset=utf-8');
     response.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
     response.setHeader('Cache-Control', 'no-store');
+    if (file.truncated) {
+      response.setHeader('X-Export-Truncated', 'true');
+    }
     response.send(file.content);
   }
 

@@ -29,7 +29,8 @@ function extractBearerToken(header: string | undefined): string | null {
  * - Respeta `@Public()`.
  * - Verifica el JWT de acceso (corta duración).
  * - Recarga el usuario desde la base para que una desactivación o cambio de
- *   rol surta efecto de inmediato, sin esperar a que venza el token.
+ *   rol surta efecto de inmediato, y rechaza tokens emitidos antes de
+ *   `tokensValidAfter` (logout o cambio de contraseña).
  * - Resuelve el local de la petición (`X-Branch-Id` si pertenece al usuario;
  *   si no, su local por defecto).
  * - Adjunta permisos efectivos del rol (desde caché) a `request.user`.
@@ -69,6 +70,7 @@ export class JwtAuthGuard implements CanActivate {
         email: true,
         name: true,
         isActive: true,
+        tokensValidAfter: true,
         roleId: true,
         role: { select: { id: true, name: true, isSystem: true } },
         branches: {
@@ -80,6 +82,13 @@ export class JwtAuthGuard implements CanActivate {
 
     if (!user || !user.isActive) {
       throw new UnauthorizedException('Tu usuario está inactivo o ya no existe.');
+    }
+    if (user.tokensValidAfter) {
+      const issuedAtMs =
+        payload.issuedAtMs ?? (typeof payload.iat === 'number' ? payload.iat * 1000 : 0);
+      if (issuedAtMs < user.tokensValidAfter.getTime()) {
+        throw new UnauthorizedException('Tu sesión ya no es válida. Inicia sesión nuevamente.');
+      }
     }
 
     const branchId = this.resolveBranchId(request, user.branches);

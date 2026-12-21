@@ -44,8 +44,9 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const request = http.getRequest<AuthRequest>();
     const response = http.getResponse<Response>();
     const user = request.user;
-    if (!user) {
-      // Los endpoints idempotentes son siempre del personal autenticado.
+    const guest = request.guest;
+    if (!user && !guest) {
+      // Los endpoints idempotentes son del personal o de invitados autenticados.
       return next.handle();
     }
 
@@ -58,14 +59,18 @@ export class IdempotencyInterceptor implements NestInterceptor {
     }
 
     const action = `${request.method.toUpperCase()} ${request.route?.path ?? request.path}`;
+    const owner = user
+      ? { userId: user.id, branchId: user.branchId }
+      : { guestId: guest?.id ?? 0, branchId: guest?.branchId ?? 0 };
     const requestHash = this.idempotency.hashRequest({
+      branchId: owner.branchId,
       body: request.body ?? null,
       params: request.params ?? {},
       query: request.query ?? {},
     });
 
     const claim = await this.idempotency.claim({
-      userId: user.id,
+      ...('userId' in owner ? { userId: owner.userId } : { guestId: owner.guestId }),
       key,
       action,
       requestHash,
@@ -79,17 +84,22 @@ export class IdempotencyInterceptor implements NestInterceptor {
       throw new ConflictException(claim.message);
     }
 
+    let result: unknown;
     try {
-      const result: unknown = await lastValueFrom(next.handle());
-      await this.idempotency.complete({
-        id: claim.id,
-        statusCode: response.statusCode,
-        body: result,
-      });
-      return of(result);
+      result = await lastValueFrom(next.handle());
     } catch (error: unknown) {
       await this.idempotency.release(claim.id);
       throw error;
     }
+
+    // Si falla el guardado de la respuesta, la clave queda "en proceso" y se
+    // libera por vencimiento (STALE_PROCESSING_MS); no se borra para no
+    // permitir reejecutar una acción que ya se completó.
+    await this.idempotency.complete({
+      id: claim.id,
+      statusCode: response.statusCode,
+      body: result,
+    });
+    return of(result);
   }
 }

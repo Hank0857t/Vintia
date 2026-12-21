@@ -1,24 +1,29 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import argon2 from 'argon2';
-import type {
-  CreateUserInput,
-  ListUsersQuery,
-  UpdateUserInput,
+import {
+  PERMISSION_LEAF_KEYS,
+  type CreateUserInput,
+  type ListUsersQuery,
+  type PermissionKey,
+  type UpdateUserInput,
 } from '@vintia/shared';
+import { ActivityService } from '../activity/activity.service';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
+import { missingPermissions } from '../common/auth/auth-user';
 import {
   DOMAIN_EVENTS,
-  type ManagementEvent,
   type PermissionsUpdatedEvent,
 } from '../common/events/domain-events';
 import { isPrismaUniqueError } from '../common/prisma-errors';
+import { lockAdminInvariant, lockRoleRow } from '../common/prisma-locks';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface UserResponse {
@@ -68,31 +73,58 @@ const userSelect = {
 
 type UserWithRelations = Prisma.UserGetPayload<{ select: typeof userSelect }>;
 
-interface TargetUserSnapshot {
-  id: number;
-  email: string;
-  name: string;
-  roleId: number;
-  isActive: boolean;
-  preparationArea: 'BARRA' | 'COCINA' | null;
-  autoGuidesEnabled: boolean;
-  role: { id: number; name: string; isSystem: boolean };
+const targetUserSelect = {
+  id: true,
+  email: true,
+  name: true,
+  roleId: true,
+  isActive: true,
+  preparationArea: true,
+  autoGuidesEnabled: true,
+  role: { select: { id: true, name: true, isSystem: true } },
+} satisfies Prisma.UserSelect;
+
+type TargetUserSnapshot = Prisma.UserGetPayload<{ select: typeof targetUserSelect }>;
+
+const roleWithPermissionsSelect = {
+  id: true,
+  name: true,
+  isSystem: true,
+  permissions: { select: { permission: { select: { key: true } } } },
+} satisfies Prisma.RoleSelect;
+
+type RoleWithPermissions = Prisma.RoleGetPayload<{
+  select: typeof roleWithPermissionsSelect;
+}>;
+
+function rolePermissionKeys(role: {
+  isSystem: boolean;
+  permissions?: ReadonlyArray<{ permission: { key: string } }>;
+}): PermissionKey[] {
+  if (role.isSystem) return [...PERMISSION_LEAF_KEYS];
+  return (role.permissions ?? []).map((item) => item.permission.key as PermissionKey);
 }
 
 /**
  * Gestión de usuarios del personal.
  *
- * - Los usuarios nunca se eliminan: se desactivan (y se revocan sus sesiones).
+ * - Los usuarios nunca se eliminan: se desactivan (y se invalidan sus tokens).
  * - No se puede cambiar el rol ni desactivar la propia cuenta (evita que un
  *   administrador se bloquee a sí mismo).
- * - Siempre debe quedar al menos un usuario activo con rol de sistema.
- * - Cambiar la contraseña revoca todas las sesiones activas del usuario.
+ * - Solo un actor de rol de sistema puede tocar usuarios con rol de sistema, y
+ *   nadie puede asignar un rol con permisos que no posee (evita escalada).
+ * - Siempre debe quedar al menos un usuario activo con rol de sistema; la
+ *   comprobación se hace dentro de la transacción bajo un lock dedicado.
+ * - Cambiar la contraseña o desactivar al usuario revoca sus sesiones activas
+ *   (`RefreshToken.revokedAt` y `User.tokensValidAfter`).
+ * - Cada cambio y su fila en `ActivityLog` se confirman en la misma transacción.
  */
 @Injectable()
 export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly activity: ActivityService,
   ) {}
 
   async list(query: ListUsersQuery): Promise<UserListResponse> {
@@ -147,25 +179,7 @@ export class UsersService {
   ): Promise<UserResponse> {
     const email = input.email.trim().toLowerCase();
     const name = input.name.trim();
-
-    const role = await this.prisma.role.findUnique({
-      where: { id: input.roleId },
-      select: { id: true, name: true },
-    });
-    if (!role) {
-      throw new BadRequestException('El rol indicado no existe.');
-    }
-
     const branchIds = await this.resolveBranchIds(input.branchIds ?? [actor.branchId]);
-
-    const existing = await this.prisma.user.findFirst({
-      where: { email: { equals: email, mode: 'insensitive' } },
-      select: { id: true },
-    });
-    if (existing) {
-      throw new ConflictException('Ya existe un usuario con ese correo electrónico.');
-    }
-
     const passwordHash = await argon2.hash(input.password, { type: argon2.argon2id });
     const defaultBranchId = branchIds.includes(actor.branchId)
       ? actor.branchId
@@ -174,6 +188,24 @@ export class UsersService {
     let createdId: number;
     try {
       createdId = await this.prisma.$transaction(async (tx) => {
+        // Serializa con ediciones/borrados del rol para que no desaparezca a mitad.
+        if (!(await lockRoleRow(tx, input.roleId))) {
+          throw new BadRequestException('El rol indicado no existe.');
+        }
+        const role = await tx.role.findUniqueOrThrow({
+          where: { id: input.roleId },
+          select: roleWithPermissionsSelect,
+        });
+        this.assertCanAssignRole(actor, role);
+
+        const duplicate = await tx.user.findFirst({
+          where: { email: { equals: email, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (duplicate) {
+          throw new ConflictException('Ya existe un usuario con ese correo electrónico.');
+        }
+
         const created = await tx.user.create({
           data: {
             email,
@@ -192,6 +224,30 @@ export class UsersService {
             isDefault: branchId === defaultBranchId,
           })),
         });
+
+        await this.activity.record(
+          {
+            branchId: actor.branchId,
+            actorType: 'USER',
+            actorId: String(actor.id),
+            actorName: actor.name,
+            action: 'user.created',
+            entityType: 'User',
+            entityId: String(created.id),
+            metadata: {
+              email,
+              name,
+              roleId: role.id,
+              roleName: role.name,
+              branchIds,
+              preparationArea: input.preparationArea ?? null,
+              autoGuidesEnabled: input.autoGuidesEnabled ?? true,
+            },
+            ip: meta.ip,
+            deviceInfo: meta.deviceInfo,
+          },
+          tx,
+        );
         return created.id;
       });
     } catch (error: unknown) {
@@ -200,25 +256,6 @@ export class UsersService {
       }
       throw error;
     }
-
-    const event: ManagementEvent = {
-      branchId: actor.branchId,
-      actorId: actor.id,
-      actorName: actor.name,
-      entityId: createdId,
-      metadata: {
-        email,
-        name,
-        roleId: role.id,
-        roleName: role.name,
-        branchIds,
-        preparationArea: input.preparationArea ?? null,
-        autoGuidesEnabled: input.autoGuidesEnabled ?? true,
-      },
-      ip: meta.ip,
-      deviceInfo: meta.deviceInfo,
-    };
-    this.eventEmitter.emit(DOMAIN_EVENTS.USER_CREATED, event);
 
     return this.getById(createdId);
   }
@@ -229,130 +266,203 @@ export class UsersService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<UserResponse> {
-    const target = await this.findTarget(id);
-    const isSelf = target.id === actor.id;
-
-    if (isSelf && input.roleId !== undefined && input.roleId !== target.roleId) {
+    // Lectura temprana para validaciones que no dependen del estado exacto de la fila.
+    const preview = await this.loadTarget(this.prisma, id);
+    if (preview.id === actor.id && input.roleId !== undefined && input.roleId !== preview.roleId) {
       throw new BadRequestException('No puedes cambiar tu propio rol.');
-    }
-
-    let newRole: { id: number; name: string; isSystem: boolean } | null = null;
-    if (input.roleId !== undefined && input.roleId !== target.roleId) {
-      newRole = await this.prisma.role.findUnique({
-        where: { id: input.roleId },
-        select: { id: true, name: true, isSystem: true },
-      });
-      if (!newRole) {
-        throw new BadRequestException('El rol indicado no existe.');
-      }
-      if (target.isActive && target.role.isSystem && !newRole.isSystem) {
-        const remaining = await this.prisma.user.count({
-          where: {
-            id: { not: target.id },
-            isActive: true,
-            role: { isSystem: true },
-          },
-        });
-        if (remaining === 0) {
-          throw new ConflictException(
-            'Debe existir al menos un usuario activo con rol de sistema.',
-          );
-        }
-      }
-    }
-
-    const email =
-      input.email !== undefined ? input.email.trim().toLowerCase() : target.email;
-    if (email !== target.email) {
-      const duplicate = await this.prisma.user.findFirst({
-        where: {
-          email: { equals: email, mode: 'insensitive' },
-          id: { not: target.id },
-        },
-        select: { id: true },
-      });
-      if (duplicate) {
-        throw new ConflictException('Ya existe un usuario con ese correo electrónico.');
-      }
     }
 
     let branchIds: number[] | undefined;
     if (input.branchIds !== undefined) {
       branchIds = await this.resolveBranchIds(input.branchIds);
-      if (isSelf && !branchIds.includes(actor.branchId)) {
+      if (preview.id === actor.id && !branchIds.includes(actor.branchId)) {
         throw new BadRequestException(
           'No puedes quitarte el local con el que estás trabajando.',
         );
       }
     }
 
-    const preparationArea = input.preparationArea;
-    const autoGuidesEnabled = input.autoGuidesEnabled;
-    const newName = input.name !== undefined ? input.name.trim() : undefined;
-
-    const changedFields: string[] = [];
-    if (newName !== undefined && newName !== target.name) changedFields.push('name');
-    if (email !== target.email) changedFields.push('email');
-    if (newRole) changedFields.push('role');
-    if (
-      preparationArea !== undefined &&
-      (preparationArea ?? null) !== target.preparationArea
-    ) {
-      changedFields.push('preparationArea');
-    }
-    if (
-      autoGuidesEnabled !== undefined &&
-      autoGuidesEnabled !== target.autoGuidesEnabled
-    ) {
-      changedFields.push('autoGuidesEnabled');
-    }
-    if (branchIds) changedFields.push('branches');
-    if (input.password !== undefined) changedFields.push('password');
-
-    if (changedFields.length === 0) {
-      return this.getById(id);
-    }
-
     const passwordHash =
       input.password !== undefined
         ? await argon2.hash(input.password, { type: argon2.argon2id })
         : undefined;
-    const defaultBranchId = branchIds
-      ? branchIds.includes(actor.branchId)
-        ? actor.branchId
-        : branchIds[0]
-      : undefined;
 
+    const result = await this.runUpdateTransaction(id, input, actor, meta, branchIds, passwordHash);
+
+    if (!result.changed) {
+      return this.getById(id);
+    }
+
+    if (result.roleChanged && result.newRole) {
+      const permissionsEvent: PermissionsUpdatedEvent = {
+        userId: id,
+        roleId: result.newRole.id,
+        reason: 'user.role.changed',
+        updatedAt: new Date().toISOString(),
+      };
+      this.eventEmitter.emit(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
+    }
+
+    return this.getById(id);
+  }
+
+  private async runUpdateTransaction(
+    id: number,
+    input: UpdateUserInput,
+    actor: AuthUser,
+    meta: RequestMeta,
+    branchIds: number[] | undefined,
+    passwordHash: string | undefined,
+  ): Promise<{
+    changed: boolean;
+    roleChanged: boolean;
+    newRole: { id: number; name: string } | null;
+  }> {
     try {
-      await this.prisma.$transaction(async (tx) => {
+      return await this.prisma.$transaction(async (tx) => {
+        // Serializa con desactivaciones/degradaciones para preservar el último administrador.
+        await lockAdminInvariant(tx);
+
+        const target = await this.loadTarget(tx, id);
+        const isSelf = target.id === actor.id;
+
+        this.assertCanManageTarget(actor, target.role);
+
+        if (isSelf && input.roleId !== undefined && input.roleId !== target.roleId) {
+          throw new BadRequestException('No puedes cambiar tu propio rol.');
+        }
+
+        let newRole: RoleWithPermissions | null = null;
+        if (input.roleId !== undefined && input.roleId !== target.roleId) {
+          if (!(await lockRoleRow(tx, input.roleId))) {
+            throw new BadRequestException('El rol indicado no existe.');
+          }
+          newRole = await tx.role.findUnique({
+            where: { id: input.roleId },
+            select: roleWithPermissionsSelect,
+          });
+          if (!newRole) {
+            throw new BadRequestException('El rol indicado no existe.');
+          }
+          this.assertCanAssignRole(actor, newRole);
+
+          if (target.isActive && target.role.isSystem && !newRole.isSystem) {
+            await this.assertAnotherActiveSystemUser(tx, target.id);
+          }
+        }
+
+        const email =
+          input.email !== undefined ? input.email.trim().toLowerCase() : target.email;
+        if (email !== target.email) {
+          const duplicate = await tx.user.findFirst({
+            where: {
+              email: { equals: email, mode: 'insensitive' },
+              id: { not: target.id },
+            },
+            select: { id: true },
+          });
+          if (duplicate) {
+            throw new ConflictException('Ya existe un usuario con ese correo electrónico.');
+          }
+        }
+
+        const preparationArea = input.preparationArea;
+        const autoGuidesEnabled = input.autoGuidesEnabled;
+        const newName = input.name !== undefined ? input.name.trim() : undefined;
+
+        const changedFields: string[] = [];
+        if (newName !== undefined && newName !== target.name) changedFields.push('name');
+        if (email !== target.email) changedFields.push('email');
+        if (newRole) changedFields.push('role');
+        if (
+          preparationArea !== undefined &&
+          (preparationArea ?? null) !== target.preparationArea
+        ) {
+          changedFields.push('preparationArea');
+        }
+        if (
+          autoGuidesEnabled !== undefined &&
+          autoGuidesEnabled !== target.autoGuidesEnabled
+        ) {
+          changedFields.push('autoGuidesEnabled');
+        }
+        if (branchIds) changedFields.push('branches');
+        if (passwordHash !== undefined) changedFields.push('password');
+
+        if (changedFields.length === 0) {
+          return { changed: false, roleChanged: false, newRole: null };
+        }
+
+        const now = new Date();
+        const defaultBranchId = branchIds
+          ? branchIds.includes(actor.branchId)
+            ? actor.branchId
+            : branchIds[0]
+          : undefined;
+
         const data: Prisma.UserUpdateInput = {};
         if (newName !== undefined) data.name = newName;
         if (email !== target.email) data.email = email;
         if (newRole) data.role = { connect: { id: newRole.id } };
         if (preparationArea !== undefined) data.preparationArea = preparationArea;
         if (autoGuidesEnabled !== undefined) data.autoGuidesEnabled = autoGuidesEnabled;
-        if (passwordHash) data.passwordHash = passwordHash;
+        if (passwordHash !== undefined) {
+          data.passwordHash = passwordHash;
+          // Invalida los access tokens ya emitidos y todos los refresh vigentes.
+          data.tokensValidAfter = now;
+        }
 
-        await tx.user.update({ where: { id }, data });
+        await tx.user.update({ where: { id: target.id }, data });
 
         if (branchIds && defaultBranchId !== undefined) {
-          await tx.userBranch.deleteMany({ where: { userId: id } });
+          await tx.userBranch.deleteMany({ where: { userId: target.id } });
           await tx.userBranch.createMany({
             data: branchIds.map((branchId) => ({
-              userId: id,
+              userId: target.id,
               branchId,
               isDefault: branchId === defaultBranchId,
             })),
           });
         }
 
-        if (passwordHash) {
-          // Un cambio de contraseña invalida todas las sesiones abiertas del usuario.
+        if (passwordHash !== undefined) {
           await tx.refreshToken.updateMany({
-            where: { userId: id, revokedAt: null },
-            data: { revokedAt: new Date() },
+            where: { userId: target.id, revokedAt: null },
+            data: { revokedAt: now },
           });
         }
+
+        await this.activity.record(
+          {
+            branchId: actor.branchId,
+            actorType: 'USER',
+            actorId: String(actor.id),
+            actorName: actor.name,
+            action: 'user.updated',
+            entityType: 'User',
+            entityId: String(target.id),
+            metadata: {
+              email,
+              name: newName ?? target.name,
+              changedFields,
+              previousRole: { id: target.role.id, name: target.role.name },
+              role: newRole
+                ? { id: newRole.id, name: newRole.name }
+                : { id: target.role.id, name: target.role.name },
+              passwordReset: passwordHash !== undefined,
+              branchIds: branchIds ?? null,
+            },
+            ip: meta.ip,
+            deviceInfo: meta.deviceInfo,
+          },
+          tx,
+        );
+
+        return {
+          changed: true,
+          roleChanged: newRole !== null,
+          newRole: newRole ? { id: newRole.id, name: newRole.name } : null,
+        };
       });
     } catch (error: unknown) {
       if (isPrismaUniqueError(error)) {
@@ -360,39 +470,6 @@ export class UsersService {
       }
       throw error;
     }
-
-    if (newRole) {
-      const permissionsEvent: PermissionsUpdatedEvent = {
-        userId: id,
-        roleId: newRole.id,
-        reason: 'user.role.changed',
-        updatedAt: new Date().toISOString(),
-      };
-      this.eventEmitter.emit(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
-    }
-
-    const event: ManagementEvent = {
-      branchId: actor.branchId,
-      actorId: actor.id,
-      actorName: actor.name,
-      entityId: id,
-      metadata: {
-        email,
-        name: newName ?? target.name,
-        changedFields,
-        previousRole: { id: target.role.id, name: target.role.name },
-        role: newRole
-          ? { id: newRole.id, name: newRole.name }
-          : { id: target.role.id, name: target.role.name },
-        passwordReset: passwordHash !== undefined,
-        branchIds: branchIds ?? null,
-      },
-      ip: meta.ip,
-      deviceInfo: meta.deviceInfo,
-    };
-    this.eventEmitter.emit(DOMAIN_EVENTS.USER_UPDATED, event);
-
-    return this.getById(id);
   }
 
   async deactivate(
@@ -400,69 +477,125 @@ export class UsersService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<UserResponse> {
-    const target = await this.findTarget(id);
-    if (target.id === actor.id) {
+    const preview = await this.loadTarget(this.prisma, id);
+    if (preview.id === actor.id) {
       throw new BadRequestException('No puedes desactivar tu propia cuenta.');
     }
-    if (!target.isActive) {
+    if (!preview.isActive) {
       return this.getById(id);
     }
 
-    if (target.role.isSystem) {
-      const remaining = await this.prisma.user.count({
-        where: {
-          id: { not: target.id },
-          isActive: true,
-          role: { isSystem: true },
-        },
-      });
-      if (remaining === 0) {
-        throw new ConflictException(
-          'Debe existir al menos un usuario activo con rol de sistema.',
-        );
-      }
-    }
-
     await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id }, data: { isActive: false } });
-      await tx.refreshToken.updateMany({
-        where: { userId: id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-    });
+      await lockAdminInvariant(tx);
 
-    const event: ManagementEvent = {
-      branchId: actor.branchId,
-      actorId: actor.id,
-      actorName: actor.name,
-      entityId: id,
-      metadata: {
-        email: target.email,
-        name: target.name,
-        roleId: target.role.id,
-        roleName: target.role.name,
-      },
-      ip: meta.ip,
-      deviceInfo: meta.deviceInfo,
-    };
-    this.eventEmitter.emit(DOMAIN_EVENTS.USER_DEACTIVATED, event);
+      const target = await this.loadTarget(tx, id);
+      if (!target.isActive) return;
+      if (target.id === actor.id) {
+        throw new BadRequestException('No puedes desactivar tu propia cuenta.');
+      }
+      this.assertCanManageTarget(actor, target.role);
+
+      if (target.role.isSystem) {
+        await this.assertAnotherActiveSystemUser(tx, target.id);
+      }
+
+      const now = new Date();
+      await tx.user.update({
+        where: { id: target.id },
+        data: { isActive: false, tokensValidAfter: now },
+      });
+      await tx.refreshToken.updateMany({
+        where: { userId: target.id, revokedAt: null },
+        data: { revokedAt: now },
+      });
+
+      await this.activity.record(
+        {
+          branchId: actor.branchId,
+          actorType: 'USER',
+          actorId: String(actor.id),
+          actorName: actor.name,
+          action: 'user.deactivated',
+          entityType: 'User',
+          entityId: String(target.id),
+          metadata: {
+            email: target.email,
+            name: target.name,
+            roleId: target.role.id,
+            roleName: target.role.name,
+          },
+          ip: meta.ip,
+          deviceInfo: meta.deviceInfo,
+        },
+        tx,
+      );
+    });
 
     return this.getById(id);
   }
 
-  private async findTarget(id: number): Promise<TargetUserSnapshot> {
-    const target = await this.prisma.user.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        roleId: true,
+  // ------------------------------------------------------------------
+  // Helpers
+  // ------------------------------------------------------------------
+
+  /** Rechaza asignar roles fuera del alcance del actor (anti escalada de privilegios). */
+  private assertCanAssignRole(actor: AuthUser, role: RoleWithPermissions): void {
+    if (role.isSystem && !actor.isSystemRole) {
+      throw new ForbiddenException(
+        'Solo un usuario con rol de sistema puede asignar el rol de sistema.',
+      );
+    }
+    const missing = missingPermissions(actor, rolePermissionKeys(role));
+    if (missing.length > 0) {
+      throw new ForbiddenException(
+        `No puedes asignar un rol con permisos que no tienes: ${missing.join(', ')}.`,
+      );
+    }
+  }
+
+  /** Rechaza editar o desactivar usuarios con un rol de mayor alcance que el del actor. */
+  private assertCanManageTarget(
+    actor: AuthUser,
+    targetRole: { isSystem: boolean; permissions?: ReadonlyArray<{ permission: { key: string } }> },
+  ): void {
+    if (targetRole.isSystem && !actor.isSystemRole) {
+      throw new ForbiddenException(
+        'Solo un usuario con rol de sistema puede gestionar a otro administrador.',
+      );
+    }
+    const missing = missingPermissions(actor, rolePermissionKeys(targetRole));
+    if (missing.length > 0) {
+      throw new ForbiddenException(
+        `No puedes gestionar un usuario con un rol de mayor alcance (permisos que no tienes: ${missing.join(', ')}).`,
+      );
+    }
+  }
+
+  private async assertAnotherActiveSystemUser(
+    tx: Prisma.TransactionClient,
+    excludeUserId: number,
+  ): Promise<void> {
+    const remaining = await tx.user.count({
+      where: {
+        id: { not: excludeUserId },
         isActive: true,
-        preparationArea: true,
-        autoGuidesEnabled: true,
-        role: { select: { id: true, name: true, isSystem: true } },
+        role: { isSystem: true },
       },
+    });
+    if (remaining === 0) {
+      throw new ConflictException(
+        'Debe existir al menos un usuario activo con rol de sistema.',
+      );
+    }
+  }
+
+  private async loadTarget(
+    client: Prisma.TransactionClient,
+    id: number,
+  ): Promise<TargetUserSnapshot> {
+    const target = await client.user.findUnique({
+      where: { id },
+      select: targetUserSelect,
     });
     if (!target) {
       throw new NotFoundException('El usuario no existe.');

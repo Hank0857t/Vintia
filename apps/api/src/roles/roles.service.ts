@@ -14,12 +14,14 @@ import {
   type UpdateRoleInput,
 } from '@vintia/shared';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
+import { missingPermissions } from '../common/auth/auth-user';
 import {
   DOMAIN_EVENTS,
-  type ManagementEvent,
   type PermissionsUpdatedEvent,
 } from '../common/events/domain-events';
-import { isPrismaUniqueError } from '../common/prisma-errors';
+import { isPrismaForeignKeyError, isPrismaUniqueError } from '../common/prisma-errors';
+import { lockRoleName, lockRoleRow } from '../common/prisma-locks';
+import { ActivityService } from '../activity/activity.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PermissionsService, sortLeafPermissionKeys } from './permissions.service';
 
@@ -67,8 +69,12 @@ function normalizeDescription(value: string | null | undefined): string | null {
  * - El rol de sistema (Administrador) no se puede editar ni eliminar.
  * - Solo se guardan permisos hoja en `RolePermission` (validados contra el
  *   árbol de `@vintia/shared`).
+ * - Solo un actor con los permisos necesarios puede otorgar permisos (no se
+ *   puede conceder lo que no se tiene) ni tocar roles de mayor alcance.
+ * - El nombre es único sin distinguir mayúsculas (lock por nombre + índice
+ *   único funcional en la base).
  * - Toda edición invalida la caché de permisos y emite `permissions.updated`.
- * - Cada cambio queda en `ActivityLog` vía evento de dominio.
+ * - Cada cambio y su fila en `ActivityLog` se confirman en la misma transacción.
  */
 @Injectable()
 export class RolesService {
@@ -76,6 +82,7 @@ export class RolesService {
     private readonly prisma: PrismaService,
     private readonly permissionsService: PermissionsService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly activity: ActivityService,
   ) {}
 
   async list(): Promise<RoleResponse[]> {
@@ -104,13 +111,14 @@ export class RolesService {
   ): Promise<RoleResponse> {
     const name = input.name.trim();
     const description = normalizeDescription(input.description);
-    await this.assertNameAvailable(name);
-
     const permissionKeys = sortLeafPermissionKeys(input.permissions);
+    this.assertCanGrantPermissions(actor, permissionKeys);
 
     let roleId: number;
     try {
       roleId = await this.prisma.$transaction(async (tx) => {
+        await lockRoleName(tx, name);
+        await this.assertNameAvailable(tx, name);
         const permissionIds = await this.resolvePermissionIds(permissionKeys, tx);
         const role = await tx.role.create({
           data: { name, description, isSystem: false },
@@ -125,6 +133,26 @@ export class RolesService {
             skipDuplicates: true,
           });
         }
+        await this.activity.record(
+          {
+            branchId: actor.branchId,
+            actorType: 'USER',
+            actorId: String(actor.id),
+            actorName: actor.name,
+            action: 'role.created',
+            entityType: 'Role',
+            entityId: String(role.id),
+            metadata: {
+              name,
+              description,
+              permissionCount: permissionKeys.length,
+              permissions: permissionKeys,
+            },
+            ip: meta.ip,
+            deviceInfo: meta.deviceInfo,
+          },
+          tx,
+        );
         return role.id;
       });
     } catch (error: unknown) {
@@ -133,22 +161,6 @@ export class RolesService {
       }
       throw error;
     }
-
-    const event: ManagementEvent = {
-      branchId: actor.branchId,
-      actorId: actor.id,
-      actorName: actor.name,
-      entityId: roleId,
-      metadata: {
-        name,
-        description,
-        permissionCount: permissionKeys.length,
-        permissions: permissionKeys,
-      },
-      ip: meta.ip,
-      deviceInfo: meta.deviceInfo,
-    };
-    this.eventEmitter.emit(DOMAIN_EVENTS.ROLE_CREATED, event);
 
     return this.getById(roleId);
   }
@@ -159,46 +171,55 @@ export class RolesService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<RoleResponse> {
-    const role = await this.prisma.role.findUnique({
-      where: { id },
-      include: roleInclude,
-    });
-    if (!role) {
-      throw new NotFoundException('El rol no existe.');
-    }
-    if (role.isSystem) {
-      throw new ForbiddenException('El rol de sistema no se puede editar.');
-    }
-
-    const name = input.name !== undefined ? input.name.trim() : role.name;
-    const description =
-      input.description !== undefined
-        ? normalizeDescription(input.description)
-        : role.description;
-
-    if (name !== role.name) {
-      await this.assertNameAvailable(name, role.id);
-    }
-
-    const previousKeys = sortLeafPermissionKeys(
-      role.permissions.map((rp) => rp.permission.key),
-    );
-    const permissionsChanged = input.permissions !== undefined;
-    const nextKeys = permissionsChanged
-      ? sortLeafPermissionKeys(input.permissions ?? [])
-      : previousKeys;
-
-    const changedFields: string[] = [];
-    if (name !== role.name) changedFields.push('name');
-    if (description !== role.description) changedFields.push('description');
-    if (permissionsChanged) changedFields.push('permissions');
-
-    if (changedFields.length === 0) {
-      return this.toRoleResponse(role);
-    }
-
+    let result: { changed: boolean; role: RoleWithRelations };
     try {
-      await this.prisma.$transaction(async (tx) => {
+      result = await this.prisma.$transaction(async (tx) => {
+        if (!(await lockRoleRow(tx, id))) {
+          throw new NotFoundException('El rol no existe.');
+        }
+        const role = await tx.role.findUnique({
+          where: { id },
+          include: roleInclude,
+        });
+        if (!role) {
+          throw new NotFoundException('El rol no existe.');
+        }
+        if (role.isSystem) {
+          throw new ForbiddenException('El rol de sistema no se puede editar.');
+        }
+
+        const name = input.name !== undefined ? input.name.trim() : role.name;
+        const description =
+          input.description !== undefined
+            ? normalizeDescription(input.description)
+            : role.description;
+
+        const previousKeys = sortLeafPermissionKeys(
+          role.permissions.map((rp) => rp.permission.key),
+        );
+        const permissionsChanged = input.permissions !== undefined;
+        const nextKeys = permissionsChanged
+          ? sortLeafPermissionKeys(input.permissions ?? [])
+          : previousKeys;
+
+        // Un actor no puede tocar roles con permisos que él no tiene ni conceder permisos nuevos.
+        this.assertCanGrantPermissions(actor, previousKeys);
+        this.assertCanGrantPermissions(actor, nextKeys);
+
+        const changedFields: string[] = [];
+        if (name !== role.name) changedFields.push('name');
+        if (description !== role.description) changedFields.push('description');
+        if (permissionsChanged) changedFields.push('permissions');
+
+        if (changedFields.length === 0) {
+          return { changed: false, role };
+        }
+
+        if (name !== role.name) {
+          await lockRoleName(tx, name);
+          await this.assertNameAvailable(tx, name, role.id);
+        }
+
         await tx.role.update({
           where: { id },
           data: { name, description },
@@ -217,6 +238,37 @@ export class RolesService {
             });
           }
         }
+
+        const previousSet = new Set(previousKeys);
+        const nextSet = new Set(nextKeys);
+        await this.activity.record(
+          {
+            branchId: actor.branchId,
+            actorType: 'USER',
+            actorId: String(actor.id),
+            actorName: actor.name,
+            action: 'role.updated',
+            entityType: 'Role',
+            entityId: String(id),
+            metadata: {
+              name,
+              previousName: role.name,
+              changedFields,
+              permissionsAdded: nextKeys.filter((key) => !previousSet.has(key)),
+              permissionsRemoved: previousKeys.filter((key) => !nextSet.has(key)),
+              permissionsCount: nextKeys.length,
+            },
+            ip: meta.ip,
+            deviceInfo: meta.deviceInfo,
+          },
+          tx,
+        );
+
+        const updated = await tx.role.findUniqueOrThrow({
+          where: { id },
+          include: roleInclude,
+        });
+        return { changed: true, role: updated };
       });
     } catch (error: unknown) {
       if (isPrismaUniqueError(error)) {
@@ -225,13 +277,12 @@ export class RolesService {
       throw error;
     }
 
+    if (!result.changed) {
+      return this.toRoleResponse(result.role);
+    }
+
     // La caché se invalida antes de avisar a los clientes.
     this.permissionsService.invalidateRole(id);
-
-    const previousSet = new Set(previousKeys);
-    const nextSet = new Set(nextKeys);
-    const permissionsAdded = nextKeys.filter((key) => !previousSet.has(key));
-    const permissionsRemoved = previousKeys.filter((key) => !nextSet.has(key));
 
     const permissionsEvent: PermissionsUpdatedEvent = {
       roleId: id,
@@ -240,25 +291,7 @@ export class RolesService {
     };
     this.eventEmitter.emit(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
 
-    const auditEvent: ManagementEvent = {
-      branchId: actor.branchId,
-      actorId: actor.id,
-      actorName: actor.name,
-      entityId: id,
-      metadata: {
-        name,
-        previousName: role.name,
-        changedFields,
-        permissionsAdded,
-        permissionsRemoved,
-        permissionsCount: nextKeys.length,
-      },
-      ip: meta.ip,
-      deviceInfo: meta.deviceInfo,
-    };
-    this.eventEmitter.emit(DOMAIN_EVENTS.ROLE_UPDATED, auditEvent);
-
-    return this.getById(id);
+    return this.toRoleResponse(result.role);
   }
 
   async remove(
@@ -266,23 +299,60 @@ export class RolesService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<{ success: true; id: number }> {
-    const role = await this.prisma.role.findUnique({
-      where: { id },
-      include: roleInclude,
-    });
-    if (!role) {
-      throw new NotFoundException('El rol no existe.');
-    }
-    if (role.isSystem) {
-      throw new ForbiddenException('El rol de sistema no se puede eliminar.');
-    }
-    if (role._count.users > 0) {
-      throw new ConflictException(
-        'No se puede eliminar un rol que tiene usuarios asignados. Cámbiales el rol primero.',
-      );
-    }
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        if (!(await lockRoleRow(tx, id))) {
+          throw new NotFoundException('El rol no existe.');
+        }
+        const role = await tx.role.findUnique({
+          where: { id },
+          include: roleInclude,
+        });
+        if (!role) {
+          throw new NotFoundException('El rol no existe.');
+        }
+        if (role.isSystem) {
+          throw new ForbiddenException('El rol de sistema no se puede eliminar.');
+        }
+        this.assertCanGrantPermissions(
+          actor,
+          sortLeafPermissionKeys(role.permissions.map((rp) => rp.permission.key)),
+        );
+        if (role._count.users > 0) {
+          throw new ConflictException(
+            'No se puede eliminar un rol que tiene usuarios asignados. Cámbiales el rol primero.',
+          );
+        }
 
-    await this.prisma.role.delete({ where: { id } });
+        await tx.role.delete({ where: { id } });
+        await this.activity.record(
+          {
+            branchId: actor.branchId,
+            actorType: 'USER',
+            actorId: String(actor.id),
+            actorName: actor.name,
+            action: 'role.deleted',
+            entityType: 'Role',
+            entityId: String(id),
+            metadata: {
+              name: role.name,
+              description: role.description,
+              permissionCount: role.permissions.length,
+            },
+            ip: meta.ip,
+            deviceInfo: meta.deviceInfo,
+          },
+          tx,
+        );
+      });
+    } catch (error: unknown) {
+      if (isPrismaForeignKeyError(error)) {
+        throw new ConflictException(
+          'No se puede eliminar un rol que tiene usuarios asignados. Cámbiales el rol primero.',
+        );
+      }
+      throw error;
+    }
     this.permissionsService.invalidateRole(id);
 
     const permissionsEvent: PermissionsUpdatedEvent = {
@@ -291,21 +361,6 @@ export class RolesService {
       updatedAt: new Date().toISOString(),
     };
     this.eventEmitter.emit(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
-
-    const auditEvent: ManagementEvent = {
-      branchId: actor.branchId,
-      actorId: actor.id,
-      actorName: actor.name,
-      entityId: id,
-      metadata: {
-        name: role.name,
-        description: role.description,
-        permissionCount: role.permissions.length,
-      },
-      ip: meta.ip,
-      deviceInfo: meta.deviceInfo,
-    };
-    this.eventEmitter.emit(DOMAIN_EVENTS.ROLE_DELETED, auditEvent);
 
     return { success: true, id };
   }
@@ -367,14 +422,27 @@ export class RolesService {
     };
   }
 
-  private async assertNameAvailable(name: string, excludeId?: number): Promise<void> {
+  private assertCanGrantPermissions(actor: AuthUser, keys: readonly PermissionKey[]): void {
+    const missing = missingPermissions(actor, keys);
+    if (missing.length > 0) {
+      throw new ForbiddenException(
+        `No puedes gestionar permisos que no tienes: ${missing.join(', ')}.`,
+      );
+    }
+  }
+
+  private async assertNameAvailable(
+    client: Prisma.TransactionClient,
+    name: string,
+    excludeId?: number,
+  ): Promise<void> {
     const where: Prisma.RoleWhereInput = {
       name: { equals: name, mode: 'insensitive' },
     };
     if (excludeId !== undefined) {
       where.id = { not: excludeId };
     }
-    const existing = await this.prisma.role.findFirst({
+    const existing = await client.role.findFirst({
       where,
       select: { id: true },
     });

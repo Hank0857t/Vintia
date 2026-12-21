@@ -14,6 +14,8 @@
     "dev:customer": "pnpm --filter @vintia/customer dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
+    "check:constraints": "node scripts/check-constraints.mjs",
+    "check:fast": "pnpm typecheck && pnpm check:constraints && pnpm prisma:validate",
     "prisma:validate": "pnpm --filter @vintia/api prisma:validate",
     "prisma:format": "pnpm --filter @vintia/api prisma:format",
     "prisma:generate": "pnpm --filter @vintia/api prisma:generate",

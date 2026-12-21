@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: vintia
+          POSTGRES_USER: vintia
+          POSTGRES_PASSWORD: vintia_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vintia -d vintia"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Crear .env de CI
+        run: |
+          cat > .env <<'EOF'
+          DATABASE_URL="postgresql://vintia:vintia_ci@localhost:5432/vintia?schema=public"
+          NODE_ENV=test
+          PORT=3000
+          TRUST_PROXY=0
+          CORS_ORIGINS=http://localhost:5173,http://localhost:5174
+          JWT_ACCESS_SECRET=ci_access_secret_con_al_menos_32_caracteres_seguros
+          JWT_ACCESS_EXPIRES_IN=15m
+          JWT_REFRESH_SECRET=ci_refresh_secret_con_al_menos_32_caracteres_seguros
+          JWT_REFRESH_EXPIRES_IN=7d
+          JWT_GUEST_SECRET=ci_guest_secret_con_al_menos_32_caracteres_seguros
+          JWT_GUEST_EXPIRES_IN=6h
+          ATTENDANCE_QR_SECRET=ci_attendance_qr_secret_seguro
+          VAPID_SUBJECT=mailto:admin@vintia.local
+          VAPID_PUBLIC_KEY=
+          VAPID_PRIVATE_KEY=
+          SEED_ADMIN_EMAIL=admin@vintia.local
+          SEED_ADMIN_PASSWORD=AdminVintia2026!
+          SEED_ADMIN_NAME=Administrador
+          ADMIN_APP_URL=http://localhost:5173
+          CUSTOMER_APP_URL=http://localhost:5174
+          PUBLIC_APP_URL=http://localhost:5174
+          PENDING_ORDER_TTL_MINUTES=30
+          EOF
+          mkdir -p apps/api/storage/branding
+
+      - name: Build shared
+        run: pnpm --filter @vintia/shared build
+
+      - name: Generar cliente Prisma
+        run: pnpm prisma:generate
+
+      - name: Aplicar migraciones y seed
+        run: |
+          pnpm db:deploy
+          pnpm db:seed
+
+      - name: Checks rápidos
+        run: pnpm check:fast
+
+      - name: Build de todos los paquetes
+        run: pnpm -r build
+
+      - name: Levantar API
+        run: |
+          pnpm --filter @vintia/api start:prod > api.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/api/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat api.log
+          exit 1
+
+      - name: Pruebas de integración
+        run: pnpm --filter @vintia/api test
+
+      - name: Logs de la API si falla
+        if: failure()
+        run: cat api.log

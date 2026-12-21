@@ -1,0 +1,957 @@
+/**
+ * Pruebas de integración del Hito 2: app del cliente por QR, confirmación de
+ * pedidos (C-04), idempotencia de invitados (C-10) y suscripciones Push.
+ *
+ * Requisitos: API levantada, base migrada y seed aplicado. Crea su propio
+ * local (`Guest Local Test`) y usuarios `@guest.test`; limpia al terminar.
+ */
+import { createHmac } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import type { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { PrismaClient, type Prisma } from '@prisma/client';
+import { withoutImmutableGuards } from './immutable-cleanup';
+import { PERMISSIONS } from '@vintia/shared';
+import { ActivityService } from '../src/activity/activity.service';
+import type { OrderRecipientsService } from '../src/notifications/order-recipients.service';
+import { OrdersService } from '../src/orders/orders.service';
+import type { PrismaService } from '../src/prisma/prisma.service';
+
+const prisma = new PrismaClient();
+const API_URL = process.env.API_URL ?? 'http://localhost:3000/api';
+const BRANCH_NAME = 'Guest Local Test';
+const STAFF_EMAIL = 'staff@guest.test';
+
+interface ApiResult {
+  status: number;
+  body: any;
+  text: string;
+}
+
+interface ApiOptions {
+  method?: string;
+  token?: string;
+  body?: unknown;
+  idem?: string;
+  branchId?: number;
+}
+
+async function api(path: string, options: ApiOptions = {}): Promise<ApiResult> {
+  const headers: Record<string, string> = {};
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+    if (options.branchId) headers['X-Branch-Id'] = String(options.branchId);
+  }
+  if (options.idem) headers['Idempotency-Key'] = options.idem;
+  let body: string | undefined;
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(options.body);
+  }
+  const response = await fetch(`${API_URL}${path}`, {
+    method: options.method ?? 'GET',
+    headers,
+    body,
+  });
+  const text = await response.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text.length > 0 ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  return { status: response.status, body: parsed, text };
+}
+
+function expectStatus(res: ApiResult, expected: number): void {
+  assert.equal(res.status, expected, `Se esperaba ${expected}. status=${res.status} body=${res.text.slice(0, 400)}`);
+}
+
+function expectMessage(res: ApiResult, fragment: string): void {
+  const message = typeof res.body?.message === 'string' ? res.body.message : res.text;
+  assert.ok(message.includes(fragment), `Se esperaba mensaje con "${fragment}". Recibido: ${message}`);
+}
+
+let idemCounter = 0;
+function idem(label: string): string {
+  idemCounter += 1;
+  return `guest-${Date.now()}-${idemCounter}-${label}`;
+}
+
+function base64url(value: string): string {
+  return Buffer.from(value, 'utf8').toString('base64url');
+}
+
+function signStaffToken(userId: number, email: string): string {
+  const secret = process.env.JWT_ACCESS_SECRET ?? '';
+  assert.ok(secret.length > 0, 'JWT_ACCESS_SECRET no disponible.');
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const header = base64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payload = base64url(
+    JSON.stringify({
+      sub: userId,
+      email,
+      type: 'staff',
+      issuedAtMs: nowMs,
+      iat: nowSec,
+      exp: nowSec + 3600,
+    }),
+  );
+  const signature = createHmac('sha256', secret)
+    .update(`${header}.${payload}`)
+    .digest('base64url');
+  return `${header}.${payload}.${signature}`;
+}
+
+interface State {
+  branchId: number;
+  adminRoleId: number;
+  staffId: number;
+  staffToken: string;
+  categoryId: number;
+  productId: number;
+  tableId: number;
+  qrToken: string;
+  sessionId: number;
+  checkId: number;
+  guest1Token: string;
+  guest1Id: number;
+  guest2Token: string;
+  guest2Id: number;
+}
+
+const state = {} as State;
+
+async function cleanup(): Promise<void> {
+  await withoutImmutableGuards(prisma, async () => {
+  const users = await prisma.user.findMany({
+    where: { email: { endsWith: '@guest.test' } },
+    select: { id: true },
+  });
+  const userIds = users.map((user) => user.id);
+  const branches = await prisma.branch.findMany({
+    where: { name: BRANCH_NAME },
+    select: { id: true },
+  });
+  const branchIds = branches.map((branch) => branch.id);
+  const products = await prisma.product.findMany({
+    where: { name: { startsWith: 'Guest ' } },
+    select: { id: true },
+  });
+  const productIds = products.map((product) => product.id);
+
+  const activityConds: Prisma.ActivityLogWhereInput[] = [];
+  if (branchIds.length > 0) activityConds.push({ branchId: { in: branchIds } });
+  if (userIds.length > 0) activityConds.push({ actorId: { in: userIds.map(String) } });
+  if (activityConds.length > 0) {
+    await prisma.activityLog.deleteMany({ where: { OR: activityConds } });
+  }
+  const idemConds: Prisma.IdempotencyKeyWhereInput[] = [{ key: { startsWith: 'guest-' } }];
+  if (userIds.length > 0) idemConds.push({ userId: { in: userIds } });
+  await prisma.idempotencyKey.deleteMany({ where: { OR: idemConds } });
+
+  if (userIds.length > 0) {
+    await prisma.pushSubscription.deleteMany({ where: { userId: { in: userIds } } });
+  }
+  if (branchIds.length > 0) {
+    const sessionWhere = { session: { branchId: { in: branchIds } } };
+    await prisma.tableOpenRequest.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.orderItem.deleteMany({ where: sessionWhere });
+    await prisma.check.deleteMany({ where: sessionWhere });
+    await prisma.guest.deleteMany({ where: sessionWhere });
+    await prisma.tableSession.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.table.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.inventoryMovement.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.cashMovement.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.payment.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.cashRegister.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.attendance.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.workShift.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.localSettings.deleteMany({ where: { branchId: { in: branchIds } } });
+  }
+  if (productIds.length > 0) {
+    await prisma.product.deleteMany({ where: { id: { in: productIds } } });
+  }
+  await prisma.category.deleteMany({ where: { name: { startsWith: 'Guest ' } } });
+  if (userIds.length > 0) {
+    await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+  }
+  const roles = await prisma.role.findMany({
+    where: { name: { startsWith: 'Guest ' }, isSystem: false },
+    select: { id: true },
+  });
+  if (roles.length > 0) {
+    const roleIds = roles.map((role) => role.id);
+    await prisma.rolePermission.deleteMany({ where: { roleId: { in: roleIds } } });
+    await prisma.role.deleteMany({ where: { id: { in: roleIds } } });
+  }
+  if (branchIds.length > 0) {
+    await prisma.branch.deleteMany({ where: { id: { in: branchIds } } });
+  }
+  });
+}
+
+before(async () => {
+  const health = await api('/health');
+  expectStatus(health, 200);
+  await cleanup();
+
+  const adminRole = await prisma.role.findFirstOrThrow({ where: { isSystem: true } });
+  state.adminRoleId = adminRole.id;
+
+  const branch = await prisma.branch.create({
+    data: { name: BRANCH_NAME, timezone: 'America/Lima', currency: 'PEN', isActive: true },
+  });
+  state.branchId = branch.id;
+  await prisma.localSettings.create({
+    data: {
+      branchId: branch.id,
+      businessName: BRANCH_NAME,
+      taxRate: 18,
+      currency: 'PEN',
+      requireOrderConfirmation: true,
+      customerCancelWindowMinutes: 2,
+      pendingEscalationMinutes: 1,
+      blockQrOrdersWithoutStaff: true,
+    },
+  });
+
+  const staff = await prisma.user.create({
+    data: {
+      email: STAFF_EMAIL,
+      name: 'Staff Guest Test',
+      passwordHash: 'not-used-in-tests',
+      roleId: adminRole.id,
+      isActive: true,
+      branches: { create: { branchId: branch.id, isDefault: true } },
+    },
+  });
+  state.staffId = staff.id;
+  state.staffToken = signStaffToken(staff.id, staff.email);
+
+  // Asistencia abierta para que el personal de turno sea destinatario elegible.
+  await prisma.attendance.create({
+    data: {
+      branchId: branch.id,
+      userId: staff.id,
+      workDate: new Date(),
+      clockInAt: new Date(Date.now() - 60_000),
+      status: 'OPEN',
+      inMethod: 'APP',
+    },
+  });
+
+  const category = await prisma.category.create({ data: { name: 'Guest Bebidas' } });
+  state.categoryId = category.id;
+  const product = await prisma.product.create({
+    data: {
+      categoryId: category.id,
+      name: 'Guest Pilsen',
+      preparationArea: 'BARRA',
+      salePrice: '10.00',
+      priceIncludesIgv: true,
+      taxRate: '18.00',
+      cost: '4.00',
+      unit: 'UNIDAD',
+      stockLevels: {
+        create: { branchId: branch.id, quantity: '20.000', minStock: '0.000' },
+      },
+    },
+  });
+  state.productId = product.id;
+
+  const table = await prisma.table.create({
+    data: {
+      branchId: branch.id,
+      number: 'G1',
+      name: 'Guest Mesa',
+      qrToken: `guesttoken${Date.now()}abc`,
+    },
+  });
+  state.tableId = table.id;
+  state.qrToken = table.qrToken;
+
+  const openCash = await api('/caja/apertura', {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('open-cash'),
+    body: { initialAmount: 50 },
+  });
+  expectStatus(openCash, 201);
+
+  const openSession = await api(`/mesas/${table.id}/sesiones`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('open-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(openSession, 201);
+  state.sessionId = openSession.body.id;
+  state.checkId = openSession.body.checks[0].id;
+});
+
+after(async () => {
+  await cleanup();
+  await prisma.$disconnect();
+});
+
+test('invitados: QR + PIN, carta, declaración de edad y límites de intentos', async () => {
+  const tableInfo = await api(`/publico/mesas/${state.qrToken}`);
+  expectStatus(tableInfo, 200);
+  assert.equal(tableInfo.body.table.number, 'G1');
+  assert.equal(tableInfo.body.sessionOpen, true);
+
+  const noPin = await api(`/publico/mesas/${state.qrToken}/unirse`, {
+    method: 'POST',
+    body: { alias: 'Sin PIN', deviceId: 'device-no-pin', ageConfirmed: true },
+  });
+  expectStatus(noPin, 200);
+  assert.equal(noPin.body.guest.alias, 'Sin PIN');
+  assert.ok(typeof noPin.body.token === 'string' && noPin.body.token.length > 0);
+  assert.equal(noPin.body.session.tableNumber, 'G1');
+  await withoutImmutableGuards(prisma, async () => {
+    await prisma.activityLog.deleteMany({
+      where: {
+        branchId: state.branchId,
+        action: 'guest.joined',
+        actorId: String(noPin.body.guest.id),
+      },
+    });
+  });
+  await prisma.guest.delete({ where: { id: noPin.body.guest.id } });
+
+  const wrongPin = await api(`/publico/mesas/${state.qrToken}/unirse`, {
+    method: 'POST',
+    body: { alias: 'Ana', pin: '0000', deviceId: 'device-wrong-pin', ageConfirmed: true },
+  });
+  expectStatus(wrongPin, 401);
+  expectMessage(wrongPin, 'PIN incorrecto');
+
+  const noAge = await api(`/publico/mesas/${state.qrToken}/unirse`, {
+    method: 'POST',
+    body: { alias: 'Ana', pin: '0000', deviceId: 'device-wrong-pin', ageConfirmed: false },
+  });
+  expectStatus(noAge, 400);
+
+  const session = await prisma.tableSession.findUniqueOrThrow({ where: { id: state.sessionId } });
+  const join1 = await api(`/publico/mesas/${state.qrToken}/unirse`, {
+    method: 'POST',
+    body: {
+      alias: 'Ana',
+      pin: session.pin,
+      deviceId: 'device-guest-1',
+      ageConfirmed: true,
+    },
+  });
+  expectStatus(join1, 200);
+  assert.equal(join1.body.guest.alias, 'Ana');
+  assert.equal(join1.body.session.accountMode, 'SHARED');
+  state.guest1Token = join1.body.token;
+  state.guest1Id = join1.body.guest.id;
+
+  const join2 = await api(`/publico/mesas/${state.qrToken}/unirse`, {
+    method: 'POST',
+    body: {
+      alias: 'Luis',
+      pin: session.pin,
+      deviceId: 'device-guest-2',
+      ageConfirmed: true,
+    },
+  });
+  expectStatus(join2, 200);
+  state.guest2Token = join2.body.token;
+  state.guest2Id = join2.body.guest.id;
+
+  const joinedAudit = await prisma.activityLog.count({
+    where: { branchId: state.branchId, action: 'guest.joined' },
+  });
+  assert.equal(joinedAudit, 2);
+
+  const carta = await api('/publico/carta', { token: state.guest1Token });
+  expectStatus(carta, 200);
+  assert.equal(carta.body.items.length, 1);
+  assert.equal(carta.body.items[0].name, 'Guest Pilsen');
+  assert.equal(carta.body.items[0].availableStock, '20.000');
+  assert.equal(carta.body.confirmationRequired, true);
+  assert.equal(carta.body.orderingEnabled, true);
+
+  const noToken = await api('/publico/carta');
+  expectStatus(noToken, 401);
+});
+
+test('confirmación QR: nace POR_CONFIRMAR, confirmar es atómico y recién notifica', async () => {
+  const withoutIdem = await api('/publico/pedidos', {
+    method: 'POST',
+    token: state.guest1Token,
+    body: { items: [{ productId: state.productId, quantity: 1 }] },
+  });
+  expectStatus(withoutIdem, 400);
+  expectMessage(withoutIdem, 'Idempotency-Key');
+
+  const orderKey = idem('guest-order-1');
+  const create = await api('/publico/pedidos', {
+    method: 'POST',
+    token: state.guest1Token,
+    idem: orderKey,
+    body: { items: [{ productId: state.productId, quantity: 1, notes: 'Bien fría' }] },
+  });
+  expectStatus(create, 201);
+  assert.equal(create.body.confirmationRequired, true);
+  const itemId = create.body.items[0].id as number;
+  assert.equal(create.body.items[0].status, 'POR_CONFIRMAR');
+
+  const row = await prisma.orderItem.findUniqueOrThrow({ where: { id: itemId } });
+  assert.equal(row.status, 'POR_CONFIRMAR');
+  assert.equal(row.confirmedAt, null);
+  assert.equal(row.createdByGuestId, state.guest1Id);
+  assert.equal(row.createdByUserId, null);
+
+  // Replay idempotente devuelve exactamente el mismo pedido.
+  const replay = await api('/publico/pedidos', {
+    method: 'POST',
+    token: state.guest1Token,
+    idem: orderKey,
+    body: { items: [{ productId: state.productId, quantity: 1, notes: 'Bien fría' }] },
+  });
+  expectStatus(replay, 201);
+  assert.equal(replay.body.items[0].id, itemId);
+
+  // Misma clave con distinto cuerpo -> 409.
+  const conflict = await api('/publico/pedidos', {
+    method: 'POST',
+    token: state.guest1Token,
+    idem: orderKey,
+    body: { items: [{ productId: state.productId, quantity: 2 }] },
+  });
+  expectStatus(conflict, 409);
+
+  // Un pedido sin confirmar aún no puede aceptarse.
+  const acceptUnconfirmed = await api(`/pedidos/${itemId}/aceptar`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('accept-unconfirmed'),
+  });
+  expectStatus(acceptUnconfirmed, 409);
+  expectMessage(acceptUnconfirmed, 'confirmado');
+
+  const confirm = await api(`/pedidos/${itemId}/confirmar`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('confirm-item'),
+  });
+  expectStatus(confirm, 200);
+  assert.equal(confirm.body.status, 'PENDIENTE');
+  assert.equal(confirm.body.confirmedById, state.staffId);
+
+  const confirmAgain = await api(`/pedidos/${itemId}/confirmar`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('confirm-item-again'),
+  });
+  expectStatus(confirmAgain, 409);
+  expectMessage(confirmAgain, 'ya fue confirmado');
+
+  const confirmAudit = await prisma.activityLog.count({
+    where: { branchId: state.branchId, action: 'order.item.confirmed', entityId: String(itemId) },
+  });
+  assert.equal(confirmAudit, 1);
+
+  // El invitado puede cancelar mientras está pendiente, pero no tras ser aceptado.
+  const listBeforeAccept = await api('/publico/pedidos', { token: state.guest1Token });
+  expectStatus(listBeforeAccept, 200);
+  assert.equal(listBeforeAccept.body.items[0].canCancel, true);
+  assert.equal(listBeforeAccept.body.items[0].status, 'PENDIENTE');
+
+  const accept = await api(`/pedidos/${itemId}/aceptar`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('accept-confirmed'),
+  });
+  expectStatus(accept, 200);
+  assert.equal(accept.body.status, 'ACEPTADO');
+
+  const cancelAfterAccept = await api(`/publico/pedidos/${itemId}/cancelar`, {
+    method: 'POST',
+    token: state.guest1Token,
+    idem: idem('cancel-after-accept'),
+  });
+  expectStatus(cancelAfterAccept, 409);
+  expectMessage(cancelAfterAccept, 'ya fue tomado');
+
+  const listAfterAccept = await api('/publico/pedidos', { token: state.guest1Token });
+  expectStatus(listAfterAccept, 200);
+  assert.equal(listAfterAccept.body.items[0].canCancel, false);
+  assert.equal(listAfterAccept.body.items[0].status, 'ACEPTADO');
+
+  const stock = await prisma.stockLevel.findUniqueOrThrow({
+    where: { productId_branchId: { productId: state.productId, branchId: state.branchId } },
+  });
+  assert.equal(stock.quantity.toFixed(3), '19.000');
+});
+
+test('invitados: cancelación dentro de la ventana, auto-confirmación y aislamiento por invitado', async () => {
+  const create = await api('/publico/pedidos', {
+    method: 'POST',
+    token: state.guest2Token,
+    idem: idem('guest-order-2'),
+    body: { items: [{ productId: state.productId, quantity: 2 }] },
+  });
+  expectStatus(create, 201);
+  const itemId = create.body.items[0].id as number;
+  const beforeCancel = await api('/publico/pedidos', { token: state.guest2Token });
+  expectStatus(beforeCancel, 200);
+  assert.equal(beforeCancel.body.items[0].canCancel, true);
+
+  const cancel = await api(`/publico/pedidos/${itemId}/cancelar`, {
+    method: 'POST',
+    token: state.guest2Token,
+    idem: idem('guest-cancel'),
+  });
+  expectStatus(cancel, 200);
+  assert.equal(cancel.body.status, 'ANULADO');
+  assert.equal(cancel.body.cancelReason, 'Cancelado por el cliente');
+
+  const row = await prisma.orderItem.findUniqueOrThrow({ where: { id: itemId } });
+  assert.equal(row.cancelledById, null);
+  assert.equal(row.stockDeductedAt, null);
+  const cancelAudit = await prisma.activityLog.findFirstOrThrow({
+    where: { branchId: state.branchId, action: 'order.item.cancelled', entityId: String(itemId) },
+  });
+  assert.equal(cancelAudit.actorType, 'GUEST');
+  assert.equal(cancelAudit.actorName, 'Luis');
+
+  // Otro invitado no puede cancelar un pedido ajeno.
+  const cancelOther = await api(`/publico/pedidos/${itemId}/cancelar`, {
+    method: 'POST',
+    token: state.guest1Token,
+    idem: idem('cancel-other'),
+  });
+  expectStatus(cancelOther, 404);
+
+  // Con requireOrderConfirmation=false el pedido nace PENDIENTE.
+  await prisma.localSettings.update({
+    where: { branchId: state.branchId },
+    data: { requireOrderConfirmation: false },
+  });
+  const auto = await api('/publico/pedidos', {
+    method: 'POST',
+    token: state.guest2Token,
+    idem: idem('guest-order-auto'),
+    body: { items: [{ productId: state.productId, quantity: 1 }] },
+  });
+  expectStatus(auto, 201);
+  assert.equal(auto.body.confirmationRequired, false);
+  assert.equal(auto.body.items[0].status, 'PENDIENTE');
+  const autoRow = await prisma.orderItem.findUniqueOrThrow({
+    where: { id: auto.body.items[0].id as number },
+  });
+  assert.ok(autoRow.confirmedAt instanceof Date);
+
+  // Ventana de cancelación vencida -> 409.
+  await prisma.localSettings.update({
+    where: { branchId: state.branchId },
+    data: { customerCancelWindowMinutes: 0 },
+  });
+  const expiredOrder = await api('/publico/pedidos', {
+    method: 'POST',
+    token: state.guest2Token,
+    idem: idem('guest-order-expired-window'),
+    body: { items: [{ productId: state.productId, quantity: 1 }] },
+  });
+  expectStatus(expiredOrder, 201);
+  const expiredCancel = await api(`/publico/pedidos/${expiredOrder.body.items[0].id}/cancelar`, {
+    method: 'POST',
+    token: state.guest2Token,
+    idem: idem('cancel-expired'),
+  });
+  expectStatus(expiredCancel, 409);
+  expectMessage(expiredCancel, 'expiró');
+});
+
+test('notificaciones: estado y suscripción Push del personal', async () => {
+  const status = await api('/notificaciones/estado', {
+    token: state.staffToken,
+    branchId: state.branchId,
+  });
+  expectStatus(status, 200);
+  assert.equal(status.body.subscriptions, 0);
+  assert.equal(typeof status.body.enabled, 'boolean');
+
+  const endpoint = 'https://push.example.test/subscription/guest-suite';
+  const subscribe = await api('/notificaciones/suscripciones', {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('push-subscribe'),
+    body: {
+      endpoint,
+      deviceId: 'device-staff-test',
+      keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
+    },
+  });
+  expectStatus(subscribe, 201);
+
+  const statusAfter = await api('/notificaciones/estado', {
+    token: state.staffToken,
+    branchId: state.branchId,
+  });
+  expectStatus(statusAfter, 200);
+  assert.equal(statusAfter.body.subscriptions, 1);
+
+  const unsubscribe = await api('/notificaciones/suscripciones', {
+    method: 'DELETE',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('push-unsubscribe'),
+    body: { endpoint },
+  });
+  expectStatus(unsubscribe, 200);
+  const remaining = await prisma.pushSubscription.count({
+    where: { userId: state.staffId, endpoint },
+  });
+  assert.equal(remaining, 0);
+});
+
+test('permisos: la bandeja de pedidos acepta a receptores y confirmadores', async () => {
+  // Un rol con solo notificaciones.pedidos.recibir puede listar /pedidos,
+  // pero no confirmar ni aceptar.
+  const role = await prisma.role.create({
+    data: {
+      name: 'Guest Receptor',
+      description: 'Solo recibe avisos',
+    },
+  });
+  // El seed no garantiza IDs de permiso; se vincula por clave.
+  const receivePermission = await prisma.permission.findUniqueOrThrow({
+    where: { key: PERMISSIONS.notificaciones.pedidos.recibir },
+  });
+  await prisma.rolePermission.create({
+    data: { roleId: role.id, permissionId: receivePermission.id },
+  });
+  const receiver = await prisma.user.create({
+    data: {
+      email: 'receiver@guest.test',
+      name: 'Receptor Guest Test',
+      passwordHash: 'not-used-in-tests',
+      roleId: role.id,
+      isActive: true,
+      branches: { create: { branchId: state.branchId, isDefault: true } },
+    },
+  });
+  const receiverToken = signStaffToken(receiver.id, receiver.email);
+
+  const list = await api('/pedidos?page=1&pageSize=10', {
+    token: receiverToken,
+    branchId: state.branchId,
+  });
+  expectStatus(list, 200);
+
+  const confirm = await api('/pedidos/1/confirmar', {
+    method: 'POST',
+    token: receiverToken,
+    branchId: state.branchId,
+    idem: idem('receiver-confirm'),
+  });
+  expectStatus(confirm, 403);
+
+  await prisma.user.delete({ where: { id: receiver.id } });
+  await prisma.rolePermission.deleteMany({ where: { roleId: role.id } });
+  await prisma.role.delete({ where: { id: role.id } });
+});
+
+test('cerrar la mesa invalida los JWT de sesión de los invitados', async () => {
+  const activeItems = await prisma.orderItem.findMany({
+    where: {
+      sessionId: state.sessionId,
+      status: { notIn: ['ANULADO', 'ENTREGADO'] },
+    },
+    select: { id: true },
+  });
+  for (const item of activeItems) {
+    const cancel = await api(`/pedidos/${item.id}/anular`, {
+      method: 'POST',
+      token: state.staffToken,
+      branchId: state.branchId,
+      idem: idem('cancel-before-close'),
+      body: { reason: 'Limpieza de prueba' },
+    });
+    expectStatus(cancel, 200);
+  }
+
+  const close = await api(`/sesiones/${state.sessionId}/cerrar`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('close-session'),
+    body: {},
+  });
+  expectStatus(close, 200);
+  assert.equal(close.body.table.status, 'LIBRE');
+
+  const afterClose = await api('/publico/carta', { token: state.guest1Token });
+  expectStatus(afterClose, 401);
+  expectMessage(afterClose, 'cerrada');
+});
+
+test('solicitud de apertura: cliente pide desde mesa libre y el personal acepta', async () => {
+  const table = await prisma.table.create({
+    data: {
+      branchId: state.branchId,
+      number: 'G2',
+      name: 'Mesa solicitud',
+      qrToken: `guestopen${Date.now()}xyz`,
+    },
+  });
+
+  const carta = await api(`/publico/mesas/${table.qrToken}/carta?deviceId=device-open-1`);
+  expectStatus(carta, 200);
+  assert.equal(carta.body.sessionOpen, false);
+  assert.equal(carta.body.requestOpenEnabled, true);
+  assert.equal(carta.body.openRequest, null);
+
+  const request = await api(`/publico/mesas/${table.qrToken}/solicitud-apertura`, {
+    method: 'POST',
+    body: {
+      alias: 'Sofía',
+      deviceId: 'device-open-1',
+      ageConfirmed: true,
+      items: [{ productId: state.productId, quantity: 2, notes: 'Sin hielo' }],
+    },
+  });
+  expectStatus(request, 201);
+  assert.equal(request.body.status, 'PENDIENTE');
+  assert.equal(request.body.itemCount, 2);
+  const requestId = request.body.id as number;
+  assert.ok(requestId > 0);
+
+  const cartaPending = await api(`/publico/mesas/${table.qrToken}/carta?deviceId=device-open-1`);
+  expectStatus(cartaPending, 200);
+  assert.equal(cartaPending.body.openRequest.id, requestId);
+  assert.equal(cartaPending.body.openRequest.status, 'PENDIENTE');
+  assert.equal(cartaPending.body.openRequest.alias, 'Sofía');
+
+  const secondRequest = await api(`/publico/mesas/${table.qrToken}/solicitud-apertura`, {
+    method: 'POST',
+    body: {
+      alias: 'Sofía',
+      deviceId: 'device-open-1',
+      ageConfirmed: true,
+      items: [{ productId: state.productId, quantity: 1 }],
+    },
+  });
+  expectStatus(secondRequest, 201);
+  assert.equal(secondRequest.body.id, requestId, 'La solicitud pendiente se reutiliza');
+
+  const list = await api('/mesas', { token: state.staffToken, branchId: state.branchId });
+  expectStatus(list, 200);
+  const tableRow = (list.body as Array<{ id: number; openRequest: { id: number; alias: string; items: Array<{ name: string }> } | null }>).find(
+    (row) => row.id === table.id,
+  );
+  assert.ok(tableRow);
+  assert.equal(tableRow.openRequest?.id, requestId);
+  assert.equal(tableRow.openRequest?.alias, 'Sofía');
+  assert.equal(tableRow.openRequest?.items[0]?.name, 'Guest Pilsen');
+
+  const accept = await api(`/mesas/${table.id}/solicitudes/${requestId}/aceptar`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('accept-open-request'),
+  });
+  expectStatus(accept, 200);
+  assert.equal(accept.body.accountMode, 'SHARED');
+  assert.equal(accept.body.checks.length, 1);
+
+  const tableAfter = await api(`/mesas/${table.id}`, {
+    token: state.staffToken,
+    branchId: state.branchId,
+  });
+  expectStatus(tableAfter, 200);
+  assert.equal(tableAfter.body.status, 'OCUPADA');
+  assert.equal(tableAfter.body.openRequest, null);
+
+  const cartaAccepted = await api(`/publico/mesas/${table.qrToken}/carta?deviceId=device-open-1`);
+  expectStatus(cartaAccepted, 200);
+  assert.equal(cartaAccepted.body.sessionOpen, true);
+  assert.equal(cartaAccepted.body.openRequest.status, 'ACEPTADA');
+
+  const join = await api(`/publico/mesas/${table.qrToken}/unirse`, {
+    method: 'POST',
+    body: { alias: 'Sofía', deviceId: 'device-open-1', ageConfirmed: true },
+  });
+  expectStatus(join, 200);
+  assert.equal(join.body.session.id, accept.body.id);
+
+  const order = await api('/publico/pedidos', {
+    method: 'POST',
+    token: join.body.token,
+    idem: idem('open-request-order'),
+    body: { items: [{ productId: state.productId, quantity: 2 }] },
+  });
+  expectStatus(order, 201);
+  assert.ok(['POR_CONFIRMAR', 'PENDIENTE'].includes(order.body.items[0].status as string));
+
+  const audit = await prisma.activityLog.count({
+    where: { branchId: state.branchId, action: 'table.open_requested' },
+  });
+  assert.ok(audit >= 1);
+
+  // El personal también puede rechazar una solicitud.
+  const table2 = await prisma.table.create({
+    data: {
+      branchId: state.branchId,
+      number: 'G3',
+      name: 'Mesa rechazo',
+      qrToken: `guestreject${Date.now()}xyz`,
+    },
+  });
+  const request2 = await api(`/publico/mesas/${table2.qrToken}/solicitud-apertura`, {
+    method: 'POST',
+    body: {
+      alias: 'Luis',
+      deviceId: 'device-open-2',
+      ageConfirmed: true,
+      items: [{ productId: state.productId, quantity: 1 }],
+    },
+  });
+  expectStatus(request2, 201);
+  const reject = await api(`/mesas/${table2.id}/solicitudes/${request2.body.id}/rechazar`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('reject-open-request'),
+  });
+  expectStatus(reject, 200);
+  const cartaRejected = await api(`/publico/mesas/${table2.qrToken}/carta?deviceId=device-open-2`);
+  expectStatus(cartaRejected, 200);
+  assert.equal(cartaRejected.body.openRequest.status, 'RECHAZADA');
+  assert.equal(cartaRejected.body.sessionOpen, false);
+});
+
+test('C-15: reserva blanda de stock, carta pública y vencimiento de pendientes', async () => {
+  const limited = await prisma.product.create({
+    data: {
+      categoryId: state.categoryId,
+      name: 'Guest Única',
+      preparationArea: 'BARRA',
+      salePrice: '15.00',
+      priceIncludesIgv: true,
+      taxRate: '18.00',
+      cost: '6.00',
+      unit: 'UNIDAD',
+      stockLevels: {
+        create: { branchId: state.branchId, quantity: '1.000', minStock: '0.000' },
+      },
+    },
+  });
+  const table = await prisma.table.create({
+    data: {
+      branchId: state.branchId,
+      number: 'G4',
+      name: 'Mesa reserva',
+      qrToken: `guestreserve${Date.now()}xyz`,
+    },
+  });
+  const session = await api(`/mesas/${table.id}/sesiones`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('reserve-session-open'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+
+  const first = await api(`/sesiones/${session.body.id}/pedidos`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('reserve-order-1'),
+    body: { items: [{ productId: limited.id, quantity: 1 }] },
+  });
+  expectStatus(first, 201);
+  const firstItemId = first.body.items[0].id as number;
+  assert.equal(first.body.items[0].status, 'PENDIENTE');
+
+  const carta = await api(`/publico/mesas/${table.qrToken}/carta?deviceId=device-reserve`);
+  expectStatus(carta, 200);
+  assert.ok(
+    !(carta.body.items as Array<{ id: number }>).some((item) => item.id === limited.id),
+    'La carta no debe ofrecer el producto sin stock disponible por reserva',
+  );
+
+  const second = await api(`/sesiones/${session.body.id}/pedidos`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('reserve-order-2'),
+    body: { items: [{ productId: limited.id, quantity: 1 }] },
+  });
+  expectStatus(second, 409);
+  expectMessage(second, 'No hay stock suficiente');
+  expectMessage(second, '0.000');
+
+  const ttl = process.env.PENDING_ORDER_TTL_MINUTES;
+  process.env.PENDING_ORDER_TTL_MINUTES = '30';
+  try {
+    const configStub = {
+      get: (key: string) =>
+        key === 'PENDING_ORDER_TTL_MINUTES' ? process.env.PENDING_ORDER_TTL_MINUTES : undefined,
+    } as unknown as ConfigService;
+    const service = new OrdersService(
+      prisma as unknown as PrismaService,
+      new ActivityService(prisma as unknown as PrismaService),
+      new EventEmitter2(),
+      {} as OrderRecipientsService,
+      configStub,
+    );
+    const expired = await service.expireStaleOrders(
+      new Date(Date.now() + 31 * 60_000),
+      state.branchId,
+    );
+    assert.ok(expired >= 1, 'Debe vencer el pedido pendiente de prueba');
+  } finally {
+    if (ttl === undefined) delete process.env.PENDING_ORDER_TTL_MINUTES;
+    else process.env.PENDING_ORDER_TTL_MINUTES = ttl;
+  }
+
+  const expiredRow = await prisma.orderItem.findUniqueOrThrow({ where: { id: firstItemId } });
+  assert.equal(expiredRow.status, 'ANULADO');
+  assert.match(expiredRow.cancelReason ?? '', /vencido/i);
+  const expiryAudit = await prisma.activityLog.findFirst({
+    where: {
+      branchId: state.branchId,
+      entityId: String(firstItemId),
+      action: 'order.item.cancelled',
+    },
+    orderBy: { id: 'desc' },
+  });
+  const expiryMeta = expiryAudit?.metadata as { automatic?: boolean; ttlMinutes?: number } | null;
+  assert.equal(expiryMeta?.automatic, true);
+  assert.equal(expiryMeta?.ttlMinutes, 30);
+
+  // La reserva se liberó: el producto vuelve a la carta y puede pedirse de nuevo.
+  const cartaAfter = await api(`/publico/mesas/${table.qrToken}/carta?deviceId=device-reserve`);
+  expectStatus(cartaAfter, 200);
+  const listed = (cartaAfter.body.items as Array<{ id: number; availableStock: string }>).find(
+    (item) => item.id === limited.id,
+  );
+  assert.ok(listed, 'El producto vuelve a la carta tras liberar la reserva');
+  assert.equal(listed.availableStock, '1.000');
+
+  const third = await api(`/sesiones/${session.body.id}/pedidos`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('reserve-order-3'),
+    body: { items: [{ productId: limited.id, quantity: 1 }] },
+  });
+  expectStatus(third, 201);
+});

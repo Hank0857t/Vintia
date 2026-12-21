@@ -1,83 +1,61 @@
 /**
  * Eventos de dominio de la API (EventEmitter2).
  *
- * Los módulos de negocio emiten estos eventos y `ActivityListener` los
- * persiste en `ActivityLog`; `PermissionsGateway` escucha
- * `permissions.updated` para avisar a los clientes conectados.
+ * `ActivityLog` se escribe dentro de la transacción de cada operación con
+ * `ActivityService.record(..., tx)`; estos eventos los consumen `RealtimeGateway`
+ * (salas de personal y de sesión de mesa) y `NotificationService` (destinatarios
+ * por turno/permiso/área + Web Push). Se emiten después de confirmar la
+ * transacción.
  */
 export const DOMAIN_EVENTS = {
-  AUTH_LOGIN_SUCCEEDED: 'auth.login.succeeded',
-  AUTH_LOGIN_FAILED: 'auth.login.failed',
-  AUTH_LOGOUT: 'auth.logout',
-  ROLE_CREATED: 'role.created',
-  ROLE_UPDATED: 'role.updated',
-  ROLE_DELETED: 'role.deleted',
-  USER_CREATED: 'user.created',
-  USER_UPDATED: 'user.updated',
-  USER_DEACTIVATED: 'user.deactivated',
-  SHIFT_CREATED: 'shift.created',
-  SHIFT_UPDATED: 'shift.updated',
-  SHIFT_DELETED: 'shift.deleted',
   /**
    * Cambia la disponibilidad de un empleado para recibir avisos de pedidos
-   * (inicio de turno, descanso, vuelta o salida). En la Fase 6 lo escuchará
-   * `NotificationService` para activar/desactivar avisos sin borrar sus
-   * suscripciones Push.
+   * (inicio de turno, descanso, vuelta, salida o corrección). En la Fase 6 lo
+   * escuchará `NotificationService` para activar/desactivar avisos sin borrar
+   * sus suscripciones Push.
    */
   ATTENDANCE_DUTY_CHANGED: 'attendance.duty.changed',
   /** Evento de tiempo real: los clientes deben refrescar sus permisos. */
   PERMISSIONS_UPDATED: 'permissions.updated',
+
+  // Fase 4 — pedidos, mesas y cuentas (los consumirá el tiempo real/notificaciones)
+  /** Pedido QR creado pero aún sin confirmar por el personal. */
+  ORDER_ITEM_CONFIRMATION_REQUESTED: 'order.item.confirmation_requested',
+  ORDER_ITEM_CONFIRMED: 'order.item.confirmed',
+  ORDER_ITEM_CREATED: 'order.item.created',
+  ORDER_ITEM_ACCEPTED: 'order.item.accepted',
+  ORDER_ITEM_RELEASED: 'order.item.released',
+  ORDER_ITEM_REASSIGNED: 'order.item.reassigned',
+  ORDER_ITEM_PREPARING: 'order.item.preparing',
+  ORDER_ITEM_READY: 'order.item.ready',
+  ORDER_ITEM_DELIVERED: 'order.item.delivered',
+  ORDER_ITEM_DELIVERY_REVERTED: 'order.item.delivery_reverted',
+  ORDER_ITEM_CANCELLED: 'order.item.cancelled',
+  TABLE_SESSION_OPENED: 'table.session.opened',
+  TABLE_SESSION_CLOSED: 'table.session.closed',
+  CHECK_PAID: 'check.paid',
+  /** Un cliente pidió desde el QR que el personal abra una mesa libre. */
+  TABLE_OPEN_REQUESTED: 'table.open_requested',
 } as const;
+
+export interface TableOpenRequestEvent {
+  branchId: number;
+  requestId: number;
+  tableId: number;
+  tableNumber: string;
+  alias: string;
+  itemCount: number;
+  estimatedTotal: string;
+  occurredAt: string;
+}
 
 /** Un empleado pasa a estar o dejar de estar "de turno" para notificaciones. */
 export interface AttendanceDutyChangedEvent {
   branchId: number;
   userId: number;
   onDuty: boolean;
-  reason: 'clock_in' | 'break_started' | 'break_ended' | 'clock_out' | 'auto_closed';
+  reason: 'clock_in' | 'break_started' | 'break_ended' | 'clock_out' | 'auto_closed' | 'corrected';
   occurredAt: string;
-}
-
-export interface LoginSucceededEvent {
-  branchId: number;
-  userId: number;
-  name: string;
-  email: string;
-  ip: string | null;
-  deviceInfo: string | null;
-}
-
-export type LoginFailureReason = 'user_not_found' | 'bad_password' | 'locked' | 'inactive';
-
-export interface LoginFailedEvent {
-  branchId: number;
-  userId: number | null;
-  actorName: string;
-  email: string;
-  reason: LoginFailureReason;
-  ip: string | null;
-  deviceInfo: string | null;
-}
-
-export interface LogoutEvent {
-  branchId: number;
-  userId: number;
-  name: string;
-  email: string;
-  ip: string | null;
-  deviceInfo: string | null;
-}
-
-/** Evento genérico de gestión (roles, usuarios, turnos) con su detalle en `metadata`. */
-export interface ManagementEvent {
-  branchId: number;
-  actorId: number;
-  actorName: string;
-  /** Id de la entidad afectada (rol, usuario o turno). */
-  entityId: number;
-  metadata: Record<string, unknown>;
-  ip: string | null;
-  deviceInfo: string | null;
 }
 
 /** Payload que se emite por WebSocket como `permissions.updated`. */
@@ -86,4 +64,50 @@ export interface PermissionsUpdatedEvent {
   userId?: number;
   reason: string;
   updatedAt: string;
+}
+
+/** Datos comunes de un evento de pedido (ítem, mesa, sesión y cuenta). */
+export interface OrderItemEvent {
+  branchId: number;
+  orderItemId: number;
+  sessionId: number;
+  tableId: number;
+  tableNumber: string;
+  checkId: number;
+  productId: number;
+  productName: string;
+  quantity: number;
+  preparationArea: string;
+  status: string;
+  occurredAt: string;
+  /** Empleado responsable del evento (aceptación, entrega, anulación...). */
+  userId?: number | null;
+  userName?: string | null;
+  reason?: string | null;
+  notes?: string | null;
+  /** Distingue pedidos creados por personal o por un invitado desde el QR. */
+  createdBy?: 'staff' | 'guest';
+  guestAlias?: string | null;
+}
+
+export interface TableSessionEvent {
+  branchId: number;
+  sessionId: number;
+  tableId: number;
+  tableNumber: string;
+  accountMode?: string;
+  openedById?: number;
+  closedById?: number | null;
+  occurredAt: string;
+}
+
+export interface CheckPaidEvent {
+  branchId: number;
+  checkId: number;
+  sessionId: number;
+  tableId: number;
+  tableNumber: string;
+  total: string;
+  paidById: number;
+  paidAt: string;
 }

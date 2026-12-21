@@ -1,0 +1,17 @@
+{
+  "name": "Vintia — Panel del personal",
+  "short_name": "Vintia Admin",
+  "description": "Panel de operación para licorerías y bares: pedidos, mesas, caja e inventario.",
+  "lang": "es-PE",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#14100F",
+  "theme_color": "#14100F",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

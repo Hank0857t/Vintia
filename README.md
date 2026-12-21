@@ -16,7 +16,15 @@ vintia/
 ├─ packages/
 │  └─ shared/       # Enums, constantes, permisos, tipos y esquemas Zod compartidos
 ├─ docs/
-│  └─ permisos.md   # Árbol de permisos y correspondencia con rutas y endpoints
+│  ├─ prompt-vintia.md      # Especificación funcional completa (fuente de verdad del producto)
+│  ├─ estado-proyecto.md    # Fase actual, verificación registrada y riesgos abiertos
+│  ├─ skills-map.md         # Skills a cargar por fase/módulo (backend y frontend)
+│  ├─ permisos.md           # Árbol de permisos, contrato de endpoints y convenciones
+│  ├─ decisions/            # ADRs (decisiones de arquitectura con contexto y alternativas)
+│  └─ reviews/              # Revisiones de diseño (Goldfish / egm-review)
+├─ AGENTS.md                # Contexto persistente para agentes (OpenCode lo carga siempre)
+├─ CONSTRAINTS.md           # Reglas duras del proyecto y cómo se verifican
+├─ scripts/                 # Verificadores sin dependencias (check-constraints.mjs)
 ├─ docker-compose.yml
 ├─ tsconfig.base.json
 └─ .env.example
@@ -47,7 +55,8 @@ $env:PGPASSWORD="postgres"
 psql -h localhost -U postgres -c "CREATE DATABASE vintia ENCODING 'UTF8';"
 # Alternativa opcional con Docker: docker compose up -d
 
-# 4. Cliente Prisma y migraciones
+# 4. Paquete compartido (tipos y esquemas Zod), cliente Prisma y migraciones
+pnpm --filter @vintia/shared build
 pnpm prisma:generate
 pnpm prisma:validate
 pnpm db:deploy
@@ -123,19 +132,28 @@ Incluido:
 
 - **Autenticación (`/api/auth`)**: login con correo/contraseña (argon2id), JWT de acceso de
   corta duración (15 min por defecto) y refresh token de 7 días con **rotación y revocación**
-  (se guarda su hash SHA-256 en `RefreshToken`). Reutilizar un refresh ya rotado revoca todas
-  las sesiones del usuario. `POST /logout`, `GET /me` (perfil, local, rol y permisos),
-  bloqueo temporal de 15 min tras 5 intentos fallidos y límites de peticiones
-  (login 10/min, refresh 30/min, general 120/min por IP).
+  (se guarda su hash SHA-256 en `RefreshToken`). Reutilizar un refresh ya rotado revoca solo su
+  cadena descendiente (no las sesiones nuevas e independientes del usuario). `POST /logout`
+  revoca el refresh indicado (o todos si no se envía), actualiza `User.tokensValidAfter` e
+  invalida de inmediato los access tokens ya emitidos; `GET /me` (perfil, local, rol y
+  permisos), bloqueo temporal de 15 min tras 5 intentos fallidos registrado de forma atómica
+  y límites de peticiones (login 10/min, refresh 30/min, general 120/min por IP).
 - **Control de acceso en el backend**: `JwtAuthGuard` y `PermissionsGuard` globales,
   `@Public()`, `@RequirePermissions(...)` y `@CurrentUser()`. Recarga usuario y rol en cada
-  petición y cachea los permisos por rol invalidando la caché al crear, editar o eliminar
-  roles o cambiar el rol de un usuario. Cabecera opcional `X-Branch-Id` (403 si el local no
-  está asignado). `helmet` y CORS restringido a `CORS_ORIGINS`.
-- **Roles, permisos y usuarios**: CRUD de roles con árbol de permisos validado, árbol de
+  petición y cachea los permisos por rol (caché en memoria por proceso: el diseño asume una
+  sola instancia de la API) invalidándola al crear, editar o eliminar roles o cambiar el rol
+  de un usuario. Cabecera opcional `X-Branch-Id` (403 si el local no está asignado). `helmet`
+  y CORS restringido a `CORS_ORIGINS`; si hay un proxy inverso, `TRUST_PROXY` indica cuántos
+  saltos confiar (p. ej. `1`; `true` no se acepta) para que el rate limit y la auditoría usen la
+  IP real.
+- **Roles, permisos y usuarios**: CRUD de roles con árbol de permisos validado y nombre único
+  sin distinguir mayúsculas/minúsculas (índice funcional `Role_name_lower_key`), árbol de
   permisos (`GET /api/permisos`), CRUD de usuarios con locales, rol, área y contraseña,
   desactivación (sin poder autodesactivarse ni cambiarse el rol o dejar el sistema sin
-  administradores activos).
+  administradores activos). Anti escalada: un actor no puede asignar el rol de sistema ni un
+  rol con permisos que no posee, ni editar/desactivar usuarios con un rol de mayor alcance.
+  Cambiar la contraseña o desactivar un usuario invalida sus sesiones (`tokensValidAfter` y
+  revocación de refresh tokens).
 - **Evento `permissions.updated`** emitido por socket.io en el mismo servidor HTTP al editar
   o eliminar un rol o cambiar el rol de un usuario.
 - **Idempotencia**: interceptor global y `@Idempotent()` con cabecera obligatoria
@@ -144,8 +162,9 @@ Incluido:
   `409` y un fallo libera la reserva.
 - **Validación**: `ZodValidationPipe` con los esquemas de `@vintia/shared/src/schemas.ts`;
   los errores responden `400` con `details: [{ path, message }]`.
-- **ActivityLog**: `ActivityService` y listener de eventos de dominio (login, fallos, logout,
-  usuarios, roles, turnos). En asistencia se escribe en la misma transacción que el cambio.
+- **ActivityLog**: se escribe en la misma transacción que el cambio en asistencia,
+  autenticación (login, fallos, logout), roles, usuarios y turnos. `ActivityLog` es solo de
+  inserción; su consulta y exportación llegan con el módulo de Historial.
 - **Turnos (`/api/turnos`)**: CRUD con validación de empleado activo del local, turnos que
   cruzan medianoche sin solaparse, bloqueo de cambios/eliminación si hay asistencias ligadas.
 - **Asistencia (`/api/asistencia`)**: entrada, salida, descanso y vuelta idempotentes;
@@ -156,10 +175,75 @@ Incluido:
   `PENDING_REVIEW` con `outMethod = AUTO`. Correcciones con motivo y auditoría, vista
   «quién está de turno», reporte (horas, tardanzas, faltas, pendientes) y exportación CSV.
 - **Eventos de dominio** nuevos: `attendance.duty.changed` (al iniciar turno, descanso,
-  vuelta y salida) y `permissions.updated` (WebSocket). El contrato de endpoints y permisos
-  está en `docs/permisos.md`.
+  vuelta, salida y corrección que abre/cierra el turno) y `permissions.updated` (WebSocket).
+  El contrato de endpoints y permisos está en `docs/permisos.md`.
 - **Fuera de alcance en esta fase:** PIN personal y geolocalización (el esquema aprobado no
   tiene columnas para ellos); no hubo cambios en `schema.prisma`.
+
+### Endurecimiento (auditoría)
+
+La migración `20261220000001_audit_hardening` añade `User.tokensValidAfter` y el índice único
+funcional `Role_name_lower_key` sobre `lower("name")` en `Role` (este índice vive solo en el SQL
+de la migración porque Prisma no puede declarar índices funcionales en `schema.prisma`).
+Además: bloqueo de login atómico, correcciones y cierre de descansos en transacción, reporte
+sin faltas futuras ni usuarios inactivos, exportación CSV con neutralización de fórmulas y
+cabecera `X-Export-Truncated`, límite de 5 intentos fallidos de QR por usuario cada 10 minutos
+(bloqueo de 5 minutos) y pruebas de integración con `node:test`:
+
+```bash
+pnpm --filter @vintia/api test   # requiere la API levantada y la base con el seed
+```
+
+## Fase 4 — Backend de negocio
+
+Cada módulo nació escribiendo `ActivityLog` dentro de la misma transacción que el cambio y con
+idempotencia (`Idempotency-Key`) en todas las escrituras del personal. No hubo cambios en
+`schema.prisma` ni migraciones nuevas: las tablas ya existían desde la Fase 1.
+
+- **Inventario (`/api/categorias`, `/api/marcas`, `/api/proveedores`, `/api/productos`,
+  `/api/compras`, `/api/stock`, `/api/stock/alertas`, `/api/ajustes-stock`)**: catálogo global con
+  desactivación lógica y nombres únicos sin distinguir mayúsculas/minúsculas; productos con IGV,
+  área de preparación, stock y stock mínimo por local; compras que suman stock con movimientos
+  `COMPRA` y se anulan con `REVERSA` (solo si el stock alcanza); ajustes y mermas con motivo;
+  `ProductPriceHistory` ante cambios de precio/costo; alertas `quantity <= minStock`.
+- **Caja (`/api/caja/apertura`, `/cierre`, `/actual`, `/movimientos`)**: abrir exige asistencia
+  abierta y una sola caja abierta por local (lock asesor); ingresos/egresos inmutables con
+  concepto y motivo; el cierre calcula el **efectivo esperado** como
+  `inicial + ingresos manuales + cobros EFECTIVO − egresos` (tarjeta/Yape/Plin/otro se reportan
+  por separado en `byPaymentMethod`) y registra `esperado`, `contado` y `diferencia`; con la caja
+  cerrada no se registran movimientos, pedidos, aceptaciones ni cobros.
+- **Mesas, sesiones y cuentas (`/api/mesas`, `/api/sesiones`, `/api/cuentas`)**: mesas con
+  `qrToken` aleatorio regenerable (`/m/{qrToken}`), sesión con PIN de 4 dígitos y modo
+  `SHARED`/`SPLIT`, cambio de modo mientras no haya cuentas pagadas, división de cuenta,
+  movimiento de ítems entre cuentas de la misma sesión y cobro parcial o total con
+  `Payment` + `CashMovement` (`INGRESO`) en la caja abierta. La mesa pasa a `OCUPADA` al abrir,
+  a `POR_COBRAR` cuando ya no quedan cuentas abiertas y vuelve a `LIBRE` al cerrarse (las
+  cuentas abiertas sin consumos se anulan automáticamente).
+- **Pedidos (`/api/sesiones/:id/pedidos`, `/api/pedidos/...`)**: registro por el personal con
+  snapshot de precio, tasa de IGV y desglose `taxableBase`/`igvAmount`/`lineTotal`; creación y
+  aceptación exigen caja abierta (con lock de la caja para serializarse con el cierre); aceptación
+  atómica (`UPDATE ... WHERE status = 'PENDIENTE'`) con descuento de stock bajo lock y
+  movimiento `VENTA`; liberación con `REVERSA`; preparación (`EN_PREPARACION`), `LISTO`,
+  entrega única, reversión de entrega con motivo, reasignación y anulación con motivo y
+  `REVERSA` si ya se descontó stock. La última unidad se protege por concurrencia (el segundo
+  intento recibe `409` y el ítem sigue pendiente).
+- **Eventos de dominio (después del commit)**: `order.item.created`, `order.item.accepted`,
+  `order.item.released`, `order.item.reassigned`, `order.item.preparing`, `order.item.ready`,
+  `order.item.delivered`, `order.item.delivery_reverted`, `order.item.cancelled`,
+  `table.session.opened`, `table.session.closed` y `check.paid`; los consumirán las
+  notificaciones/tiempo real (Fase 6) y el módulo de facturación futuro.
+- **Pruebas**: `apps/api/test/business.test.ts` cubre inventario, caja, mesas/sesiones, pedidos,
+  cuentas y auditoría usando un local propio (`Biz Local Test`) y tokens firmados directamente
+  (sin consumir el límite de logins); `test/request-meta.test.ts` cubre la IP de auditoría;
+  `test/api.test.ts` cubre el endurecimiento; `test/guest.test.ts` cubre Hito 2, solicitud de
+  apertura y C-15; `test/reports.test.ts` cubre dashboard/historial/configuración/marca;
+  `test/hito3.test.ts` cubre C-11/C-13/C-16 y `test/e2e.test.ts` el flujo completo.
+  `pnpm --filter @vintia/api test` ejecuta las suites (43 pruebas) en secuencia con
+  `--test-concurrency=1`; requiere la API levantada y la base con el seed.
+- **Pendiente para fases posteriores**: `POST /api/pedidos/:id/confirmar` (confirmación de
+  pedidos QR) y los pedidos de invitados llegan con la app del cliente (Fase 7), donde se
+  persistirá la confirmación; dashboard, historial, configuración local y notificaciones siguen
+  su fase. El contrato actualizado está en `docs/permisos.md`.
 
 ## Bases para facturación electrónica y consulta DNI
 
@@ -191,10 +275,56 @@ Se dejaron preparadas antes de la Fase 4 (migración aditiva
   `BillingDocumentItem` como snapshot inmutable.
 - **Pendiente para cuando se implemente `billing`:** interfaces `InvoiceProvider` e
   `IdentityLookupProvider`, módulo `billing`, cola de reintentos (BullMQ/Redis), permisos de
-  facturación, pantalla de comprobantes y envío al cliente. El evento `check.paid` se
-  emitirá en la Fase 4 al cobrar una cuenta, dentro de la misma transacción.
+  facturación, pantalla de comprobantes y envío al cliente. El evento `check.paid` ya se emite
+  en la Fase 4 al cobrar por completo una cuenta (después de confirmar la transacción) y será
+  el punto de entrada del módulo `billing`.
 
 ## Siguiente fase
 
-**Fase 4 — Backend de negocio:** inventario, caja, mesas/sesiones/cuentas y pedidos, cada
-módulo escribiendo en `ActivityLog` desde su nacimiento.
+**Hito 1 del panel (Fase 5 reducida) completado:** `apps/admin` ya incluye login, layout responsive,
+`ProtectedRoute`, menú filtrado por permisos, roles con árbol, usuarios, asistencia/turnos,
+inventario (catálogo, productos, stock/ajustes, compras), caja y mesas/sesiones/cuentas/pedidos/cobro.
+
+**Hito 2 (Fases 6 y 7) completado:** notificaciones en tiempo real por WebSocket autenticado y Web
+Push VAPID (destinatarios por turno/permiso/área/mesero, escalamiento, sonido, contador, Wake Lock
+y `/avisos` con PWA propia) y app del cliente `apps/customer` con QR + PIN de sesión, JWT temporal
+de invitado, carta, carrito, pedidos QR con confirmación `POR_CONFIRMAR`, cancelación con ventana y
+estados en vivo. Endpoints públicos bajo `/api/publico/*`; ver `docs/permisos.md` y ADR-010/ADR-011.
+
+**Fase 8 backend completada (2026-12-21):** endpoints de dashboard agregado en SQL
+(`/api/dashboard/*`), historial general/propio y exportación CSV segura (`/api/historial*`), con
+pruebas de métricas, filtros por local, CSV y aceptación concurrente por la última unidad. Ver
+`docs/estado-proyecto.md` y ADR-012.
+
+**Dashboard e historial en el panel (2026-12-21):** `/dashboard`, `/historial` y `/historial/mio`
+ya consumen esos endpoints con filtros, gráficos CSS, paginación y exportación CSV.
+
+**Configuración local (C-12, 2026-12-21):** pantalla `/configuracion` y
+`GET/PATCH /api/configuracion/local` (negocio, IGV por defecto, pedidos QR, cancelación,
+escalamiento, asistencia/QR, guías); `/auth/me` expone `settings` y `/asistencia/mi` respeta los
+métodos de marcación activos (App/QR). Ver ADR-013.
+
+**Marca local y carta directa por QR (2026-12-21):** cada local configura nombre comercial, logo
+(PNG/JPG/WebP, máx. 2 MB, guardado en `apps/api/storage/branding/`) y color de marca en
+`/configuracion`; la app del cliente es white-label y muestra la carta al escanear el QR de la
+mesa; al confirmar el primer pedido solo pide alias + mayoría de edad (sin PIN, ADR-015). Cada
+mesa tiene su QR SVG en `/mesas/:id` con tarjeta A6 imprimible. Ver ADR-014.
+
+**Solicitud de apertura de mesa (2026-12-21):** en una mesa libre el cliente arma su carrito y
+solicita que la abran; el personal recibe «Mesa N solicita abrir» (WebSocket/Web Push) y la
+acepta o rechaza con un clic desde `/mesas`; al aceptar se abre una sesión compartida y el
+cliente se une y envía el pedido automáticamente. La app del cliente usa tema claro/cálido y el
+color del local como acento. Ver ADR-016.
+
+**Hito 3 — Endurecimiento y despliegue (2026-12-21):** triggers de inmutabilidad en BD para
+`ActivityLog`, `InventoryMovement` y `CashMovement` (migración `20261221000004_db_immutability`),
+asistencia MVP sin PIN/geo con cierre de respaldo sin turno y permiso `asistencia.qr_pantalla`,
+reserva blanda de stock y vencimiento automático de pedidos activos
+(`PENDING_ORDER_TTL_MINUTES`), pagos parciales que permiten operar mientras el total cubra lo
+pagado, prueba e2e API del flujo completo, CI en GitHub Actions y runbook/plantillas de despliegue
+VPS en `deploy/`. Ver ADR-017 a ADR-020.
+
+**Pendiente:** guías del Módulo 12 (recorridos con `driver.js`, progreso y Centro de ayuda) y
+pulido UX/PWA; fotos de producto si se confirma; despliegue real en VPS con dominio/accesos.
+Configura `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` en `.env` para Web Push real
+(HTTPS + PWA instalada; iOS 16.4+ requiere añadir a pantalla de inicio).

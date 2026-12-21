@@ -98,6 +98,7 @@ export const PERMISSIONS = {
     verTodos: 'asistencia.ver_todos',
     corregir: 'asistencia.corregir',
     exportar: 'asistencia.exportar',
+    qrPantalla: 'asistencia.qr_pantalla',
   },
   turnos: {
     gestionar: 'turnos.gestionar',
@@ -323,6 +324,10 @@ export const PERMISSION_TREE: readonly PermissionTreeNode[] = [
           { key: PERMISSIONS.asistencia.verTodos, name: 'Ver asistencia de todos' },
           { key: PERMISSIONS.asistencia.corregir, name: 'Corregir asistencia' },
           { key: PERMISSIONS.asistencia.exportar, name: 'Exportar asistencia' },
+          {
+            key: PERMISSIONS.asistencia.qrPantalla,
+            name: 'Ver pantalla del QR de asistencia',
+          },
         ],
       },
       {

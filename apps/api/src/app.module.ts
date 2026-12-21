@@ -7,14 +7,23 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ActivityModule } from './activity/activity.module';
 import { AttendanceModule } from './attendance/attendance.module';
 import { AuthModule } from './auth/auth.module';
+import { CashModule } from './cash/cash.module';
+import { ConfigurationModule } from './configuration/configuration.module';
+import { DashboardModule } from './dashboard/dashboard.module';
+import { HistoryModule } from './history/history.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
 import { HealthController } from './health/health.controller';
 import { IdempotencyInterceptor } from './idempotency/idempotency.interceptor';
 import { IdempotencyModule } from './idempotency/idempotency.module';
+import { InventoryModule } from './inventory/inventory.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { OrdersModule } from './orders/orders.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { PublicModule } from './public/public.module';
 import { RolesModule } from './roles/roles.module';
 import { ShiftsModule } from './shifts/shifts.module';
+import { TablesModule } from './tables/tables.module';
 import { UsersModule } from './users/users.module';
 
 @Module({
@@ -37,6 +46,15 @@ import { UsersModule } from './users/users.module';
     RolesModule,
     AttendanceModule,
     ShiftsModule,
+    InventoryModule,
+    CashModule,
+    TablesModule,
+    NotificationsModule,
+    OrdersModule,
+    PublicModule,
+    HistoryModule,
+    DashboardModule,
+    ConfigurationModule,
   ],
   controllers: [HealthController],
   providers: [

@@ -5,11 +5,11 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
 import argon2 from 'argon2';
 import type {
+  ClockMethod,
   LoginInput,
   LogoutInput,
   PermissionKey,
@@ -20,13 +20,8 @@ import type {
   AccessTokenPayload,
   RefreshTokenPayload,
 } from '../common/auth/token-payloads';
-import {
-  DOMAIN_EVENTS,
-  type LoginFailedEvent,
-  type LoginFailureReason,
-  type LoginSucceededEvent,
-  type LogoutEvent,
-} from '../common/events/domain-events';
+import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
+import { formatRate } from '../common/money';
 import { PrismaService } from '../prisma/prisma.service';
 import { hashToken, parseDurationToSeconds } from './auth.utils';
 
@@ -50,6 +45,15 @@ export interface MeResponse {
   branchId: number;
   branches: Array<{ id: number; name: string; isDefault: boolean }>;
   permissions: PermissionKey[];
+  /** Ajustes del local necesarios en la UI (marca, IGV por defecto, marcación, guías). */
+  settings: {
+    brandName: string;
+    logoUrl: string | null;
+    primaryColor: string;
+    taxRate: string;
+    activeClockMethods: ClockMethod[];
+    autoGuidesEnabled: boolean;
+  };
 }
 
 /** Intentos fallidos consecutivos antes de bloquear temporalmente la cuenta. */
@@ -57,13 +61,26 @@ const MAX_FAILED_ATTEMPTS = 5;
 /** Minutos de bloqueo temporal tras superar los intentos fallidos. */
 const LOCK_MINUTES = 15;
 
+type LoginFailureReason = 'user_not_found' | 'bad_password' | 'locked' | 'inactive';
+
+interface LoginAuditUser {
+  id: number;
+  name: string;
+  email: string;
+}
+
+type LoginOutcome =
+  | { kind: 'ok'; tokens: AuthTokensResponse }
+  | { kind: 'locked'; lockedUntil: Date }
+  | { kind: 'inactive' };
+
 @Injectable()
 export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly config: ConfigService,
-    private readonly eventEmitter: EventEmitter2,
+    private readonly activity: ActivityService,
   ) {}
 
   async login(input: LoginInput, meta: RequestMeta): Promise<AuthTokensResponse> {
@@ -80,15 +97,7 @@ export class AuthService {
 
     if (!user) {
       const branchId = await this.getDefaultBranchId();
-      this.emitLoginFailed({
-        branchId,
-        userId: null,
-        actorName: 'Usuario desconocido',
-        email,
-        reason: 'user_not_found',
-        ip: meta.ip,
-        deviceInfo: meta.deviceInfo,
-      });
+      await this.recordLoginFailure(null, email, branchId, 'user_not_found', meta);
       // Mismo mensaje que contraseña incorrecta para no revelar si el correo existe.
       throw new UnauthorizedException('Correo o contraseña incorrectos.');
     }
@@ -97,87 +106,72 @@ export class AuthService {
     const now = new Date();
 
     if (user.lockedUntil && user.lockedUntil.getTime() > now.getTime()) {
-      const remainingMinutes = Math.max(
-        1,
-        Math.ceil((user.lockedUntil.getTime() - now.getTime()) / 60_000),
-      );
-      this.emitLoginFailed({
-        branchId: logBranchId,
-        userId: user.id,
-        actorName: user.name,
-        email,
-        reason: 'locked',
-        ip: meta.ip,
-        deviceInfo: meta.deviceInfo,
-      });
-      throw new UnauthorizedException(
-        `Demasiados intentos fallidos. Tu cuenta está bloqueada temporalmente; intenta de nuevo en ${remainingMinutes} minuto(s).`,
-      );
+      await this.recordLoginFailure(user, email, logBranchId, 'locked', meta);
+      throw new UnauthorizedException(this.lockedMessage(user.lockedUntil, now));
     }
 
     const passwordValid = await this.verifyPassword(user.passwordHash, input.password);
     if (!passwordValid) {
-      const attempts = user.failedLoginAttempts + 1;
-      const shouldLock = attempts >= MAX_FAILED_ATTEMPTS;
-      await this.prisma.user.update({
-        where: { id: user.id },
-        data: shouldLock
-          ? {
-              failedLoginAttempts: 0,
-              lockedUntil: new Date(now.getTime() + LOCK_MINUTES * 60_000),
-            }
-          : { failedLoginAttempts: attempts },
-      });
-      this.emitLoginFailed({
-        branchId: logBranchId,
-        userId: user.id,
-        actorName: user.name,
-        email,
-        reason: 'bad_password',
-        ip: meta.ip,
-        deviceInfo: meta.deviceInfo,
-      });
+      const result = await this.registerFailedAttempt(user, logBranchId, now, meta);
+      if (result.alreadyLocked && result.lockedUntil) {
+        throw new UnauthorizedException(this.lockedMessage(result.lockedUntil, now));
+      }
       throw new UnauthorizedException('Correo o contraseña incorrectos.');
     }
 
-    if (!user.isActive) {
-      this.emitLoginFailed({
-        branchId: logBranchId,
-        userId: user.id,
-        actorName: user.name,
-        email,
-        reason: 'inactive',
-        ip: meta.ip,
-        deviceInfo: meta.deviceInfo,
+    const outcome = await this.prisma.$transaction(async (tx): Promise<LoginOutcome> => {
+      // Serializa contra intentos fallidos concurrentes que puedan estar bloqueando la cuenta.
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`;
+      const fresh = await tx.user.findUniqueOrThrow({
+        where: { id: user.id },
+        select: { lockedUntil: true, isActive: true },
       });
-      throw new UnauthorizedException('Tu usuario está desactivado. Contacta al administrador.');
-    }
+      if (fresh.lockedUntil && fresh.lockedUntil.getTime() > now.getTime()) {
+        await this.recordLoginFailure(user, email, logBranchId, 'locked', meta, tx);
+        return { kind: 'locked', lockedUntil: fresh.lockedUntil };
+      }
+      if (!fresh.isActive) {
+        await this.recordLoginFailure(user, email, logBranchId, 'inactive', meta, tx);
+        return { kind: 'inactive' };
+      }
 
-    const tokens = await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: user.id },
         data: { failedLoginAttempts: 0, lockedUntil: null, lastLoginAt: now },
       });
-      return this.issueTokenPair(user.id, user.email, meta, tx);
+      const tokens = await this.issueTokenPair(user.id, user.email, meta, tx);
+      await this.activity.record(
+        {
+          branchId: logBranchId,
+          actorType: 'USER',
+          actorId: String(user.id),
+          actorName: user.name,
+          action: 'auth.login',
+          entityType: 'User',
+          entityId: String(user.id),
+          metadata: { email: user.email, result: 'ok' },
+          ip: meta.ip,
+          deviceInfo: meta.deviceInfo,
+        },
+        tx,
+      );
+      return { kind: 'ok', tokens };
     });
 
-    const event: LoginSucceededEvent = {
-      branchId: logBranchId,
-      userId: user.id,
-      name: user.name,
-      email: user.email,
-      ip: meta.ip,
-      deviceInfo: meta.deviceInfo,
-    };
-    this.eventEmitter.emit(DOMAIN_EVENTS.AUTH_LOGIN_SUCCEEDED, event);
-
-    return tokens;
+    if (outcome.kind === 'locked') {
+      throw new UnauthorizedException(this.lockedMessage(outcome.lockedUntil, now));
+    }
+    if (outcome.kind === 'inactive') {
+      throw new UnauthorizedException('Tu usuario está desactivado. Contacta al administrador.');
+    }
+    return outcome.tokens;
   }
 
   /**
    * Rota el refresh token: el token presentado se marca como revocado y
    * reemplazado por uno nuevo. Si se presenta un token ya revocado (posible
-   * robo/reuso), se revocan todas las sesiones activas del usuario.
+   * robo/reuso), se revoca solo su cadena de reemplazos (descendientes); las
+   * sesiones nuevas e independientes del mismo usuario no se tocan.
    */
   async refresh(input: RefreshTokenInput, meta: RequestMeta): Promise<AuthTokensResponse> {
     const refreshSecret = this.config.getOrThrow<string>('JWT_REFRESH_SECRET');
@@ -204,10 +198,9 @@ export class AuthService {
 
     const now = new Date();
     if (stored.revokedAt !== null) {
-      await this.prisma.refreshToken.updateMany({
-        where: { userId: stored.userId, revokedAt: null },
-        data: { revokedAt: now },
-      });
+      // Reuso de un refresh ya rotado: solo se revoca su cadena (descendientes),
+      // no las sesiones nuevas e independientes del mismo usuario.
+      await this.revokeDescendantTokens(stored.replacedByTokenHash, now);
       throw new UnauthorizedException('Tu sesión ya no es válida. Inicia sesión nuevamente.');
     }
     if (stored.expiresAt.getTime() <= now.getTime()) {
@@ -258,7 +251,12 @@ export class AuthService {
       });
 
       const accessToken = await this.jwtService.signAsync(
-        { sub: stored.userId, email: stored.user.email, type: 'staff' } satisfies AccessTokenPayload,
+        {
+          sub: stored.userId,
+          email: stored.user.email,
+          type: 'staff',
+          issuedAtMs: Date.now(),
+        } satisfies AccessTokenPayload,
         { secret: accessSecret, expiresIn: accessSeconds },
       );
 
@@ -273,7 +271,9 @@ export class AuthService {
 
   /**
    * Cierra la sesión actual: revoca el refresh token indicado o, si no se
-   * envía, todas las sesiones activas del usuario.
+   * envía, todas las sesiones activas del usuario. En ambos casos invalida los
+   * tokens de acceso ya emitidos (`tokensValidAfter`); las demás sesiones que
+   * sigan con su refresh vigente pueden renovar el acceso.
    */
   async logout(
     user: AuthUser,
@@ -281,31 +281,42 @@ export class AuthService {
     meta: RequestMeta,
   ): Promise<{ success: true }> {
     const now = new Date();
-    if (input.refreshToken) {
-      await this.prisma.refreshToken.updateMany({
-        where: {
-          userId: user.id,
-          tokenHash: hashToken(input.refreshToken),
-          revokedAt: null,
+    await this.prisma.$transaction(async (tx) => {
+      if (input.refreshToken) {
+        await tx.refreshToken.updateMany({
+          where: {
+            userId: user.id,
+            tokenHash: hashToken(input.refreshToken),
+            revokedAt: null,
+          },
+          data: { revokedAt: now },
+        });
+      } else {
+        await tx.refreshToken.updateMany({
+          where: { userId: user.id, revokedAt: null },
+          data: { revokedAt: now },
+        });
+      }
+      await tx.user.update({
+        where: { id: user.id },
+        data: { tokensValidAfter: now },
+      });
+      await this.activity.record(
+        {
+          branchId: user.branchId,
+          actorType: 'USER',
+          actorId: String(user.id),
+          actorName: user.name,
+          action: 'auth.logout',
+          entityType: 'User',
+          entityId: String(user.id),
+          metadata: { email: user.email },
+          ip: meta.ip,
+          deviceInfo: meta.deviceInfo,
         },
-        data: { revokedAt: now },
-      });
-    } else {
-      await this.prisma.refreshToken.updateMany({
-        where: { userId: user.id, revokedAt: null },
-        data: { revokedAt: now },
-      });
-    }
-
-    const event: LogoutEvent = {
-      branchId: user.branchId,
-      userId: user.id,
-      name: user.name,
-      email: user.email,
-      ip: meta.ip,
-      deviceInfo: meta.deviceInfo,
-    };
-    this.eventEmitter.emit(DOMAIN_EVENTS.AUTH_LOGOUT, event);
+        tx,
+      );
+    });
 
     return { success: true };
   }
@@ -336,6 +347,24 @@ export class AuthService {
     if (!record || !record.isActive) {
       throw new UnauthorizedException('Tu usuario está inactivo o ya no existe.');
     }
+    const branch = await this.prisma.branch.findUnique({
+      where: { id: user.branchId },
+      select: {
+        name: true,
+        settings: {
+          select: {
+            businessName: true,
+            tradeName: true,
+            logoUrl: true,
+            primaryColor: true,
+            taxRate: true,
+            activeClockMethods: true,
+            autoGuidesEnabled: true,
+          },
+        },
+      },
+    });
+    const settings = branch?.settings;
 
     return {
       id: record.id,
@@ -353,6 +382,18 @@ export class AuthService {
         isDefault: membership.isDefault,
       })),
       permissions: [...user.permissions],
+      settings: {
+        brandName:
+          settings?.tradeName?.trim() ||
+          settings?.businessName?.trim() ||
+          branch?.name ||
+          'Vintia',
+        logoUrl: settings?.logoUrl ?? null,
+        primaryColor: settings?.primaryColor ?? '#f59e0b',
+        taxRate: formatRate(settings?.taxRate ?? new Prisma.Decimal(18)),
+        activeClockMethods: settings?.activeClockMethods ?? ['APP'],
+        autoGuidesEnabled: settings?.autoGuidesEnabled ?? true,
+      },
     };
   }
 
@@ -375,7 +416,12 @@ export class AuthService {
     );
 
     const accessToken = await this.jwtService.signAsync(
-      { sub: userId, email, type: 'staff' } satisfies AccessTokenPayload,
+      {
+        sub: userId,
+        email,
+        type: 'staff',
+        issuedAtMs: Date.now(),
+      } satisfies AccessTokenPayload,
       { secret: accessSecret, expiresIn: accessSeconds },
     );
     const refreshToken = await this.jwtService.signAsync(
@@ -401,6 +447,117 @@ export class AuthService {
     };
   }
 
+  private lockedMessage(lockedUntil: Date, now: Date): string {
+    const remainingMinutes = Math.max(
+      1,
+      Math.ceil((lockedUntil.getTime() - now.getTime()) / 60_000),
+    );
+    return `Demasiados intentos fallidos. Tu cuenta está bloqueada temporalmente; intenta de nuevo en ${remainingMinutes} minuto(s).`;
+  }
+
+  /**
+   * Registra un intento fallido de forma atómica (fila del usuario bloqueada):
+   * los intentos concurrentes se serializan y no se pierde ninguno. El registro
+   * de auditoría se escribe en la misma transacción.
+   */
+  private async registerFailedAttempt(
+    user: LoginAuditUser,
+    branchId: number,
+    now: Date,
+    meta: RequestMeta,
+  ): Promise<{ alreadyLocked: boolean; lockedUntil: Date | null; attempts: number }> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`;
+      const current = await tx.user.findUniqueOrThrow({
+        where: { id: user.id },
+        select: { failedLoginAttempts: true, lockedUntil: true },
+      });
+      if (current.lockedUntil && current.lockedUntil.getTime() > now.getTime()) {
+        await this.recordLoginFailure(user, user.email, branchId, 'locked', meta, tx);
+        return {
+          alreadyLocked: true,
+          lockedUntil: current.lockedUntil,
+          attempts: current.failedLoginAttempts,
+        };
+      }
+      const attempts = current.failedLoginAttempts + 1;
+      if (attempts >= MAX_FAILED_ATTEMPTS) {
+        const lockedUntil = new Date(now.getTime() + LOCK_MINUTES * 60_000);
+        await tx.user.update({
+          where: { id: user.id },
+          data: { failedLoginAttempts: 0, lockedUntil },
+        });
+        await this.recordLoginFailure(user, user.email, branchId, 'bad_password', meta, tx);
+        return { alreadyLocked: false, lockedUntil, attempts };
+      }
+      await tx.user.update({
+        where: { id: user.id },
+        data: { failedLoginAttempts: attempts },
+      });
+      await this.recordLoginFailure(user, user.email, branchId, 'bad_password', meta, tx);
+      return { alreadyLocked: false, lockedUntil: null, attempts };
+    });
+  }
+
+  private async recordLoginFailure(
+    user: LoginAuditUser | null,
+    email: string,
+    branchId: number,
+    reason: LoginFailureReason,
+    meta: RequestMeta,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const entry: ActivityRecordInput = {
+      branchId,
+      actorType: 'USER',
+      actorId: user ? String(user.id) : null,
+      actorName: user ? user.name : 'Usuario desconocido',
+      action: 'auth.login.failed',
+      entityType: 'User',
+      entityId: user ? String(user.id) : email,
+      metadata: { email, reason },
+      ip: meta.ip,
+      deviceInfo: meta.deviceInfo,
+    };
+    await this.activity.record(entry, tx);
+  }
+
+  /**
+   * Revoca los refresh tokens que descienden del token reemplazado indicado.
+   * Bloquea cada fila (`FOR UPDATE`) para no perder de vista una rotación
+   * concurrente que esté reemplazando el token en ese instante.
+   */
+  private async revokeDescendantTokens(startHash: string | null, now: Date): Promise<void> {
+    if (!startHash) return;
+    await this.prisma.$transaction(async (tx) => {
+      let hash: string | null = startHash;
+      const visited = new Set<string>();
+      while (hash && !visited.has(hash)) {
+        visited.add(hash);
+        type ChainRow = {
+          id: number;
+          revokedAt: Date | null;
+          replacedByTokenHash: string | null;
+        };
+        const rows: ChainRow[] = await tx.$queryRaw<ChainRow[]>`
+          SELECT "id", "revokedAt", "replacedByTokenHash"
+          FROM "RefreshToken"
+          WHERE "tokenHash" = ${hash}
+          FOR UPDATE
+        `;
+        const token: ChainRow | undefined = rows[0];
+        if (!token) break;
+        if (token.revokedAt === null) {
+          await tx.refreshToken.updateMany({
+            where: { id: token.id, revokedAt: null },
+            data: { revokedAt: now },
+          });
+        }
+        hash = token.replacedByTokenHash;
+      }
+    });
+  }
+
   private async verifyPassword(hash: string, password: string): Promise<boolean> {
     try {
       return await argon2.verify(hash, password);
@@ -421,11 +578,5 @@ export class AuthService {
       );
     }
     return branch.id;
-  }
-
-  private emitLoginFailed(
-    payload: LoginFailedEvent & { reason: LoginFailureReason },
-  ): void {
-    this.eventEmitter.emit(DOMAIN_EVENTS.AUTH_LOGIN_FAILED, payload);
   }
 }

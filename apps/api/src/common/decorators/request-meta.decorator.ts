@@ -2,15 +2,16 @@ import { createParamDecorator, ExecutionContext } from '@nestjs/common';
 import type { Request } from 'express';
 import type { RequestMeta } from '../auth/auth-user';
 
-/** Extrae IP y user-agent de la petición para el historial de actividad. */
+/**
+ * Extrae IP y user-agent de la petición para el historial de actividad.
+ *
+ * La IP sale de `request.ip`, que Express resuelve aplicando `trust proxy`
+ * (`TRUST_PROXY`): solo confía en `X-Forwarded-For` si hay un proxy inverso
+ * configurado. No se lee `X-Forwarded-For` en crudo para que un cliente directo
+ * no pueda falsificar la IP de la auditoría.
+ */
 export function extractRequestMeta(request: Request): RequestMeta {
-  const forwarded = request.headers['x-forwarded-for'];
-  const rawForwarded = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  const ip =
-    rawForwarded?.split(',')[0]?.trim() ||
-    request.ip ||
-    request.socket.remoteAddress ||
-    null;
+  const ip = request.ip || request.socket?.remoteAddress || null;
   const userAgent = request.headers['user-agent'];
   const deviceInfo =
     typeof userAgent === 'string' && userAgent.length > 0 ? userAgent.slice(0, 255) : null;

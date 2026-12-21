@@ -74,6 +74,7 @@ enum CheckStatus {
 }
 
 enum OrderItemStatus {
+  POR_CONFIRMAR
   PENDIENTE
   ACEPTADO
   EN_PREPARACION
@@ -165,6 +166,7 @@ model Branch {
   stockLevels        StockLevel[]
   documentSeries     DocumentSeries[]
   billingDocuments   BillingDocument[]
+  tableOpenRequests  TableOpenRequest[]
 
   @@index([isActive])
 }
@@ -188,6 +190,9 @@ model User {
   autoGuidesEnabled   Boolean          @default(true)
   failedLoginAttempts Int              @default(0)
   lockedUntil         DateTime?
+  // Los tokens de acceso emitidos antes de esta marca dejan de ser válidos
+  // (logout y cambio de contraseña); los refresh tokens se revocan aparte.
+  tokensValidAfter    DateTime?
   lastLoginAt         DateTime?
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
@@ -212,17 +217,22 @@ model User {
   priceChanges         ProductPriceHistory[]
   idempotencyKeys      IdempotencyKey[]
   createdOrderItems    OrderItem[]           @relation("OrderItemCreatedByUser")
+  confirmedOrderItems  OrderItem[]           @relation("OrderItemConfirmedBy")
   acceptedOrderItems   OrderItem[]           @relation("OrderItemAcceptedBy")
   preparedOrderItems   OrderItem[]           @relation("OrderItemPreparedBy")
   deliveredOrderItems  OrderItem[]           @relation("OrderItemDeliveredBy")
   cancelledOrderItems  OrderItem[]           @relation("OrderItemCancelledBy")
   billingDocuments     BillingDocument[]     @relation("BillingDocumentCreatedBy")
+  resolvedOpenRequests TableOpenRequest[]    @relation("TableOpenRequestResolvedBy")
 
   @@unique([documentType, documentNumber])
   @@index([roleId])
   @@index([isActive])
 }
 
+// La migración `20261220000001_audit_hardening` crea además el índice único
+// funcional `Role_name_lower_key` sobre lower("name"), que Prisma no puede
+// declarar en el schema. La API también serializa por nombre con un lock.
 model Role {
   id          Int              @id @default(autoincrement())
   name        String           @unique
@@ -298,6 +308,9 @@ model LocalSettings {
   branch   Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
 
   businessName String?
+  // Identidad visual del local (white-label en la app del cliente).
+  logoUrl      String?
+  primaryColor String  @default("#f59e0b")
   taxRate      Decimal @default(18) @db.Decimal(5, 2) // IGV configurable (%)
   currency     String  @default("PEN")
 
@@ -590,10 +603,44 @@ model Table {
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
   sessions         TableSession[]
+  openRequests     TableOpenRequest[]
 
   @@unique([branchId, number])
   @@index([branchId, status])
   @@index([assignedWaiterId])
+}
+
+enum TableOpenRequestStatus {
+  PENDIENTE
+  ACEPTADA
+  RECHAZADA
+  CANCELADA
+}
+
+/// Solicitud de un cliente para que el personal abra una mesa libre y deje
+/// enviar su pedido. El personal la acepta o rechaza desde el panel.
+model TableOpenRequest {
+  id               Int                     @id @default(autoincrement())
+  branchId         Int
+  branch           Branch                  @relation(fields: [branchId], references: [id])
+  tableId          Int
+  table            Table                   @relation(fields: [tableId], references: [id])
+  alias            String
+  deviceId         String
+  ageConfirmedAt   DateTime
+  items            Json
+  estimatedTotal   Decimal                 @default(0) @db.Decimal(12, 2)
+  status           TableOpenRequestStatus  @default(PENDIENTE)
+  createdAt        DateTime                @default(now())
+  resolvedAt       DateTime?
+  resolvedById     Int?
+  resolvedBy       User?                   @relation("TableOpenRequestResolvedBy", fields: [resolvedById], references: [id])
+  sessionId        Int?
+  session          TableSession?           @relation(fields: [sessionId], references: [id])
+
+  @@index([branchId, status])
+  @@index([tableId, status])
+  @@index([tableId, deviceId, createdAt])
 }
 
 model TableSession {
@@ -618,6 +665,7 @@ model TableSession {
   guests     Guest[]
   checks     Check[]
   orderItems OrderItem[]
+  openRequests TableOpenRequest[]
 
   @@index([branchId, closedAt])
   @@index([tableId, closedAt])
@@ -653,8 +701,9 @@ model Guest {
   createdAt      DateTime     @default(now())
   lastSeenAt     DateTime     @default(now())
 
-  checks     Check[]
-  orderItems OrderItem[] @relation("OrderItemCreatedByGuest")
+  checks           Check[]
+  orderItems       OrderItem[]      @relation("OrderItemCreatedByGuest")
+  idempotencyKeys  IdempotencyKey[]
 
   @@unique([sessionId, deviceId])
   @@index([sessionId])
@@ -715,6 +764,12 @@ model OrderItem {
   createdByUserId  Int?
   createdByUser    User?  @relation("OrderItemCreatedByUser", fields: [createdByUserId], references: [id])
 
+  // Confirmación del personal para pedidos QR (`requireOrderConfirmation`):
+  // el pedido nace POR_CONFIRMAR y pasa a PENDIENTE al confirmarlo.
+  confirmedById Int?
+  confirmedBy   User?     @relation("OrderItemConfirmedBy", fields: [confirmedById], references: [id])
+  confirmedAt   DateTime?
+
   acceptedById Int?
   acceptedBy   User?     @relation("OrderItemAcceptedBy", fields: [acceptedById], references: [id])
   acceptedAt   DateTime?
@@ -733,6 +788,9 @@ model OrderItem {
   cancelledBy   User?     @relation("OrderItemCancelledBy", fields: [cancelledById], references: [id])
   cancelledAt   DateTime?
   cancelReason  String?
+
+  // Marca de escalamiento de pedidos pendientes sin atender (Fase 6).
+  escalatedAt DateTime?
 
   // Se llena al aceptar (descuento de stock). Permite decidir si al anular
   // corresponde generar un movimiento de reversa.
@@ -972,8 +1030,10 @@ model ActivityLog {
 // Clave de idempotencia por usuario y acción (acciones del personal).
 model IdempotencyKey {
   id             Int       @id @default(autoincrement())
-  userId         Int
-  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId         Int?
+  user           User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  guestId        Int?
+  guest          Guest?    @relation(fields: [guestId], references: [id], onDelete: Cascade)
   key            String
   action         String
   requestHash    String
@@ -983,6 +1043,7 @@ model IdempotencyKey {
   expiresAt      DateTime?
 
   @@unique([userId, key])
+  @@unique([guestId, key])
   @@index([expiresAt])
 }
 

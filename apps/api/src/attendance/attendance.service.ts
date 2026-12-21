@@ -23,6 +23,8 @@ import {
   type AttendanceDutyChangedEvent,
 } from '../common/events/domain-events';
 import { ActivityService } from '../activity/activity.service';
+import { CSV_MAX_ROWS, csvCell, csvDocument } from '../common/csv';
+import { lockShiftUser } from '../common/prisma-locks';
 import { PrismaService } from '../prisma/prisma.service';
 import { AttendanceQrService } from './attendance-qr.service';
 import {
@@ -32,6 +34,7 @@ import {
   dbDateToDateOnly,
   formatInTimezone,
   localDateOnly,
+  localDateTimeToUtc,
   shiftWindow,
   subtractDaysDateOnly,
 } from './time.utils';
@@ -148,6 +151,8 @@ export interface AttendanceReportResponse {
 export interface AttendanceCsvResponse {
   filename: string;
   content: string;
+  /** `true` si la exportación se cortó en el límite de filas. */
+  truncated: boolean;
 }
 
 const attendanceInclude = {
@@ -172,12 +177,6 @@ interface AttendanceFilters {
 
 function appendNote(existing: string | null, text: string): string {
   return existing ? `${existing} | ${text}` : text;
-}
-
-function csvCell(value: string | number | null | undefined): string {
-  if (value === null || value === undefined) return '';
-  const text = String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 /**
@@ -212,6 +211,8 @@ export class AttendanceService {
 
     const attendance = await this.prisma.$transaction(async (tx) => {
       await lockAttendanceUser(tx, resolved.targetUserId);
+      // Mismo lock que usa la programación de turnos al editar/borrar turnos.
+      await lockShiftUser(tx, resolved.targetUserId);
 
       const open = await tx.attendance.findFirst({
         where: { userId: resolved.targetUserId, status: 'OPEN' },
@@ -315,7 +316,7 @@ export class AttendanceService {
       await lockAttendanceUser(tx, actor.id);
 
       const current = await tx.attendance.findFirst({
-        where: { userId: actor.id, status: 'OPEN' },
+        where: { userId: actor.id, branchId: actor.branchId, status: 'OPEN' },
         include: attendanceInclude,
       });
       if (!current) {
@@ -368,7 +369,7 @@ export class AttendanceService {
       await lockAttendanceUser(tx, actor.id);
 
       const current = await tx.attendance.findFirst({
-        where: { userId: actor.id, status: 'OPEN' },
+        where: { userId: actor.id, branchId: actor.branchId, status: 'OPEN' },
         include: attendanceInclude,
       });
       if (!current) {
@@ -432,7 +433,7 @@ export class AttendanceService {
       await lockAttendanceUser(tx, resolved.targetUserId);
 
       const current = await tx.attendance.findFirst({
-        where: { userId: resolved.targetUserId, status: 'OPEN' },
+        where: { userId: resolved.targetUserId, branchId: actor.branchId, status: 'OPEN' },
         include: attendanceInclude,
       });
       if (!current) {
@@ -503,15 +504,21 @@ export class AttendanceService {
    * Cierre automático: si un empleado olvidó marcar salida, al vencer el turno
    * programado más la tolerancia del local se cierra la asistencia a la hora
    * de fin del turno y se deja en `PENDING_REVIEW` para revisión del supervisor.
+   * Las asistencias sin turno programado (respaldo) se cierran al final del día
+   * de negocio + tolerancia con el mismo estado para que no queden abiertas para siempre.
    * Lo ejecuta `AttendanceScheduler` cada minuto (también se puede invocar en pruebas).
    */
-  async autoCloseExpiredAttendances(now: Date = new Date()): Promise<number> {
+  async autoCloseExpiredAttendances(now: Date = new Date(), branchId?: number): Promise<number> {
     const candidates = await this.prisma.attendance.findMany({
-      where: { status: 'OPEN', shiftId: { not: null } },
+      where: {
+        status: 'OPEN',
+        ...(branchId !== undefined ? { branchId } : {}),
+      },
       select: {
         id: true,
         branchId: true,
         userId: true,
+        workDate: true,
         note: true,
         branch: { select: { timezone: true } },
         shift: {
@@ -529,9 +536,6 @@ export class AttendanceService {
     let closedCount = 0;
 
     for (const candidate of candidates) {
-      const shift = candidate.shift;
-      if (!shift) continue;
-
       let tolerance = toleranceByBranch.get(candidate.branchId);
       if (tolerance === undefined) {
         const settings = await this.prisma.localSettings.findUnique({
@@ -542,18 +546,27 @@ export class AttendanceService {
         toleranceByBranch.set(candidate.branchId, tolerance);
       }
       const toleranceMinutes = tolerance;
+      const shift = candidate.shift;
 
-      const window = shiftWindow(
-        dbDateToDateOnly(shift.workDate),
-        shift.startTime,
-        shift.endTime,
-        candidate.branch.timezone,
-      );
-      if (now.getTime() <= addMinutes(window.end, toleranceMinutes).getTime()) {
+      const scheduledEnd = shift
+        ? shiftWindow(
+            dbDateToDateOnly(shift.workDate),
+            shift.startTime,
+            shift.endTime,
+            candidate.branch.timezone,
+          ).end
+        : localDateTimeToUtc(
+            addDaysDateOnly(dbDateToDateOnly(candidate.workDate), 1),
+            '00:00',
+            candidate.branch.timezone,
+          );
+      if (now.getTime() <= addMinutes(scheduledEnd, toleranceMinutes).getTime()) {
         continue;
       }
 
-      const scheduledEnd = window.end;
+      const closureNote = shift
+        ? 'Cierre automático: no se marcó la salida al finalizar el turno programado.'
+        : 'Cierre automático de respaldo: no se marcó la salida y la asistencia no tenía turno programado.';
       const closed = await this.prisma.$transaction(async (tx) => {
         const updated = await tx.attendance.updateMany({
           where: { id: candidate.id, status: 'OPEN' },
@@ -561,10 +574,7 @@ export class AttendanceService {
             clockOutAt: scheduledEnd,
             status: 'PENDING_REVIEW',
             outMethod: 'AUTO',
-            note: appendNote(
-              candidate.note,
-              'Cierre automático: no se marcó la salida al finalizar el turno programado.',
-            ),
+            note: appendNote(candidate.note, closureNote),
           },
         });
         if (updated.count === 0) return false;
@@ -593,7 +603,7 @@ export class AttendanceService {
             entityId: String(candidate.id),
             metadata: {
               userId: candidate.userId,
-              shiftId: shift.id,
+              shiftId: shift?.id ?? null,
               scheduledEndAt: scheduledEnd.toISOString(),
               toleranceMinutes,
               clockOutAt: scheduledEnd.toISOString(),
@@ -627,60 +637,73 @@ export class AttendanceService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<AttendanceResponse> {
-    const current = await this.prisma.attendance.findFirst({
+    const preview = await this.prisma.attendance.findFirst({
       where: { id, branchId: actor.branchId },
-      include: attendanceInclude,
+      select: { userId: true },
     });
-    if (!current) {
+    if (!preview) {
       throw new NotFoundException('La asistencia no existe.');
     }
 
-    const newClockInAt = input.clockInAt ? new Date(input.clockInAt) : current.clockInAt;
-    const newClockOutAt =
-      input.clockOutAt === undefined
-        ? current.clockOutAt
-        : input.clockOutAt === null
-          ? null
-          : new Date(input.clockOutAt);
-    const newStatus: AttendanceStatus = input.status ?? current.status;
-
-    if (Number.isNaN(newClockInAt.getTime())) {
-      throw new BadRequestException('La hora de entrada no es una fecha válida.');
-    }
-    if (newClockOutAt && Number.isNaN(newClockOutAt.getTime())) {
-      throw new BadRequestException('La hora de salida no es una fecha válida.');
-    }
-    if (newClockOutAt && newClockOutAt.getTime() <= newClockInAt.getTime()) {
-      throw new UnprocessableEntityException(
-        'La hora de salida debe ser posterior a la hora de entrada.',
-      );
-    }
-    if (newStatus === 'OPEN' && newClockOutAt !== null) {
-      throw new UnprocessableEntityException(
-        'Una asistencia abierta no puede tener hora de salida. Envía clockOutAt: null junto con status: "OPEN".',
-      );
-    }
-    if (newStatus !== 'OPEN' && newClockOutAt === null) {
-      throw new UnprocessableEntityException(
-        'Una asistencia cerrada o pendiente de revisión requiere hora de salida. Envía clockOutAt o mantén el estado OPEN.',
-      );
-    }
-
-    const changedFields: string[] = [];
-    if (newClockInAt.getTime() !== current.clockInAt.getTime()) changedFields.push('clockInAt');
-    if ((newClockOutAt?.getTime() ?? null) !== (current.clockOutAt?.getTime() ?? null)) {
-      changedFields.push('clockOutAt');
-    }
-    if (newStatus !== current.status) changedFields.push('status');
-
-    if (changedFields.length === 0) {
-      return this.toAttendanceResponse(current);
-    }
-
     const now = new Date();
+    const result = await this.prisma.$transaction(async (tx) => {
+      await lockAttendanceUser(tx, preview.userId);
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await lockAttendanceUser(tx, current.userId);
+      // Se relee dentro de la transacción: otra marcación/corrección pudo cambiar la fila.
+      const current = await tx.attendance.findFirst({
+        where: { id, branchId: actor.branchId },
+        include: attendanceInclude,
+      });
+      if (!current) {
+        throw new NotFoundException('La asistencia no existe.');
+      }
+
+      const newClockInAt = input.clockInAt ? new Date(input.clockInAt) : current.clockInAt;
+      const newClockOutAt =
+        input.clockOutAt === undefined
+          ? current.clockOutAt
+          : input.clockOutAt === null
+            ? null
+            : new Date(input.clockOutAt);
+      const newStatus: AttendanceStatus = input.status ?? current.status;
+
+      if (Number.isNaN(newClockInAt.getTime())) {
+        throw new BadRequestException('La hora de entrada no es una fecha válida.');
+      }
+      if (newClockOutAt && Number.isNaN(newClockOutAt.getTime())) {
+        throw new BadRequestException('La hora de salida no es una fecha válida.');
+      }
+      if (newClockOutAt && newClockOutAt.getTime() <= newClockInAt.getTime()) {
+        throw new UnprocessableEntityException(
+          'La hora de salida debe ser posterior a la hora de entrada.',
+        );
+      }
+      if (newStatus === 'OPEN' && newClockOutAt !== null) {
+        throw new UnprocessableEntityException(
+          'Una asistencia abierta no puede tener hora de salida. Envía clockOutAt: null junto con status: "OPEN".',
+        );
+      }
+      if (newStatus !== 'OPEN' && newClockOutAt === null) {
+        throw new UnprocessableEntityException(
+          'Una asistencia cerrada o pendiente de revisión requiere hora de salida. Envía clockOutAt o mantén el estado OPEN.',
+        );
+      }
+
+      const changedFields: string[] = [];
+      if (newClockInAt.getTime() !== current.clockInAt.getTime()) changedFields.push('clockInAt');
+      if ((newClockOutAt?.getTime() ?? null) !== (current.clockOutAt?.getTime() ?? null)) {
+        changedFields.push('clockOutAt');
+      }
+      if (newStatus !== current.status) changedFields.push('status');
+
+      if (changedFields.length === 0) {
+        return {
+          changed: false as const,
+          attendance: current,
+          wasOpen: current.status === 'OPEN',
+          isOpen: current.status === 'OPEN',
+        };
+      }
 
       if (newStatus === 'OPEN') {
         const otherOpen = await tx.attendance.findFirst({
@@ -691,6 +714,27 @@ export class AttendanceService {
           throw new ConflictException(
             'El usuario ya tiene otra asistencia abierta; ciérrala antes de reabrir esta.',
           );
+        }
+      }
+
+      // Si la asistencia deja de estar abierta, se cierran los descansos que
+      // hubieran quedado abiertos, a la hora de salida corregida (o al inicio
+      // del descanso si este empezó después de esa hora).
+      const closedBreakIds: number[] = [];
+      if (newStatus !== 'OPEN' && newClockOutAt !== null) {
+        for (const item of current.breaks) {
+          if (item.endAt === null) {
+            await tx.attendanceBreak.update({
+              where: { id: item.id },
+              data: {
+                endAt:
+                  item.startAt.getTime() > newClockOutAt.getTime()
+                    ? item.startAt
+                    : newClockOutAt,
+              },
+            });
+            closedBreakIds.push(item.id);
+          }
         }
       }
 
@@ -716,6 +760,7 @@ export class AttendanceService {
           metadata: {
             userId: current.userId,
             changedFields,
+            closedBreakIds,
             before: {
               clockInAt: current.clockInAt.toISOString(),
               clockOutAt: current.clockOutAt?.toISOString() ?? null,
@@ -734,13 +779,30 @@ export class AttendanceService {
         tx,
       );
 
-      return tx.attendance.findUniqueOrThrow({
+      const attendance = await tx.attendance.findUniqueOrThrow({
         where: { id: current.id },
         include: attendanceInclude,
       });
+      return {
+        changed: true as const,
+        attendance,
+        wasOpen: current.status === 'OPEN',
+        isOpen: newStatus === 'OPEN',
+      };
     });
 
-    return this.toAttendanceResponse(updated, now);
+    // Emite el cambio de disponibilidad solo si se abrió o cerró la asistencia.
+    if (result.changed && result.wasOpen !== result.isOpen) {
+      this.emitDutyChanged(
+        result.attendance.branchId,
+        result.attendance.userId,
+        result.isOpen,
+        'corrected',
+        now,
+      );
+    }
+
+    return this.toAttendanceResponse(result.attendance, now);
   }
 
   // ------------------------------------------------------------------
@@ -838,9 +900,10 @@ export class AttendanceService {
     const rangeStart = dateOnlyToDbDate(from);
     const rangeEnd = dateOnlyToDbDate(to);
 
-    const [memberships, attendanceRows, shiftRows] = await Promise.all([
+    const [memberships, attendanceRows, shiftRows, settings] = await Promise.all([
       this.prisma.userBranch.findMany({
-        where: { branchId: branch.id },
+        // Solo personal activo: los usuarios desactivados no deben inflar faltas ni totales.
+        where: { branchId: branch.id, user: { isActive: true } },
         select: {
           user: {
             select: {
@@ -859,6 +922,7 @@ export class AttendanceService {
           userId: true,
           shiftId: true,
           status: true,
+          workDate: true,
           clockInAt: true,
           clockOutAt: true,
           breaks: { select: { startAt: true, endAt: true } },
@@ -867,9 +931,20 @@ export class AttendanceService {
       }),
       this.prisma.workShift.findMany({
         where: { branchId: branch.id, workDate: { gte: rangeStart, lte: rangeEnd } },
-        select: { id: true, userId: true },
+        select: {
+          id: true,
+          userId: true,
+          workDate: true,
+          startTime: true,
+          endTime: true,
+        },
+      }),
+      this.prisma.localSettings.findUnique({
+        where: { branchId: branch.id },
+        select: { autoCloseToleranceMinutes: true },
       }),
     ]);
+    const toleranceMinutes = settings?.autoCloseToleranceMinutes ?? 15;
 
     type AttendanceRow = (typeof attendanceRows)[number];
     type ShiftRow = (typeof shiftRows)[number];
@@ -936,7 +1011,37 @@ export class AttendanceService {
       }
 
       const scheduledShifts = userShifts.length;
-      const absences = userShifts.filter((shift) => !coveredShiftIds.has(shift.id)).length;
+      // Una entrada anticipada más allá del margen de ligado queda con `shiftId = null`;
+      // se considera cubierto el turno si hay una asistencia sin ligar en su ventana.
+      const unlinkedAttendances = userAttendances.filter((att) => att.shiftId === null);
+      const isShiftCovered = (shift: ShiftRow): boolean => {
+        if (coveredShiftIds.has(shift.id)) return true;
+        const window = shiftWindow(
+          dbDateToDateOnly(shift.workDate),
+          shift.startTime,
+          shift.endTime,
+          branch.timezone,
+        );
+        const earliestMs = window.start.getTime() - 12 * 60 * 60 * 1000;
+        const latestMs = window.end.getTime();
+        return unlinkedAttendances.some((att) => {
+          const clockInMs = att.clockInAt.getTime();
+          return clockInMs >= earliestMs && clockInMs <= latestMs;
+        });
+      };
+      const absences = userShifts.filter((shift) => {
+        const window = shiftWindow(
+          dbDateToDateOnly(shift.workDate),
+          shift.startTime,
+          shift.endTime,
+          branch.timezone,
+        );
+        // Solo los turnos ya vencidos (fin + tolerancia) pueden contar como falta.
+        if (now.getTime() <= addMinutes(window.end, toleranceMinutes).getTime()) {
+          return false;
+        }
+        return !isShiftCovered(shift);
+      }).length;
 
       totals.scheduledShifts += scheduledShifts;
       totals.absences += absences;
@@ -990,12 +1095,14 @@ export class AttendanceService {
       undefined,
     );
 
-    const rows = await this.prisma.attendance.findMany({
+    const fetched = await this.prisma.attendance.findMany({
       where,
       include: attendanceInclude,
       orderBy: [{ clockInAt: 'asc' }, { id: 'asc' }],
-      take: 5000,
+      take: CSV_MAX_ROWS + 1,
     });
+    const truncated = fetched.length > CSV_MAX_ROWS;
+    const rows = truncated ? fetched.slice(0, CSV_MAX_ROWS) : fetched;
 
     const tz = branch.timezone;
     const header = [
@@ -1041,7 +1148,8 @@ export class AttendanceService {
 
     return {
       filename: `asistencia_${from}_a_${to}.csv`,
-      content: `\uFEFF${lines.join('\r\n')}\r\n`,
+      content: csvDocument(lines),
+      truncated,
     };
   }
 
@@ -1105,12 +1213,16 @@ export class AttendanceService {
       if (!action.qrCode) {
         throw new BadRequestException('Ingresa el código QR que se muestra en el local.');
       }
+      this.qrService.assertCanAttempt(actor.branchId, actor.id);
       const valid = await this.qrService.verify(actor.branchId, action.qrCode);
       if (!valid) {
+        // Lanza 429 si se alcanzó el límite de intentos fallidos.
+        this.qrService.registerFailure(actor.branchId, actor.id);
         throw new BadRequestException(
           'Código QR inválido o vencido. Pide que actualicen la pantalla del local.',
         );
       }
+      this.qrService.resetFailures(actor.branchId, actor.id);
       return { method: 'QR', targetUserId: actor.id, note: null };
     }
 

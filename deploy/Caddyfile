@@ -1,0 +1,28 @@
+# Vintia — proxy inverso con HTTPS automático (Caddy 2).
+# Reemplaza los dominios por los reales y apunta los root a los dist copiados.
+
+panel.ejemplo.com {
+	root * /var/www/vintia/admin
+	encode zstd gzip
+	try_files {path} /index.html
+	file_server
+	@sw path /sw.js /manifest.webmanifest
+	header @sw Cache-Control "no-cache"
+}
+
+carta.ejemplo.com {
+	root * /var/www/vintia/customer
+	encode zstd gzip
+	try_files {path} /index.html
+	file_server
+	@sw path /sw.js /manifest.webmanifest
+	header @sw Cache-Control "no-cache"
+}
+
+api.ejemplo.com {
+	encode zstd gzip
+	request_body {
+		max_size 8MB
+	}
+	reverse_proxy 127.0.0.1:3000
+}

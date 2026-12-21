@@ -17,6 +17,9 @@ coverage/
 # Prisma generado / local
 apps/api/src/generated/
 
+# Archivos subidos en local (logos de locales)
+apps/api/storage/
+
 # Logs
 *.log
 npm-debug.log*

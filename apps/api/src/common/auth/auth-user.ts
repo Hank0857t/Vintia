@@ -14,12 +14,27 @@ export interface AuthUser {
   permissions: readonly PermissionKey[];
 }
 
-/** Petición Express con el usuario ya resuelto por el guard de autenticación. */
-export interface AuthRequest extends Request {
-  user?: AuthUser;
+/** Invitado autenticado por el JWT temporal de sesión de mesa (app del cliente). */
+export interface GuestAuthUser {
+  id: number;
+  alias: string;
+  sessionId: number;
+  tableId: number;
+  branchId: number;
+  deviceId: string;
+  ageConfirmedAt: Date | null;
 }
 
-/** Metadatos de la petición que se guardan en el historial (nunca datos del cliente). */
+/** Petición Express con el usuario o invitado ya resuelto por los guards. */
+export interface AuthRequest extends Request {
+  user?: AuthUser;
+  guest?: GuestAuthUser;
+}
+
+/**
+ * Metadatos de la petición para el historial: IP resuelta por Express según
+ * `TRUST_PROXY` y User-Agent informado por el cliente (informativo, no confiable).
+ */
 export interface RequestMeta {
   ip: string | null;
   deviceInfo: string | null;
@@ -31,4 +46,17 @@ export interface RequestMeta {
  */
 export function can(user: AuthUser, permission: PermissionKey): boolean {
   return user.isSystemRole || user.permissions.includes(permission);
+}
+
+/**
+ * Devuelve las claves que el actor no posee. Los roles de sistema pueden
+ * conceder y gestionar cualquier permiso.
+ */
+export function missingPermissions(
+  actor: AuthUser,
+  keys: Iterable<PermissionKey>,
+): PermissionKey[] {
+  if (actor.isSystemRole) return [];
+  const held = new Set(actor.permissions);
+  return Array.from(new Set(keys)).filter((key) => !held.has(key));
 }

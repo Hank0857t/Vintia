@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import './lib/theme';
 import './styles.css';
 
 const rootElement = document.getElementById('root');
@@ -14,3 +15,11 @@ createRoot(rootElement).render(
     <App />
   </StrictMode>,
 );
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((error: unknown) => {
+      console.warn('No se pudo registrar el service worker:', error);
+    });
+  });
+}

@@ -5,7 +5,6 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import type {
   CreateShiftInput,
@@ -13,11 +12,9 @@ import type {
   PreparationArea,
   UpdateShiftInput,
 } from '@vintia/shared';
+import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
-import {
-  DOMAIN_EVENTS,
-  type ManagementEvent,
-} from '../common/events/domain-events';
+import { lockShiftUser, lockShiftUsers } from '../common/prisma-locks';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   addDaysDateOnly,
@@ -74,13 +71,15 @@ interface ShiftValues {
  *   que cruzan medianoche).
  * - Si un turno ya tiene asistencias ligadas no se puede eliminar ni mover su
  *   horario o empleado; solo se puede ajustar el área.
- * - Cada cambio se registra en `ActivityLog` mediante eventos de dominio.
+ * - Cada escritura se serializa por empleado con `lockShiftUser` (el mismo lock
+ *   que usa la marcación al ligar una asistencia a un turno) y registra su fila
+ *   en `ActivityLog` dentro de la misma transacción.
  */
 @Injectable()
 export class ShiftsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly eventEmitter: EventEmitter2,
+    private readonly activity: ActivityService,
   ) {}
 
   async list(actor: AuthUser, query: ListShiftsQuery): Promise<ShiftResponse[]> {
@@ -125,24 +124,39 @@ export class ShiftsService {
       area: input.area ?? null,
     };
 
-    const timezone = await this.assertAssignableUser(actor.branchId, values.userId);
-    await this.assertNoOverlap(actor.branchId, timezone, values);
+    const created = await this.prisma.$transaction(async (tx) => {
+      await lockShiftUser(tx, values.userId);
+      const timezone = await this.assertAssignableUser(tx, actor.branchId, values.userId);
+      await this.assertNoOverlap(tx, actor.branchId, timezone, values);
 
-    const created = await this.prisma.workShift.create({
-      data: {
-        branchId: actor.branchId,
-        userId: values.userId,
-        workDate: dateOnlyToDbDate(values.workDate),
-        startTime: values.startTime,
-        endTime: values.endTime,
-        area: values.area,
-      },
-      include: shiftInclude,
-    });
+      const shift = await tx.workShift.create({
+        data: {
+          branchId: actor.branchId,
+          userId: values.userId,
+          workDate: dateOnlyToDbDate(values.workDate),
+          startTime: values.startTime,
+          endTime: values.endTime,
+          area: values.area,
+        },
+        include: shiftInclude,
+      });
 
-    this.emitShiftEvent(DOMAIN_EVENTS.SHIFT_CREATED, created, actor, meta, {
-      ...values,
-      crossesMidnight: this.crossesMidnight(values.startTime, values.endTime),
+      await this.activity.record(
+        this.buildActivity(
+          'shift.created',
+          shift,
+          actor,
+          meta,
+          {
+            ...values,
+            crossesMidnight: this.crossesMidnight(values.startTime, values.endTime),
+            userName: shift.user.name,
+          },
+        ),
+        tx,
+      );
+
+      return shift;
     });
 
     return this.toShiftResponse(created);
@@ -154,76 +168,99 @@ export class ShiftsService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<ShiftResponse> {
-    const current = await this.findShift(actor.branchId, id);
-    const previous: ShiftValues = {
-      userId: current.userId,
-      workDate: dbDateToDateOnly(current.workDate),
-      startTime: current.startTime,
-      endTime: current.endTime,
-      area: current.area,
-    };
-    const next: ShiftValues = {
-      userId: input.userId ?? previous.userId,
-      workDate: input.workDate ?? previous.workDate,
-      startTime: input.startTime ?? previous.startTime,
-      endTime: input.endTime ?? previous.endTime,
-      area: input.area !== undefined ? input.area : previous.area,
-    };
-
-    if (next.startTime === next.endTime) {
-      throw new BadRequestException(
-        'La hora de inicio y la hora de fin no pueden ser iguales.',
-      );
+    const preview = await this.prisma.workShift.findFirst({
+      where: { id, branchId: actor.branchId },
+      select: { userId: true },
+    });
+    if (!preview) {
+      throw new NotFoundException('El turno no existe.');
     }
 
-    const changedFields: string[] = [];
-    if (next.userId !== previous.userId) changedFields.push('userId');
-    if (next.workDate !== previous.workDate) changedFields.push('workDate');
-    if (next.startTime !== previous.startTime) changedFields.push('startTime');
-    if (next.endTime !== previous.endTime) changedFields.push('endTime');
-    if (next.area !== previous.area) changedFields.push('area');
+    const updated = await this.prisma.$transaction(async (tx) => {
+      // Bloquea a ambos empleados (origen y destino) en orden ascendente.
+      await lockShiftUsers(tx, [preview.userId, input.userId ?? preview.userId]);
 
-    if (changedFields.length === 0) {
-      return this.toShiftResponse(current);
-    }
+      const current = await this.findShift(tx, actor.branchId, id);
+      const previous: ShiftValues = {
+        userId: current.userId,
+        workDate: dbDateToDateOnly(current.workDate),
+        startTime: current.startTime,
+        endTime: current.endTime,
+        area: current.area,
+      };
+      const next: ShiftValues = {
+        userId: input.userId ?? previous.userId,
+        workDate: input.workDate ?? previous.workDate,
+        startTime: input.startTime ?? previous.startTime,
+        endTime: input.endTime ?? previous.endTime,
+        area: input.area !== undefined ? input.area : previous.area,
+      };
 
-    const scheduleChanged = changedFields.some((field) => field !== 'area');
-    if (scheduleChanged && current._count.attendances > 0) {
-      throw new ConflictException(
-        'El turno ya tiene asistencias ligadas; no se puede cambiar su horario ni su empleado. Solo puedes ajustar el área.',
-      );
-    }
-
-    let timezone: string | undefined;
-    if (scheduleChanged) {
-      if (next.userId !== previous.userId) {
-        timezone = await this.assertAssignableUser(actor.branchId, next.userId);
-      } else {
-        timezone = await this.getBranchTimezone(actor.branchId);
+      if (next.startTime === next.endTime) {
+        throw new BadRequestException(
+          'La hora de inicio y la hora de fin no pueden ser iguales.',
+        );
       }
-      await this.assertNoOverlap(actor.branchId, timezone, next, id);
-    }
 
-    const updated = await this.prisma.workShift.update({
-      where: { id: current.id },
-      data: {
-        userId: next.userId,
-        workDate: dateOnlyToDbDate(next.workDate),
-        startTime: next.startTime,
-        endTime: next.endTime,
-        area: next.area,
-      },
-      include: shiftInclude,
+      const changedFields: string[] = [];
+      if (next.userId !== previous.userId) changedFields.push('userId');
+      if (next.workDate !== previous.workDate) changedFields.push('workDate');
+      if (next.startTime !== previous.startTime) changedFields.push('startTime');
+      if (next.endTime !== previous.endTime) changedFields.push('endTime');
+      if (next.area !== previous.area) changedFields.push('area');
+
+      if (changedFields.length === 0) {
+        return { changed: false as const, shift: current };
+      }
+
+      const scheduleChanged = changedFields.some((field) => field !== 'area');
+      const fresh = await tx.workShift.findUniqueOrThrow({
+        where: { id: current.id },
+        include: shiftInclude,
+      });
+      if (scheduleChanged && fresh._count.attendances > 0) {
+        throw new ConflictException(
+          'El turno ya tiene asistencias ligadas; no se puede cambiar su horario ni su empleado. Solo puedes ajustar el área.',
+        );
+      }
+
+      if (scheduleChanged) {
+        let timezone: string;
+        if (next.userId !== previous.userId) {
+          timezone = await this.assertAssignableUser(tx, actor.branchId, next.userId);
+        } else {
+          timezone = await this.getBranchTimezone(tx, actor.branchId);
+        }
+        await this.assertNoOverlap(tx, actor.branchId, timezone, next, id);
+      }
+
+      const shift = await tx.workShift.update({
+        where: { id: current.id },
+        data: {
+          userId: next.userId,
+          workDate: dateOnlyToDbDate(next.workDate),
+          startTime: next.startTime,
+          endTime: next.endTime,
+          area: next.area,
+        },
+        include: shiftInclude,
+      });
+
+      await this.activity.record(
+        this.buildActivity('shift.updated', shift, actor, meta, {
+          ...next,
+          crossesMidnight: this.crossesMidnight(next.startTime, next.endTime),
+          changedFields,
+          before: previous,
+          userName: shift.user.name,
+        }),
+        tx,
+      );
+
+      return { changed: true as const, shift };
     });
 
-    this.emitShiftEvent(DOMAIN_EVENTS.SHIFT_UPDATED, updated, actor, meta, {
-      ...next,
-      crossesMidnight: this.crossesMidnight(next.startTime, next.endTime),
-      changedFields,
-      before: previous,
-    });
-
-    return this.toShiftResponse(updated);
+    return this.toShiftResponse(updated.shift);
   }
 
   async remove(
@@ -231,42 +268,51 @@ export class ShiftsService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<{ success: true; id: number }> {
-    const current = await this.findShift(actor.branchId, id);
-    if (current._count.attendances > 0) {
-      throw new ConflictException(
-        'No se puede eliminar un turno que ya tiene asistencias ligadas.',
-      );
+    const preview = await this.prisma.workShift.findFirst({
+      where: { id, branchId: actor.branchId },
+      select: { userId: true },
+    });
+    if (!preview) {
+      throw new NotFoundException('El turno no existe.');
     }
 
-    await this.prisma.workShift.delete({ where: { id: current.id } });
+    await this.prisma.$transaction(async (tx) => {
+      await lockShiftUser(tx, preview.userId);
+      const current = await this.findShift(tx, actor.branchId, id);
+      if (current._count.attendances > 0) {
+        throw new ConflictException(
+          'No se puede eliminar un turno que ya tiene asistencias ligadas.',
+        );
+      }
 
-    const event: ManagementEvent = {
-      branchId: actor.branchId,
-      actorId: actor.id,
-      actorName: actor.name,
-      entityId: current.id,
-      metadata: {
-        userId: current.userId,
-        userName: current.user.name,
-        workDate: dbDateToDateOnly(current.workDate),
-        startTime: current.startTime,
-        endTime: current.endTime,
-        area: current.area,
-      },
-      ip: meta.ip,
-      deviceInfo: meta.deviceInfo,
-    };
-    this.eventEmitter.emit(DOMAIN_EVENTS.SHIFT_DELETED, event);
+      await tx.workShift.delete({ where: { id: current.id } });
 
-    return { success: true, id: current.id };
+      await this.activity.record(
+        this.buildActivity('shift.deleted', current, actor, meta, {
+          userId: current.userId,
+          userName: current.user.name,
+          workDate: dbDateToDateOnly(current.workDate),
+          startTime: current.startTime,
+          endTime: current.endTime,
+          area: current.area,
+        }),
+        tx,
+      );
+    });
+
+    return { success: true, id };
   }
 
   // ------------------------------------------------------------------
   // Helpers
   // ------------------------------------------------------------------
 
-  private async findShift(branchId: number, id: number): Promise<ShiftWithRelations> {
-    const shift = await this.prisma.workShift.findFirst({
+  private async findShift(
+    client: Prisma.TransactionClient,
+    branchId: number,
+    id: number,
+  ): Promise<ShiftWithRelations> {
+    const shift = await client.workShift.findFirst({
       where: { id, branchId },
       include: shiftInclude,
     });
@@ -280,8 +326,12 @@ export class ShiftsService {
    * Verifica que el empleado exista, esté activo y tenga acceso al local.
    * Devuelve la zona horaria del local para calcular ventanas de turno.
    */
-  private async assertAssignableUser(branchId: number, userId: number): Promise<string> {
-    const membership = await this.prisma.userBranch.findUnique({
+  private async assertAssignableUser(
+    client: Prisma.TransactionClient,
+    branchId: number,
+    userId: number,
+  ): Promise<string> {
+    const membership = await client.userBranch.findUnique({
       where: { userId_branchId: { userId, branchId } },
       select: {
         user: { select: { id: true, isActive: true, name: true } },
@@ -299,8 +349,11 @@ export class ShiftsService {
     return membership.branch.timezone;
   }
 
-  private async getBranchTimezone(branchId: number): Promise<string> {
-    const branch = await this.prisma.branch.findUnique({
+  private async getBranchTimezone(
+    client: Prisma.TransactionClient,
+    branchId: number,
+  ): Promise<string> {
+    const branch = await client.branch.findUnique({
       where: { id: branchId },
       select: { timezone: true },
     });
@@ -312,12 +365,13 @@ export class ShiftsService {
 
   /** Rechaza turnos superpuestos para el mismo empleado en el local. */
   private async assertNoOverlap(
+    client: Prisma.TransactionClient,
     branchId: number,
     timezone: string,
     values: ShiftValues,
     excludeShiftId?: number,
   ): Promise<void> {
-    const candidates = await this.prisma.workShift.findMany({
+    const candidates = await client.workShift.findMany({
       where: {
         branchId,
         userId: values.userId,
@@ -358,23 +412,25 @@ export class ShiftsService {
     return endTime <= startTime;
   }
 
-  private emitShiftEvent(
-    eventName: string,
+  private buildActivity(
+    action: string,
     shift: ShiftWithRelations,
     actor: AuthUser,
     meta: RequestMeta,
     metadata: Record<string, unknown>,
-  ): void {
-    const event: ManagementEvent = {
+  ): ActivityRecordInput {
+    return {
       branchId: actor.branchId,
-      actorId: actor.id,
+      actorType: 'USER',
+      actorId: String(actor.id),
       actorName: actor.name,
-      entityId: shift.id,
-      metadata: { ...metadata, userName: shift.user.name },
+      action,
+      entityType: 'WorkShift',
+      entityId: String(shift.id),
+      metadata,
       ip: meta.ip,
       deviceInfo: meta.deviceInfo,
     };
-    this.eventEmitter.emit(eventName, event);
   }
 
   private toShiftResponse(shift: ShiftWithRelations): ShiftResponse {

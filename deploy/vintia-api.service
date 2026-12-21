@@ -1,0 +1,22 @@
+[Unit]
+Description=Vintia API (NestJS)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=vintia
+Group=vintia
+WorkingDirectory=/opt/vintia/apps/api
+EnvironmentFile=/opt/vintia/.env
+ExecStart=/usr/bin/node dist/main.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/vintia/apps/api/storage
+
+[Install]
+WantedBy=multi-user.target
