@@ -223,3 +223,122 @@ html:not([data-theme='dark']) {
 .driver-popover.vintia-tour .driver-popover-arrow-side-bottom {
   border-bottom-color: var(--color-surface);
 }
+
+/* Calendario (react-day-picker) con la paleta del panel. */
+.rdp-root {
+  --rdp-accent-color: var(--color-accent);
+  --rdp-accent-background-color: color-mix(in oklab, var(--color-accent) 16%, transparent);
+  --rdp-day-height: 38px;
+  --rdp-day-width: 38px;
+  --rdp-day_button-border-radius: 10px;
+  --rdp-day_button-height: 36px;
+  --rdp-day_button-width: 36px;
+  --rdp-today-color: var(--color-accent);
+  --rdp-outside-opacity: 0.45;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 0.85rem;
+  margin: 0;
+}
+
+.rdp-root .rdp-caption_label {
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-transform: capitalize;
+  color: var(--color-ink);
+}
+
+.rdp-root .rdp-weekday {
+  color: var(--color-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.rdp-root .rdp-day_button {
+  color: var(--color-ink);
+}
+
+.rdp-root .rdp-day_button:hover:not(:disabled) {
+  background: var(--color-panel);
+}
+
+.rdp-root .rdp-selected .rdp-day_button {
+  background: var(--color-accent);
+  border-color: transparent;
+  color: var(--color-accent-ink);
+  font-weight: 600;
+}
+
+.rdp-root .rdp-selected .rdp-day_button:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+}
+
+.rdp-root .rdp-today:not(.rdp-outside):not(.rdp-selected) .rdp-day_button {
+  color: var(--color-accent);
+  font-weight: 700;
+}
+
+.rdp-root .rdp-button_previous,
+.rdp-root .rdp-button_next,
+.rdp-root .rdp-chevron {
+  color: var(--color-muted);
+}
+
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 12mm;
+    size: A4 landscape;
+  }
+
+  html {
+    color-scheme: light;
+    --color-canvas: #ffffff;
+    --color-surface: #ffffff;
+    --color-panel: #f4f4f5;
+    --color-line: #d4d4d8;
+    --color-ink: #111111;
+    --color-muted: #52525b;
+    --color-accent: #8b1e3f;
+    --color-info: #2b6cb0;
+    --color-secondary: #c2831f;
+    --color-success: #2e7d4f;
+    --color-danger: #c62828;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+  }
+
+  aside,
+  .no-print,
+  .print-only,
+  [data-tour='page-actions'],
+  [aria-label='Ayuda y centro de guías'],
+  .driver-overlay,
+  .driver-popover {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+
+  section,
+  figure {
+    break-inside: avoid;
+    box-shadow: none !important;
+  }
+}

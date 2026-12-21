@@ -172,6 +172,7 @@ export function Layout(): React.JSX.Element {
                 <li key={route.path}>
                   <NavLink
                     to={route.path}
+                    end
                     onClick={() => setMobileOpen(false)}
                     className={({ isActive }) =>
                       cn(
@@ -204,7 +205,7 @@ export function Layout(): React.JSX.Element {
 
   return (
     <div className="min-h-dvh bg-canvas lg:flex">
-      <aside className="hidden w-60 shrink-0 flex-col border-r border-line bg-surface p-4 lg:flex lg:min-h-dvh">
+      <aside className="no-print hidden w-60 shrink-0 flex-col border-r border-line bg-surface p-4 lg:flex lg:min-h-dvh">
         <div className="mb-6 flex items-center gap-2.5 px-2">
           {user.settings.logoUrl ? (
             <img
@@ -251,7 +252,7 @@ export function Layout(): React.JSX.Element {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-line bg-canvas px-4 py-3 lg:hidden">
+        <header className="no-print sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-line bg-canvas px-4 py-3 lg:hidden">
           <div className="flex min-w-0 items-center gap-2">
             {user.settings.logoUrl ? (
               <img

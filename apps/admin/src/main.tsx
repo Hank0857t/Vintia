@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import 'driver.js/dist/driver.css';
+import 'react-day-picker/style.css';
 import { App } from './App';
 import './lib/theme';
 import './styles.css';

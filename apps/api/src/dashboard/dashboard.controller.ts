@@ -1,4 +1,5 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   PERMISSIONS,
   dashboardPurchasesQuerySchema,
@@ -81,5 +82,21 @@ export class DashboardController {
     @Query(new ZodValidationPipe(dashboardRangeQuerySchema)) query: DashboardRangeQuery,
   ): Promise<DashboardTimesResponse> {
     return this.dashboard.getTimes(actor, query);
+  }
+
+  @Get('exportar/excel')
+  async exportExcel(
+    @CurrentUser() actor: AuthUser,
+    @Query(new ZodValidationPipe(dashboardRangeQuerySchema)) query: DashboardRangeQuery,
+    @Res() response: Response,
+  ): Promise<void> {
+    const file = await this.dashboard.exportExcel(actor, query);
+    response.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    response.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    response.setHeader('Cache-Control', 'no-store');
+    response.send(file.content);
   }
 }

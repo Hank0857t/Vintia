@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Download, RotateCcw, Search } from 'lucide-r
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
+import { DatePicker } from '../components/DatePicker';
 import {
   Badge,
   Button,
@@ -195,9 +196,9 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
               <label htmlFor="history-from" className="mb-1 block text-xs font-medium text-muted">
                 Desde
               </label>
-              <Input
+              <DatePicker
                 id="history-from"
-                type="date"
+                className="w-44"
                 value={form.from}
                 max={form.to || undefined}
                 onChange={(event) => update('from', event.target.value)}
@@ -207,9 +208,9 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
               <label htmlFor="history-to" className="mb-1 block text-xs font-medium text-muted">
                 Hasta
               </label>
-              <Input
+              <DatePicker
                 id="history-to"
-                type="date"
+                className="w-44"
                 value={form.to}
                 min={form.from || undefined}
                 onChange={(event) => update('to', event.target.value)}

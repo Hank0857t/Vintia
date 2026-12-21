@@ -1,5 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, MonitorSmartphone, Smartphone, Volume2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  BellRing,
+  MonitorSmartphone,
+  RefreshCw,
+  Smartphone,
+  Volume2,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
@@ -37,6 +45,43 @@ interface NotificationStatusResponse {
 
 function isIosDevice(): boolean {
   return /iPad|iPhone|iPod/.test(navigator.userAgent);
+}
+
+const PERMISSION_LABEL: Record<string, { label: string; tone: 'success' | 'danger' | 'accent' | 'neutral' }> = {
+  granted: { label: 'Concedido', tone: 'success' },
+  denied: { label: 'Denegado', tone: 'danger' },
+  default: { label: 'Sin decidir', tone: 'accent' },
+  unsupported: { label: 'No soportado', tone: 'neutral' },
+};
+
+function Toggle({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+}): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={`relative h-7 w-12 shrink-0 rounded-full border transition-colors duration-200 ${
+        checked ? 'border-transparent bg-accent' : 'border-line bg-panel'
+      }`}
+    >
+      <span
+        className={`absolute top-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-line bg-surface transition-transform duration-200 ${
+          checked ? 'translate-x-[1.55rem]' : 'translate-x-0.5'
+        }`}
+        aria-hidden="true"
+      />
+    </button>
+  );
 }
 
 export function NotificationsPage(): React.JSX.Element {
@@ -195,12 +240,25 @@ export function NotificationsPage(): React.JSX.Element {
 
   const status = statusQuery.data;
   const pushConfigured = status?.enabled === true;
+  const permissionInfo = PERMISSION_LABEL[permission] ?? PERMISSION_LABEL.unsupported!;
+  const deviceId = getDeviceId();
 
   return (
     <div>
       <PageHeader
         title="Avisos y monitor"
-        subtitle="Configura las notificaciones de pedidos en este dispositivo y el modo monitor fijo para barra o cocina."
+        subtitle="Notificaciones y pantalla fija en este dispositivo."
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={statusQuery.isFetching}
+            onClick={() => void statusQuery.refetch()}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Actualizar
+          </Button>
+        }
       />
 
       {statusQuery.isLoading ? <LoadingBlock /> : null}
@@ -211,18 +269,27 @@ export function NotificationsPage(): React.JSX.Element {
         />
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <div className="flex items-start justify-between gap-3" data-tour="notifications-device">
-            <div>
-              <h2 className="font-display flex items-center gap-2 text-lg font-semibold text-ink">
-                <Bell className="h-4 w-4 text-accent" aria-hidden="true" />
-                Notificaciones en este dispositivo
-              </h2>
-              <p className="mt-1 text-sm text-muted">
-                Con la app abierta recibes los pedidos por WebSocket con sonido y contador. Con la
-                app cerrada o en segundo plano, el aviso llega por Web Push (PWA instalada).
-              </p>
+      <div className="mb-4 grid gap-4 xl:grid-cols-[1.2fr_1fr_1fr]">
+        <Card className="flex flex-col" data-tour="notifications-device">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
+                  subscribed
+                    ? 'border-[var(--color-success)]/35 bg-[var(--color-success)]/12 text-[var(--color-success)]'
+                    : 'border-line bg-panel text-muted'
+                }`}
+              >
+                <BellRing className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="font-display text-lg font-semibold leading-tight text-ink">
+                  Notificaciones
+                </h2>
+                <p className="mt-0.5 text-xs text-muted">
+                  {subscribed ? 'Recibiendo avisos en este dispositivo' : 'Sin Web Push en este dispositivo'}
+                </p>
+              </div>
             </div>
             <Badge tone={subscribed ? 'success' : 'neutral'}>
               {subscribed ? 'Activadas' : 'Desactivadas'}
@@ -230,21 +297,33 @@ export function NotificationsPage(): React.JSX.Element {
           </div>
 
           <dl className="mt-4 space-y-2 text-sm">
-            <div className="flex justify-between gap-3 border-b border-line pb-2">
+            <div className="flex items-center justify-between gap-3 border-b border-line pb-2">
               <dt className="text-muted">Permiso del navegador</dt>
-              <dd className="font-medium">{checking ? '…' : permission === 'unsupported' ? 'No soportado' : permission}</dd>
+              <dd>
+                {checking ? (
+                  '…'
+                ) : (
+                  <Badge tone={permissionInfo.tone}>{permissionInfo.label}</Badge>
+                )}
+              </dd>
             </div>
-            <div className="flex justify-between gap-3 border-b border-line pb-2">
-              <dt className="text-muted">Web Push en el servidor</dt>
-              <dd className="font-medium">{pushConfigured ? 'Configurado' : 'Sin claves VAPID (solo app abierta)'}</dd>
+            <div className="flex items-center justify-between gap-3 border-b border-line pb-2">
+              <dt className="text-muted">Servidor Web Push</dt>
+              <dd>
+                <Badge tone={pushConfigured ? 'success' : 'accent'}>
+                  {pushConfigured ? 'Configurado' : 'Sin VAPID'}
+                </Badge>
+              </dd>
             </div>
-            <div className="flex justify-between gap-3">
+            <div className="flex items-center justify-between gap-3">
               <dt className="text-muted">Dispositivo</dt>
-              <dd className="max-w-[200px] truncate font-mono text-xs">{getDeviceId()}</dd>
+              <dd className="max-w-[150px] truncate font-mono text-[11px]" title={deviceId}>
+                {deviceId}
+              </dd>
             </div>
           </dl>
 
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-4">
             {!subscribed ? (
               <Button
                 loading={subscribeMutation.isPending}
@@ -260,97 +339,188 @@ export function NotificationsPage(): React.JSX.Element {
                 loading={unsubscribeMutation.isPending}
                 onClick={() => unsubscribeMutation.mutate()}
               >
-                Desactivar en este dispositivo
+                Desactivar
               </Button>
             )}
             <Button variant="secondary" onClick={() => void testLocalNotification()}>
-              Probar notificación
+              Probar
             </Button>
           </div>
+
           {!checking && !isPushSupported() ? (
-            <p className="mt-3 text-xs text-amber-300">
-              Este navegador no soporta Web Push. Los avisos en vivo (WebSocket + sonido) siguen
-              funcionando con la app abierta.
+            <p className="notice notice-warning mt-3 flex items-start gap-2 text-xs">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              Este navegador no soporta Web Push; los avisos en vivo siguen funcionando con la app abierta.
             </p>
           ) : null}
           {!statusQuery.isLoading && !pushConfigured ? (
-            <p className="mt-3 text-xs text-amber-300">
-              El servidor no tiene claves VAPID configuradas: las notificaciones Push con la app
-              cerrada no se enviarán hasta configurarlas en <code>.env</code>.
+            <p className="notice notice-warning mt-3 flex items-start gap-2 text-xs">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              Faltan claves VAPID en el servidor para avisos con la app cerrada.
             </p>
           ) : null}
         </Card>
 
-        <Card>
-          <h2 className="font-display flex items-center gap-2 text-lg font-semibold text-ink">
-            <Volume2 className="h-4 w-4 text-accent" aria-hidden="true" />
-            Sonido y monitor fijo
-          </h2>
-          <label
-            className="mt-4 flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-sm"
-            data-tour="notifications-sound"
-          >
-            <span>
-              <span className="font-medium">Sonido al recibir pedidos</span>
-              <span className="block text-xs text-muted">Campana corta en este navegador.</span>
-            </span>
-            <input
-              type="checkbox"
-              className="h-4 w-4 accent-[var(--color-accent)]"
+        <Card className="flex flex-col" data-tour="notifications-sound">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
+                  soundOn
+                    ? 'border-accent/35 bg-accent/12 text-accent'
+                    : 'border-line bg-panel text-muted'
+                }`}
+              >
+                <Volume2 className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="font-display text-lg font-semibold leading-tight text-ink">
+                  Sonido
+                </h2>
+                <p className="mt-0.5 text-xs text-muted">Campana al recibir pedidos</p>
+              </div>
+            </div>
+            <Toggle
+              label="Sonido al recibir pedidos"
               checked={soundOn}
-              onChange={(event) => {
-                setSoundOn(event.target.checked);
-                setSoundEnabled(event.target.checked);
-                if (event.target.checked) {
+              onChange={(next) => {
+                setSoundOn(next);
+                setSoundEnabled(next);
+                if (next) {
                   primeAudio();
                   playChime();
                 }
               }}
             />
-          </label>
-          <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-sm">
-            <span>
-              <span className="flex items-center gap-1.5 font-medium">
-                <MonitorSmartphone className="h-4 w-4" aria-hidden="true" />
-                Monitor fijo (Wake Lock)
-              </span>
-              <span className="block text-xs text-muted">
-                Mantiene encendida la pantalla de la tablet o monitor de barra/cocina.
-              </span>
-            </span>
-            <input
-              type="checkbox"
-              className="h-4 w-4 accent-[var(--color-accent)]"
-              checked={wakeLockOn}
-              onChange={(event) => {
-                setWakeLockError(null);
-                setWakeLockOn(event.target.checked);
+          </div>
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-canvas px-3.5 py-3">
+            <div>
+              <p className="text-[11px] uppercase tracking-wide text-muted">Estado</p>
+              <p
+                className={`mt-0.5 text-sm font-semibold ${
+                  soundOn ? 'text-[var(--color-success)]' : 'text-muted'
+                }`}
+              >
+                {soundOn ? 'Sonido activado' : 'Sonido desactivado'}
+              </p>
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!soundOn}
+              onClick={() => {
+                primeAudio();
+                playChime();
               }}
-            />
-          </label>
-          {wakeLockError ? <p className="mt-2 text-xs text-amber-300">{wakeLockError}</p> : null}
-          <p className="mt-3 text-xs text-muted">
-            En el monitor fijo deja esta pantalla abierta en <strong>Pedidos</strong>; el contador
-            del menú y el sonido se actualizan en vivo.
+            >
+              Probar sonido
+            </Button>
+          </div>
+          <p className="mt-3 text-xs leading-relaxed text-muted">
+            El aviso se reproduce en este navegador cuando llega un pedido nuevo con la app abierta.
           </p>
         </Card>
 
-        <Card className={ios ? 'border-amber-500/40 bg-amber-500/5 lg:col-span-2' : 'lg:col-span-2'}>
-          <h2 className="font-display flex items-center gap-2 text-lg font-semibold text-ink">
+        <Card className="flex flex-col">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
+                  wakeLockOn
+                    ? 'border-accent/35 bg-accent/12 text-accent'
+                    : 'border-line bg-panel text-muted'
+                }`}
+              >
+                <MonitorSmartphone className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 className="font-display text-lg font-semibold leading-tight text-ink">
+                  Monitor fijo
+                </h2>
+                <p className="mt-0.5 text-xs text-muted">Mantiene la pantalla encendida</p>
+              </div>
+            </div>
+            <Toggle
+              label="Monitor fijo (Wake Lock)"
+              checked={wakeLockOn}
+              onChange={(next) => {
+                setWakeLockError(null);
+                setWakeLockOn(next);
+              }}
+            />
+          </div>
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-canvas px-3.5 py-3">
+            <div>
+              <p className="text-[11px] uppercase tracking-wide text-muted">Wake Lock</p>
+              <p
+                className={`mt-0.5 text-sm font-semibold ${
+                  wakeLockOn ? 'text-[var(--color-success)]' : 'text-muted'
+                }`}
+              >
+                {wakeLockOn ? 'Pantalla activa' : 'Desactivado'}
+              </p>
+            </div>
+            <Badge tone={wakeLockOn ? 'success' : 'neutral'}>
+              {wakeLockOn ? 'Activo' : 'Inactivo'}
+            </Badge>
+          </div>
+          {wakeLockError ? (
+            <p className="notice notice-warning mt-3 text-xs">{wakeLockError}</p>
+          ) : null}
+          <p className="mt-3 text-xs leading-relaxed text-muted">
+            Úsalo en una tablet o monitor de barra/cocina con la pantalla de <strong>Pedidos</strong> abierta.
+          </p>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className={ios ? 'border-amber-500/40 bg-amber-500/5' : ''}>
+          <h2 className="font-display flex items-center gap-2 text-base font-semibold text-ink">
             <Smartphone className="h-4 w-4 text-accent" aria-hidden="true" />
-            Ayuda para iPhone / iPad (iOS 16.4 o superior)
+            Instalar en iPhone / iPad
           </h2>
-          <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-sm text-ink">
-            <li>Abre el panel en Safari y toca el botón <strong>Compartir</strong>.</li>
-            <li>Elige <strong>Añadir a pantalla de inicio</strong> y confirma.</li>
-            <li>Abre Vintia desde el icono de la pantalla de inicio (no desde Safari).</li>
-            <li>
-              Entra a <strong>Avisos</strong> y pulsa <strong>Activar notificaciones</strong>.
+          <ol className="mt-3 space-y-2 text-sm text-ink">
+            <li className="flex gap-2.5">
+              <span className="font-mono flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-panel text-[11px] font-semibold text-muted">1</span>
+              Abre el panel en Safari y toca <strong>Compartir</strong>.
+            </li>
+            <li className="flex gap-2.5">
+              <span className="font-mono flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-panel text-[11px] font-semibold text-muted">2</span>
+              Elige <strong>Añadir a pantalla de inicio</strong>.
+            </li>
+            <li className="flex gap-2.5">
+              <span className="font-mono flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-panel text-[11px] font-semibold text-muted">3</span>
+              Abre Vintia desde el icono y pulsa <strong>Activar notificaciones</strong>.
             </li>
           </ol>
           <p className="mt-3 text-xs text-muted">
-            En iPhone, las notificaciones Push solo funcionan con la PWA instalada en la pantalla
-            de inicio. Mientras la app esté abierta, el WebSocket y el sonido funcionan igual.
+            iOS 16.4+ requiere la PWA instalada para Web Push; con la app abierta el WebSocket y el sonido funcionan igual.
+          </p>
+        </Card>
+
+        <Card>
+          <h2 className="font-display flex items-center gap-2 text-base font-semibold text-ink">
+            <Bell className="h-4 w-4 text-accent" aria-hidden="true" />
+            Cómo llegan los avisos
+          </h2>
+          <div className="mt-3 space-y-2.5">
+            <div className="flex items-start gap-3 rounded-xl bg-canvas px-3.5 py-3">
+              <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full bg-[var(--color-success)]" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-medium text-ink">App abierta</p>
+                <p className="text-xs text-muted">WebSocket en vivo, sonido y contador en el menú.</p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3 rounded-xl bg-canvas px-3.5 py-3">
+              <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-medium text-ink">App cerrada o en segundo plano</p>
+                <p className="text-xs text-muted">Web Push del sistema con la PWA instalada.</p>
+              </div>
+            </div>
+          </div>
+          <p className="mt-3 text-xs text-muted">
+            {status ? `${status.subscriptions} dispositivo(s) suscrito(s) en este local.` : null}
           </p>
         </Card>
       </div>

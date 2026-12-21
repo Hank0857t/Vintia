@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import ExcelJS from 'exceljs';
 import { Prisma } from '@prisma/client';
 import type {
   DashboardPurchasesQuery,
@@ -574,6 +575,159 @@ export class DashboardService {
       avgAcceptToDeliverSeconds: data.avgAcceptToDeliverSeconds,
       acceptedSamples: data.acceptedSamples,
       deliveredSamples: data.deliveredSamples,
+    };
+  }
+
+  /** Genera el reporte del Dashboard en Excel (.xlsx) con una hoja por bloque. */
+  async exportExcel(
+    actor: AuthUser,
+    query: DashboardRangeQuery,
+  ): Promise<{ filename: string; content: Buffer }> {
+    const [summary, sales, top, purchases, cash, lowStock, times] = await Promise.all([
+      this.getSummary(actor, query),
+      this.getSales(actor, { ...query, groupBy: 'day' }),
+      this.getTopProducts(actor, { ...query, limit: 20 }),
+      this.getPurchases(actor, { ...query, groupBy: 'day' }),
+      this.getCash(actor, query),
+      this.getLowStock(actor),
+      this.getTimes(actor, query),
+    ]);
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'Vintia';
+    workbook.created = new Date();
+
+    const addSheet = (
+      name: string,
+      title: string,
+      headers: string[],
+      rows: Array<Array<string | number>>,
+      widths: number[],
+    ): void => {
+      const sheet = workbook.addWorksheet(name);
+      sheet.mergeCells(1, 1, 1, headers.length);
+      const titleCell = sheet.getCell(1, 1);
+      titleCell.value = `${title} · ${summary.from} a ${summary.to}`;
+      titleCell.font = { bold: true, size: 13, color: { argb: 'FF2A1A17' } };
+      sheet.addRow([]);
+      const headerRow = sheet.addRow(headers);
+      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      headerRow.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF8B1E3F' } };
+        cell.alignment = { vertical: 'middle' };
+      });
+      headers.forEach((_, index) => {
+        sheet.getColumn(index + 1).width = widths[index] ?? 18;
+      });
+      for (const row of rows) sheet.addRow(row);
+      sheet.views = [{ state: 'frozen', ySplit: 3 }];
+    };
+
+    addSheet(
+      'Resumen',
+      'Resumen del local',
+      ['Indicador', 'Valor'],
+      [
+        ['Ventas totales', `S/ ${summary.salesTotal}`],
+        ['Ítems entregados', summary.deliveredItems],
+        ['Cuentas con consumo', summary.tickets],
+        ['Ticket promedio', `S/ ${summary.averageTicket}`],
+        ['Pedidos anulados', summary.cancelledCount],
+        ['Monto anulado', `S/ ${summary.cancelledTotal}`],
+        ['Tiempo promedio de aceptación (s)', summary.averageAcceptSeconds],
+        ['Tiempo promedio de atención (s)', summary.averageServiceSeconds],
+        ['Productos con stock bajo', summary.lowStockCount],
+        ['Mesas abiertas', summary.openTables],
+        ['Rango', `${summary.from} a ${summary.to} (${summary.timezone})`],
+        ['Generado', summary.generatedAt],
+      ],
+      [34, 30],
+    );
+
+    addSheet(
+      'Ventas por día',
+      'Ventas entregadas por día',
+      ['Periodo', 'Ventas (S/)', 'Ítems'],
+      sales.series.map((point) => [point.bucket, Number(point.total), point.items]),
+      [22, 16, 12],
+    );
+
+    addSheet(
+      'Top productos',
+      'Productos más vendidos',
+      ['#', 'Producto', 'Cantidad', 'Ingresos (S/)', 'Líneas'],
+      top.items.map((item, index) => [
+        index + 1,
+        item.name,
+        item.quantity,
+        Number(item.revenue),
+        item.lines,
+      ]),
+      [6, 34, 12, 16, 12],
+    );
+
+    addSheet(
+      'Compras',
+      'Compras recibidas por día',
+      ['Periodo', 'Total (S/)', 'Compras'],
+      purchases.series.map((point) => [point.bucket, Number(point.total), point.count]),
+      [22, 16, 12],
+    );
+
+    addSheet(
+      'Caja',
+      'Resumen de caja y medios de pago',
+      ['Concepto', 'Monto (S/)'],
+      [
+        ['Ingresos totales', Number(cash.totalIncome)],
+        ['Egresos totales', Number(cash.totalExpense)],
+        ['Efectivo', Number(cash.byPaymentMethod.EFECTIVO)],
+        ['Tarjeta', Number(cash.byPaymentMethod.TARJETA)],
+        ['Yape / Plin', Number(cash.byPaymentMethod.YAPE_PLIN)],
+        ['Otro', Number(cash.byPaymentMethod.OTRO)],
+      ],
+      [28, 18],
+    );
+
+    addSheet(
+      'Caja por día',
+      'Movimientos de caja por día',
+      ['Periodo', 'Ingresos (S/)', 'Egresos (S/)'],
+      cash.series.map((point) => [point.bucket, Number(point.income), Number(point.expense)]),
+      [22, 16, 16],
+    );
+
+    addSheet(
+      'Stock bajo',
+      'Productos en o bajo el stock mínimo',
+      ['Producto', 'Categoría', 'SKU', 'Actual', 'Mínimo', 'Unidad'],
+      lowStock.items.map((item) => [
+        item.name,
+        item.categoryName,
+        item.sku ?? '',
+        Number(item.quantity),
+        Number(item.minStock),
+        item.unit,
+      ]),
+      [30, 22, 16, 12, 12, 12],
+    );
+
+    addSheet(
+      'Tiempos',
+      'Tiempos de atención',
+      ['Métrica', 'Valor (s)', 'Muestras'],
+      [
+        ['Pedido → aceptado', times.avgToAcceptSeconds, times.acceptedSamples],
+        ['Pedido → entregado', times.avgToDeliverSeconds, times.deliveredSamples],
+        ['Aceptado → entregado', times.avgAcceptToDeliverSeconds, times.deliveredSamples],
+      ],
+      [28, 14, 12],
+    );
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    return {
+      filename: `dashboard_${summary.from}_${summary.to}.xlsx`,
+      content: Buffer.from(buffer),
     };
   }
 

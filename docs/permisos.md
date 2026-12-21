@@ -420,6 +420,10 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   `LocalSettings.taxRate` del local (respaldo 18). Ver ADR-013.
 - **Cierre de caja (ADR-021):** `POST /api/caja/cierre` responde `409` si el local tiene mesas o
   sesiones abiertas (`TableSession.closedAt = null`); primero deben cerrarse las mesas.
+- **Exportación Dashboard:** `GET /api/dashboard/exportar/excel?from&to` exige
+  `dashboard.estadisticas.ver`, responde `.xlsx` (`Content-Type` OpenXML) con las hojas Resumen,
+  Ventas por día, Top productos, Compras, Caja, Caja por día, Stock bajo y Tiempos. El PDF del
+  Dashboard se genera desde el panel con `window.print()` y estilos `@media print`.
 - **Guías del panel (Módulo 12, ADR-022):** `GET /api/guias/progreso` y
   `PUT /api/guias/progreso` (`{ guideId, version, status }`, idempotente) leen y guardan solo el
   progreso `UserGuideProgress` del usuario autenticado. Solo exigen JWT del personal

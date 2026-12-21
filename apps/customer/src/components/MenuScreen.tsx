@@ -32,6 +32,8 @@ import type {
 import { CartSheet } from './CartSheet';
 import { JoinSheet } from './JoinSheet';
 import { OrdersTab } from './OrdersTab';
+import { HelpSheet } from './HelpSheet';
+import { HelpCircle } from './icons';
 import { ThemeToggle } from './ThemeToggle';
 import {
   BrandMark,
@@ -201,6 +203,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [joinMode, setJoinMode] = useState<'order' | 'browse' | 'request'>('browse');
   const [submitting, setSubmitting] = useState(false);
@@ -285,13 +288,17 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
 
   const products = items;
   const filtered = useMemo(() => {
-    const term = search.trim().toLowerCase();
+    const normalize = (value: string): string =>
+      value
+        .toLocaleLowerCase('es')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+    const term = normalize(search.trim());
     if (term.length === 0) return products;
-    return products.filter(
-      (product) =>
-        product.name.toLowerCase().includes(term) ||
-        product.categoryName.toLowerCase().includes(term) ||
-        (product.description ?? '').toLowerCase().includes(term),
+    return products.filter((product) =>
+      normalize(`${product.name} ${product.categoryName} ${product.description ?? ''}`).includes(
+        term,
+      ),
     );
   }, [products, search]);
 
@@ -490,6 +497,15 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Ayuda para pedir"
+                title="Ayuda"
+                onClick={() => setHelpOpen(true)}
+                className="press flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-muted hover:text-ink"
+              >
+                <HelpCircle className="h-[18px] w-[18px]" />
+              </button>
               <ThemeToggle />
               {guestSession ? (
                 <button
@@ -864,6 +880,12 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
         onClose={() => setJoinOpen(false)}
         onJoined={handleJoined}
         onRequested={handleRequested}
+      />
+
+      <HelpSheet
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        cancelWindowMinutes={data?.customerCancelWindowMinutes ?? 2}
       />
     </div>
   );

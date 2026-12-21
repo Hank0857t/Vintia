@@ -46,6 +46,8 @@ import { useAuthStore } from '../lib/auth-store';
 import { cn } from '../lib/cn';
 import { formatDateTime, formatTime } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
+import { normalizeSearch } from '../lib/search';
+import { useDebouncedValue } from '../lib/use-debounced-value';
 import type {
   CheckResponse,
   OrderItemResponse,
@@ -268,9 +270,14 @@ export function TableDetailPage(): React.JSX.Element {
   const session = sessionQuery.data ?? null;
 
   const canRegisterOrder = can(PERMISSIONS.mesas.pedidos.registrar);
+  const debouncedProductSearch = useDebouncedValue(productSearch, 250);
   const productsQuery = useQuery({
-    queryKey: ['products', 'for-orders'],
-    queryFn: () => api<ProductListResponse>('/productos?page=1&pageSize=100&isActive=true'),
+    queryKey: ['products', 'for-orders', debouncedProductSearch],
+    queryFn: () => {
+      const params = new URLSearchParams({ page: '1', pageSize: '100', isActive: 'true' });
+      if (debouncedProductSearch.trim()) params.set('search', debouncedProductSearch.trim());
+      return api<ProductListResponse>(`/productos?${params.toString()}`);
+    },
     enabled: canRegisterOrder && session !== null,
   });
   const products = productsQuery.data?.items ?? [];
@@ -539,20 +546,26 @@ export function TableDetailPage(): React.JSX.Element {
   const allMovableSelected =
     movableItems.length > 0 && moveItemIds.length === movableItems.length;
 
-  const categories = Array.from(new Set(products.map((product) => product.category.name))).sort(
-    (a, b) => a.localeCompare(b, 'es'),
-  );
-  const searchTerm = productSearch.trim().toLowerCase();
+  const rawCategories = Array.from(
+    new Set(products.map((product) => product.category.name)),
+  ).sort((a, b) => a.localeCompare(b, 'es'));
+  const categories =
+    categoryFilter !== 'ALL' && !rawCategories.includes(categoryFilter)
+      ? [categoryFilter, ...rawCategories]
+      : rawCategories;
+  const searchTerm = normalizeSearch(productSearch.trim());
   const filteredProducts = products.filter((product) => {
     if (categoryFilter !== 'ALL' && product.category.name !== categoryFilter) return false;
     if (searchTerm.length === 0) return true;
-    return [
-      product.name,
-      product.sku ?? '',
-      product.barcode ?? '',
-      product.brand?.name ?? '',
-      product.category.name,
-    ].some((value) => value.toLowerCase().includes(searchTerm));
+    return normalizeSearch(
+      [
+        product.name,
+        product.sku ?? '',
+        product.barcode ?? '',
+        product.brand?.name ?? '',
+        product.category.name,
+      ].join(' '),
+    ).includes(searchTerm);
   });
   const draftCount = draftItems.reduce((sum, item) => sum + item.quantity, 0);
   const estimatedTotal = draftItems.reduce(

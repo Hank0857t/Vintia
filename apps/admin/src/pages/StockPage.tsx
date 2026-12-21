@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, Boxes, Search, SlidersHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
+import { Combobox } from '../components/Combobox';
 import {
   Badge,
   Button,
@@ -13,19 +15,32 @@ import {
   LoadingBlock,
   PageHeader,
   Select,
-  tableClass,
-  tdClass,
-  thClass,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
+import { formatDateTime } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
+import { normalizeSearch } from '../lib/search';
 import type { StockItemResponse } from '../lib/types';
+
+const AREA_LABEL: Record<string, string> = {
+  BARRA: 'Barra',
+  COCINA: 'Cocina',
+};
+
+function numericQuantity(value: string): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
 export function StockPage(): React.JSX.Element {
   const queryClient = useQueryClient();
   const { can } = usePermissions();
   const [search, setSearch] = useState('');
-  const [onlyLow, setOnlyLow] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [areaFilter, setAreaFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [productId, setProductId] = useState('');
   const [movementType, setMovementType] = useState<'AJUSTE' | 'MERMA'>('AJUSTE');
   const [direction, setDirection] = useState<'ENTRADA' | 'SALIDA'>('ENTRADA');
@@ -34,14 +49,8 @@ export function StockPage(): React.JSX.Element {
   const [formError, setFormError] = useState<string | null>(null);
 
   const query = useQuery({
-    queryKey: ['stock', search, onlyLow],
-    queryFn: () => {
-      const params = new URLSearchParams();
-      if (search.trim()) params.set('search', search.trim());
-      if (onlyLow) params.set('onlyLow', 'true');
-      const qs = params.toString();
-      return api<StockItemResponse[]>(`/stock${qs ? `?${qs}` : ''}`);
-    },
+    queryKey: ['stock'],
+    queryFn: () => api<StockItemResponse[]>('/stock'),
   });
 
   const adjustMutation = useMutation({
@@ -78,30 +87,78 @@ export function StockPage(): React.JSX.Element {
 
   const items = query.data ?? [];
   const lowCount = items.filter((item) => item.lowStock).length;
+  const totalUnits = items.reduce((sum, item) => sum + numericQuantity(item.quantity), 0);
+  const categories = Array.from(
+    new Map(
+      items.map((item) => [item.product.category.id, item.product.category.name] as const),
+    ).entries(),
+  );
+
+  const term = normalizeSearch(search.trim());
+  const filtered = items.filter((item) => {
+    if (categoryFilter && String(item.product.category.id) !== categoryFilter) return false;
+    if (areaFilter && item.product.preparationArea !== areaFilter) return false;
+    if (statusFilter === 'LOW' && !item.lowStock) return false;
+    if (statusFilter === 'OK' && item.lowStock) return false;
+    if (!term) return true;
+    return normalizeSearch(
+      `${item.product.name} ${item.product.sku ?? ''} ${item.product.category.name}`,
+    ).includes(term);
+  });
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const fromRow = total === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+  const toRow = Math.min(total, currentPage * pageSize);
+  const pageItems = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const hasFilters = Boolean(term || categoryFilter || areaFilter || statusFilter);
+  const canAdjust = can(PERMISSIONS.inventario.ajustes.crear);
+
+  const resetPage = (): void => setPage(1);
+  const clearFilters = (): void => {
+    setSearch('');
+    setCategoryFilter('');
+    setAreaFilter('');
+    setStatusFilter('');
+    setPage(1);
+  };
+  const startAdjust = (id: number): void => {
+    setProductId(String(id));
+    document.getElementById('stock-adjust-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   return (
     <div>
-      <PageHeader
-        title="Stock del local"
-        subtitle="Existencias y stock mínimo por producto. Las alertas se calculan por local."
-      />
+      <PageHeader title="Stock del local" subtitle="Existencias, mínimos y alertas." />
 
-      {can(PERMISSIONS.inventario.ajustes.crear) ? (
-        <Card className="mb-5" data-tour="stock-quick-adjust">
-          <h2 className="mb-3 text-sm font-semibold">Ajuste rápido de stock</h2>
+      {canAdjust ? (
+        <Card className="mb-4" data-tour="stock-quick-adjust" id="stock-adjust-form">
+          <h2 className="font-display mb-4 flex items-center gap-2 text-base font-semibold text-ink">
+            <SlidersHorizontal className="h-4 w-4 text-accent" aria-hidden="true" />
+            Ajuste rápido de stock
+          </h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-            <Field label="Producto" className="lg:col-span-2">
-              <Select value={productId} onChange={(e) => setProductId(e.target.value)}>
-                <option value="">Selecciona…</option>
-                {items.map((item) => (
-                  <option key={item.productId} value={item.productId}>
-                    {item.product.name} ({item.quantity})
-                  </option>
-                ))}
-              </Select>
+            <Field label="Producto" htmlFor="stock-product" className="lg:col-span-2">
+              <Combobox
+                id="stock-product"
+                aria-label="Producto"
+                value={productId}
+                onChange={setProductId}
+                placeholder="Buscar producto…"
+                searchPlaceholder="Buscar por nombre, SKU o categoría…"
+                options={items.map((item) => ({
+                  value: String(item.productId),
+                  label: item.product.name,
+                  description: `${item.quantity} ${item.product.unit} · ${item.product.category.name}`,
+                  keywords: `${item.product.sku ?? ''} ${AREA_LABEL[item.product.preparationArea] ?? ''}`,
+                }))}
+              />
             </Field>
             <Field label="Tipo">
-              <Select value={movementType} onChange={(e) => setMovementType(e.target.value as 'AJUSTE' | 'MERMA')}>
+              <Select
+                value={movementType}
+                onChange={(e) => setMovementType(e.target.value as 'AJUSTE' | 'MERMA')}
+              >
                 <option value="AJUSTE">Ajuste</option>
                 <option value="MERMA">Merma</option>
               </Select>
@@ -129,8 +186,12 @@ export function StockPage(): React.JSX.Element {
               <Input value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} />
             </Field>
           </div>
-          {formError ? <p role="alert" className="mt-2 text-sm text-red-300">{formError}</p> : null}
-          <div className="mt-3">
+          {formError ? (
+            <p role="alert" className="notice notice-danger mt-3 text-sm">
+              {formError}
+            </p>
+          ) : null}
+          <div className="mt-4">
             <Button loading={adjustMutation.isPending} onClick={() => adjustMutation.mutate()}>
               Registrar ajuste
             </Button>
@@ -138,70 +199,258 @@ export function StockPage(): React.JSX.Element {
         </Card>
       ) : null}
 
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <Input
-          aria-label="Buscar en stock"
-          placeholder="Buscar producto…"
-          value={search}
-          className="max-w-xs"
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <label className="inline-flex items-center gap-2 text-sm text-slate-300">
-          <input
-            type="checkbox"
-            className="accent-amber-500"
-            checked={onlyLow}
-            onChange={(e) => setOnlyLow(e.target.checked)}
-          />
-          Solo stock bajo ({lowCount})
-        </label>
+      <div className="mb-4 grid gap-3 sm:grid-cols-3">
+        <Card className="flex items-center gap-3 p-3.5">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-accent">
+            <Boxes className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-[11px] uppercase tracking-wide text-muted">Productos</p>
+            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
+              {items.length}
+            </p>
+          </div>
+        </Card>
+        <Card className="flex items-center gap-3 p-3.5">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/12 text-amber-300">
+            <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-[11px] uppercase tracking-wide text-muted">Stock bajo</p>
+            <p
+              className={`font-mono text-2xl font-semibold leading-tight ${
+                lowCount > 0 ? 'text-amber-300' : 'text-[var(--color-success)]'
+              }`}
+            >
+              {lowCount}
+            </p>
+          </div>
+        </Card>
+        <Card className="flex items-center gap-3 p-3.5">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-[var(--color-info)]">
+            <Boxes className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-[11px] uppercase tracking-wide text-muted">Unidades totales</p>
+            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
+              {Number(totalUnits.toFixed(3))}
+            </p>
+          </div>
+        </Card>
       </div>
+
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="relative min-w-[12rem] flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label="Buscar en stock"
+              placeholder="Buscar producto, SKU o categoría…"
+              value={search}
+              className="h-10 rounded-xl pl-9"
+              onChange={(event) => {
+                setSearch(event.target.value);
+                resetPage();
+              }}
+            />
+          </div>
+          <div className="w-44">
+            <Combobox
+              aria-label="Filtrar por categoría"
+              value={categoryFilter}
+              onChange={(next) => {
+                setCategoryFilter(next);
+                resetPage();
+              }}
+              placeholder="Todas las categorías"
+              searchPlaceholder="Buscar categoría…"
+              options={[
+                { value: '', label: 'Todas las categorías' },
+                ...categories.map(([id, name]) => ({ value: String(id), label: name })),
+              ]}
+            />
+          </div>
+          <div className="w-32">
+            <Select
+              aria-label="Filtrar por área"
+              className="h-10"
+              value={areaFilter}
+              onChange={(event) => {
+                setAreaFilter(event.target.value);
+                resetPage();
+              }}
+            >
+              <option value="">Todas las áreas</option>
+              <option value="BARRA">Barra</option>
+              <option value="COCINA">Cocina</option>
+            </Select>
+          </div>
+          <div className="w-36">
+            <Select
+              aria-label="Filtrar por estado"
+              className="h-10"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(event.target.value);
+                resetPage();
+              }}
+            >
+              <option value="">Todos</option>
+              <option value="LOW">Stock bajo</option>
+              <option value="OK">Stock OK</option>
+            </Select>
+          </div>
+          {hasFilters ? (
+            <Button variant="ghost" size="sm" onClick={clearFilters}>
+              Limpiar
+            </Button>
+          ) : null}
+        </div>
+      </Card>
 
       {query.isLoading ? <LoadingBlock /> : null}
       {query.isError ? (
         <ErrorState message={errorMessage(query.error)} onRetry={() => void query.refetch()} />
       ) : null}
       {query.data && items.length === 0 ? (
-        <EmptyState title="Sin resultados" description="No hay productos que coincidan con el filtro." />
+        <EmptyState
+          title="Sin productos en stock"
+          description="Crea productos en el catálogo para ver sus existencias aquí."
+        />
       ) : null}
-      {items.length > 0 ? (
-        <Card className="overflow-x-auto p-0" data-tour="stock-list">
-          <table className={tableClass}>
-            <thead>
-              <tr>
-                <th className={thClass}>Producto</th>
-                <th className={thClass}>Categoría</th>
-                <th className={thClass}>Área</th>
-                <th className={thClass}>Stock actual</th>
-                <th className={thClass}>Mínimo</th>
-                <th className={thClass}>Estado</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.productId}>
-                  <td className={tdClass}>
-                    <p className="font-medium">{item.product.name}</p>
-                    <p className="text-xs text-muted">{item.product.sku ?? 'Sin SKU'}</p>
-                  </td>
-                  <td className={tdClass}>{item.product.category.name}</td>
-                  <td className={tdClass}>{item.product.preparationArea}</td>
-                  <td className={tdClass}>
-                    {item.quantity} {item.product.unit}
-                  </td>
-                  <td className={tdClass}>{item.minStock}</td>
-                  <td className={tdClass}>
-                    {item.lowStock ? (
-                      <Badge tone="accent">Stock bajo</Badge>
-                    ) : (
-                      <Badge tone="success">OK</Badge>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
+      {query.data && items.length > 0 && filtered.length === 0 ? (
+        <EmptyState
+          title="Sin resultados"
+          description="No hay productos que coincidan con los filtros."
+        />
+      ) : null}
+
+      {pageItems.length > 0 ? (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3" data-tour="stock-list">
+          {pageItems.map((item) => {
+            const quantityNumber = numericQuantity(item.quantity);
+            const minNumber = numericQuantity(item.minStock);
+            const ratio =
+              minNumber > 0 ? Math.min(100, (quantityNumber / (minNumber * 2)) * 100) : 100;
+            return (
+              <Card key={item.productId} className="p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h2 className="truncate font-medium text-ink" title={item.product.name}>
+                      {item.product.name}
+                    </h2>
+                    <p className="mt-0.5 truncate text-xs text-muted">
+                      {item.product.category.name}
+                      {item.product.sku ? ` · ${item.product.sku}` : ' · Sin SKU'}
+                    </p>
+                  </div>
+                  {item.lowStock ? (
+                    <Badge tone="accent">Stock bajo</Badge>
+                  ) : (
+                    <Badge tone="success">OK</Badge>
+                  )}
+                </div>
+
+                <div className="mt-4 flex items-end justify-between gap-3">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wide text-muted">
+                      Stock actual
+                    </p>
+                    <p
+                      className={`font-mono text-2xl font-semibold leading-tight ${
+                        item.lowStock ? 'text-amber-300' : 'text-ink'
+                      }`}
+                    >
+                      {item.quantity}
+                      <span className="ml-1 text-xs font-normal text-muted">
+                        {item.product.unit}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="text-right text-xs text-muted">
+                    <p>Mínimo {item.minStock}</p>
+                    <p className="mt-0.5">
+                      {AREA_LABEL[item.product.preparationArea] ?? item.product.preparationArea}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3 h-2 overflow-hidden rounded-full bg-panel" aria-hidden="true">
+                  <div
+                    className={`h-full rounded-full ${
+                      item.lowStock ? 'bg-amber-500' : 'bg-[var(--color-success)]'
+                    }`}
+                    style={{ width: `${Math.max(4, ratio)}%` }}
+                  />
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-line pt-3">
+                  <span className="text-[11px] text-muted">
+                    {item.updatedAt ? formatDateTime(item.updatedAt) : 'Sin movimiento'}
+                  </span>
+                  {canAdjust ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => startAdjust(item.productId)}
+                    >
+                      Ajustar
+                    </Button>
+                  ) : null}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {total > 0 ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-xs text-muted">
+              Mostrando {fromRow}–{toRow} de {total} · página {currentPage} de {totalPages}
+            </p>
+            <label className="inline-flex items-center gap-2 text-xs text-muted">
+              Mostrar
+              <Select
+                aria-label="Productos por página"
+                className="h-8 w-20 py-1 text-xs"
+                value={pageSize}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value));
+                  setPage(1);
+                }}
+              >
+                {[10, 15, 20, 25, 50].map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={currentPage <= 1}
+              onClick={() => setPage((currentPageValue) => Math.max(1, currentPageValue - 1))}
+            >
+              Anterior
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={currentPage >= totalPages}
+              onClick={() => setPage((currentPageValue) => Math.min(totalPages, currentPageValue + 1))}
+            >
+              Siguiente
+            </Button>
+          </div>
+        </div>
       ) : null}
     </div>
   );

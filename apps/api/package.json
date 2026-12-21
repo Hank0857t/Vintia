@@ -37,6 +37,7 @@
     "@prisma/client": "^6.16.0",
     "@vintia/shared": "workspace:*",
     "argon2": "^0.45.3",
+    "exceljs": "^4.4.0",
     "helmet": "^9.0.0",
     "luxon": "^3.7.2",
     "qrcode": "^1.5.4",

@@ -1,4 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  CalendarClock,
+  LockKeyhole,
+  RefreshCw,
+  TrendingDown,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import {
@@ -6,6 +16,8 @@ import {
   type CashMovementType,
   type PaymentMethod,
 } from '@vintia/shared';
+import { DonutChart } from '../components/charts';
+import { DatePicker } from '../components/DatePicker';
 import {
   Badge,
   Button,
@@ -17,20 +29,28 @@ import {
   LoadingBlock,
   PageHeader,
   Select,
-  tableClass,
-  tdClass,
-  thClass,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, formatTime } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import type {
   CashCurrentResponse,
   CashMovementListResponse,
+  CashMovementResponse,
   CashRegisterResponse,
 } from '../lib/types';
 
-const METHODS: PaymentMethod[] = ['EFECTIVO', 'TARJETA', 'YAPE_PLIN', 'OTRO'];
+const PAYMENT_METHODS: Array<{ key: PaymentMethod; label: string; color: string }> = [
+  { key: 'EFECTIVO', label: 'Efectivo', color: 'var(--color-accent)' },
+  { key: 'TARJETA', label: 'Tarjeta', color: 'var(--color-info)' },
+  { key: 'YAPE_PLIN', label: 'Yape / Plin', color: 'var(--color-secondary)' },
+  { key: 'OTRO', label: 'Otro', color: 'var(--color-muted)' },
+];
+
+function amount(value: string | null | undefined): number {
+  const parsed = Number(value ?? 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
 export function CashPage(): React.JSX.Element {
   const queryClient = useQueryClient();
@@ -48,6 +68,12 @@ export function CashPage(): React.JSX.Element {
   const [countedAmount, setCountedAmount] = useState('');
   const [closingNote, setClosingNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [historyFrom, setHistoryFrom] = useState('');
+  const [historyTo, setHistoryTo] = useState('');
+  const [historyType, setHistoryType] = useState('');
+  const [historyRegister, setHistoryRegister] = useState('');
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyPageSize, setHistoryPageSize] = useState(10);
 
   const currentQuery = useQuery({
     queryKey: ['cash', 'current'],
@@ -55,11 +81,38 @@ export function CashPage(): React.JSX.Element {
     enabled: canView,
     refetchInterval: 15_000,
   });
-  const historyQuery = useQuery({
-    queryKey: ['cash', 'movements'],
-    queryFn: () => api<CashMovementListResponse>('/caja/movimientos?page=1&pageSize=25'),
-    enabled: canView,
+  const current = currentQuery.data;
+  const register = current?.register ?? null;
+  const invalidHistoryRange = Boolean(historyFrom && historyTo && historyFrom > historyTo);
+  const historyParams = new URLSearchParams({
+    page: String(historyPage),
+    pageSize: String(historyPageSize),
   });
+  if (historyFrom) historyParams.set('from', historyFrom);
+  if (historyTo) historyParams.set('to', historyTo);
+  if (historyType) historyParams.set('type', historyType);
+  if (historyRegister) historyParams.set('cashRegisterId', historyRegister);
+  const historyQuery = useQuery({
+    queryKey: [
+      'cash',
+      'movements',
+      historyFrom,
+      historyTo,
+      historyType,
+      historyRegister,
+      historyPage,
+      historyPageSize,
+    ],
+    queryFn: () =>
+      api<CashMovementListResponse>(`/caja/movimientos?${historyParams.toString()}`),
+    enabled: canView && !invalidHistoryRange,
+  });
+  const historyHasFilters = Boolean(historyFrom || historyTo || historyType || historyRegister);
+  const historyTotal = historyQuery.data?.total ?? 0;
+  const historyTotalPages = Math.max(1, Math.ceil(historyTotal / historyPageSize));
+  const historyFromRow =
+    historyTotal === 0 ? 0 : (historyPage - 1) * historyPageSize + 1;
+  const historyToRow = Math.min(historyTotal, historyPage * historyPageSize);
 
   const refresh = (): void => {
     void queryClient.invalidateQueries({ queryKey: ['cash'] });
@@ -68,11 +121,11 @@ export function CashPage(): React.JSX.Element {
   const openMutation = useMutation({
     mutationFn: async () => {
       setFormError(null);
-      const amount = Number(initialAmount);
-      if (!Number.isFinite(amount) || amount < 0) throw new Error('Ingresa un monto inicial válido.');
+      const parsed = Number(initialAmount);
+      if (!Number.isFinite(parsed) || parsed < 0) throw new Error('Ingresa un monto inicial válido.');
       return api<CashRegisterResponse>('/caja/apertura', {
         method: 'POST',
-        body: { initialAmount: amount },
+        body: { initialAmount: parsed },
         idem: newIdempotencyKey(),
       });
     },
@@ -87,15 +140,15 @@ export function CashPage(): React.JSX.Element {
   const moveMutation = useMutation({
     mutationFn: async () => {
       setFormError(null);
-      const amount = Number(moveAmount);
-      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Ingresa un monto mayor a cero.');
+      const parsed = Number(moveAmount);
+      if (!Number.isFinite(parsed) || parsed <= 0) throw new Error('Ingresa un monto mayor a cero.');
       if (moveConcept.trim().length < 3) throw new Error('Indica el concepto (mínimo 3 caracteres).');
       if (moveReason.trim().length < 3) throw new Error('Indica el motivo (mínimo 3 caracteres).');
       return api('/caja/movimientos', {
         method: 'POST',
         body: {
           type: moveType,
-          amount,
+          amount: parsed,
           concept: moveConcept.trim(),
           reason: moveReason.trim(),
         },
@@ -135,14 +188,41 @@ export function CashPage(): React.JSX.Element {
     onError: (error) => setFormError(errorMessage(error)),
   });
 
-  const current = currentQuery.data;
-  const register = current?.register ?? null;
+  const expected = amount(register?.totals.expectedNow);
+  const countedNumber = countedAmount.trim() === '' ? null : Number(countedAmount);
+  const difference =
+    countedNumber !== null && Number.isFinite(countedNumber) ? countedNumber - expected : null;
+  const paymentItems = register
+    ? PAYMENT_METHODS.map((method) => ({
+        label: method.label,
+        value: amount(register.totals.byPaymentMethod[method.key]),
+        display: `S/ ${register.totals.byPaymentMethod[method.key]}`,
+        color: method.color,
+      }))
+    : [];
+  const paymentsTotal = paymentItems.reduce((sum, item) => sum + item.value, 0);
 
   return (
     <div>
       <PageHeader
         title="Caja"
-        subtitle="Apertura, ingresos/egresos, cobros de cuentas y cierre por efectivo."
+        subtitle="Apertura, movimientos y cierre de caja."
+        actions={
+          canView ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={currentQuery.isFetching}
+              onClick={() => {
+                void currentQuery.refetch();
+                void historyQuery.refetch();
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Actualizar
+            </Button>
+          ) : undefined
+        }
       />
 
       {!canView ? (
@@ -151,67 +231,135 @@ export function CashPage(): React.JSX.Element {
           description="Tu rol no incluye «Ver movimientos de caja»."
         />
       ) : null}
-      {canView && currentQuery.isLoading ? <LoadingBlock /> : null}
+      {canView && currentQuery.isLoading ? <LoadingBlock label="Cargando caja…" /> : null}
       {canView && currentQuery.isError ? (
-        <ErrorState message={errorMessage(currentQuery.error)} onRetry={() => void currentQuery.refetch()} />
+        <ErrorState
+          message={errorMessage(currentQuery.error)}
+          onRetry={() => void currentQuery.refetch()}
+        />
       ) : null}
 
       {canView && current ? (
         current.open && register ? (
           <>
-            <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-tour="cash-summary">
-              <Card className="p-4">
-                <p className="text-xs text-muted">Monto inicial</p>
-                <p className="mt-1 text-xl font-semibold">S/ {register.initialAmount}</p>
-                <p className="mt-1 text-xs text-muted">
-                  Abierta {formatDateTime(register.openedAt)} por {register.openedBy.name}
-                </p>
-              </Card>
-              <Card className="p-4">
-                <p className="text-xs text-muted">Efectivo esperado</p>
-                <p className="mt-1 text-xl font-semibold text-amber-300">
-                  S/ {register.totals.expectedNow}
-                </p>
-                <p className="mt-1 text-xs text-muted">
-                  Inicial + manuales + cobros EFECTIVO − egresos
-                </p>
-              </Card>
-              <Card className="p-4">
-                <p className="text-xs text-muted">Ingresos totales</p>
-                <p className="mt-1 text-xl font-semibold">S/ {register.totals.income}</p>
-                <p className="mt-1 text-xs text-muted">
-                  Efectivo: S/ {register.totals.cashIncome} · Egresos: S/ {register.totals.expense}
-                </p>
-              </Card>
-              <Card className="p-4">
-                <p className="text-xs text-muted">Cobros por medio</p>
-                <div className="mt-1 space-y-0.5 text-sm">
-                  {METHODS.map((method) => (
-                    <p key={method} className="flex justify-between gap-3">
-                      <span className="text-muted">{method}</span>
-                      <span>S/ {register.totals.byPaymentMethod[method]}</span>
-                    </p>
-                  ))}
+            <div
+              className="mb-4 grid gap-4 xl:grid-cols-[1.25fr_1fr]"
+              data-tour="cash-summary"
+            >
+              <Card className="overflow-hidden p-0">
+                <div className="h-1.5 w-full bg-[var(--color-success)]" aria-hidden="true" />
+                <div className="p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[var(--color-success)]/35 bg-[var(--color-success)]/12 text-[var(--color-success)]">
+                        <Wallet className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="font-display text-xl font-semibold leading-none text-ink">
+                            Caja abierta
+                          </h2>
+                          <Badge tone="success">En operación</Badge>
+                        </div>
+                        <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                          <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+                          {formatDateTime(register.openedAt)} · {register.openedBy.name}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                        Efectivo esperado
+                      </p>
+                      <p className="font-mono text-3xl font-bold leading-tight text-amber-300">
+                        S/ {register.totals.expectedNow}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-5 grid gap-2.5 sm:grid-cols-3">
+                    <div className="rounded-xl bg-canvas px-3.5 py-3">
+                      <p className="text-[11px] uppercase tracking-wide text-muted">Monto inicial</p>
+                      <p className="mt-0.5 font-mono text-lg font-semibold text-ink">
+                        S/ {register.initialAmount}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-canvas px-3.5 py-3">
+                      <p className="text-[11px] uppercase tracking-wide text-muted">Ingresos</p>
+                      <p className="mt-0.5 font-mono text-lg font-semibold text-[var(--color-success)]">
+                        + S/ {register.totals.income}
+                      </p>
+                      <p className="text-[10px] text-muted">
+                        Efectivo S/ {register.totals.cashIncome}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-canvas px-3.5 py-3">
+                      <p className="text-[11px] uppercase tracking-wide text-muted">Egresos</p>
+                      <p className="mt-0.5 font-mono text-lg font-semibold text-[var(--color-danger)]">
+                        − S/ {register.totals.expense}
+                      </p>
+                      <p className="text-[10px] text-muted">Salidas manuales</p>
+                    </div>
+                  </div>
                 </div>
+              </Card>
+
+              <Card>
+                <h2 className="font-display mb-4 flex items-center gap-2 text-base font-semibold text-ink">
+                  <TrendingUp className="h-4 w-4 text-accent" aria-hidden="true" />
+                  Cobros por medio
+                </h2>
+                <DonutChart
+                  items={paymentItems}
+                  centerLabel="Cobros"
+                  centerValue={`S/ ${paymentsTotal.toFixed(2)}`}
+                  ariaLabel="Cobros por medio de pago de la caja abierta"
+                />
               </Card>
             </div>
 
-            <div className="mb-5 grid gap-4 lg:grid-cols-2">
+            <div className="mb-4 grid gap-4 lg:grid-cols-2">
               {canMove ? (
                 <Card data-tour="cash-movement-form">
-                  <h2 className="mb-3 text-sm font-semibold">Registrar ingreso o egreso</h2>
+                  <h2 className="font-display mb-4 text-base font-semibold text-ink">
+                    Registrar movimiento
+                  </h2>
+                  <div
+                    role="group"
+                    aria-label="Tipo de movimiento"
+                    className="mb-4 grid grid-cols-2 gap-2"
+                  >
+                    {(['INGRESO', 'EGRESO'] as const).map((option) => {
+                      const active = moveType === option;
+                      const isIncome = option === 'INGRESO';
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setMoveType(option)}
+                          className={`flex h-11 items-center justify-center gap-2 rounded-xl border text-sm font-semibold transition-colors ${
+                            active
+                              ? isIncome
+                                ? 'border-[var(--color-success)]/45 bg-[var(--color-success)]/12 text-[var(--color-success)]'
+                                : 'border-[var(--color-danger)]/45 bg-[var(--color-danger)]/12 text-[var(--color-danger)]'
+                              : 'border-line bg-canvas text-muted hover:text-ink'
+                          }`}
+                        >
+                          {isIncome ? (
+                            <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <ArrowDownLeft className="h-4 w-4" aria-hidden="true" />
+                          )}
+                          {isIncome ? 'Ingreso' : 'Egreso'}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Tipo">
-                      <Select
-                        value={moveType}
-                        onChange={(e) => setMoveType(e.target.value as CashMovementType)}
-                      >
-                        <option value="INGRESO">Ingreso</option>
-                        <option value="EGRESO">Egreso</option>
-                      </Select>
-                    </Field>
-                    <Field label="Monto (S/)">
+                    <Field label="Monto (S/)" htmlFor="cash-move-amount">
                       <Input
+                        id="cash-move-amount"
                         type="number"
                         step="0.01"
                         min="0"
@@ -219,23 +367,29 @@ export function CashPage(): React.JSX.Element {
                         onChange={(e) => setMoveAmount(e.target.value)}
                       />
                     </Field>
-                    <Field label="Concepto" className="sm:col-span-2">
+                    <Field label="Concepto" htmlFor="cash-move-concept">
                       <Input
+                        id="cash-move-concept"
                         value={moveConcept}
                         maxLength={120}
                         onChange={(e) => setMoveConcept(e.target.value)}
                       />
                     </Field>
-                    <Field label="Motivo" className="sm:col-span-2">
+                    <Field label="Motivo" htmlFor="cash-move-reason" className="sm:col-span-2">
                       <Input
+                        id="cash-move-reason"
                         value={moveReason}
                         maxLength={300}
                         onChange={(e) => setMoveReason(e.target.value)}
                       />
                     </Field>
                   </div>
-                  <div className="mt-3">
-                    <Button loading={moveMutation.isPending} onClick={() => moveMutation.mutate()}>
+                  <div className="mt-4">
+                    <Button
+                      className="w-full sm:w-auto"
+                      loading={moveMutation.isPending}
+                      onClick={() => moveMutation.mutate()}
+                    >
                       Registrar movimiento
                     </Button>
                   </div>
@@ -244,7 +398,44 @@ export function CashPage(): React.JSX.Element {
 
               {canClose ? (
                 <Card>
-                  <h2 className="mb-3 text-sm font-semibold">Cerrar caja</h2>
+                  <h2 className="font-display mb-4 flex items-center gap-2 text-base font-semibold text-ink">
+                    <LockKeyhole className="h-4 w-4 text-accent" aria-hidden="true" />
+                    Cierre de caja
+                  </h2>
+                  <div className="mb-4 grid grid-cols-3 gap-2">
+                    <div className="rounded-xl bg-canvas px-2.5 py-2.5 text-center">
+                      <p className="text-[10px] uppercase tracking-wide text-muted">Esperado</p>
+                      <p className="mt-0.5 font-mono text-sm font-semibold text-amber-300">
+                        S/ {register.totals.expectedNow}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-canvas px-2.5 py-2.5 text-center">
+                      <p className="text-[10px] uppercase tracking-wide text-muted">Contado</p>
+                      <p className="mt-0.5 font-mono text-sm font-semibold text-ink">
+                        {countedNumber !== null && Number.isFinite(countedNumber)
+                          ? `S/ ${countedNumber.toFixed(2)}`
+                          : '—'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-canvas px-2.5 py-2.5 text-center">
+                      <p className="text-[10px] uppercase tracking-wide text-muted">Diferencia</p>
+                      <p
+                        className={`mt-0.5 font-mono text-sm font-semibold ${
+                          difference === null
+                            ? 'text-muted'
+                            : Math.abs(difference) < 0.005
+                              ? 'text-[var(--color-success)]'
+                              : difference < 0
+                                ? 'text-[var(--color-danger)]'
+                                : 'text-amber-300'
+                        }`}
+                      >
+                        {difference === null
+                          ? '—'
+                          : `${difference > 0 ? '+' : ''}S/ ${difference.toFixed(2)}`}
+                      </p>
+                    </div>
+                  </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field label="Monto contado en efectivo (S/)" htmlFor="cash-counted">
                       <Input
@@ -265,15 +456,16 @@ export function CashPage(): React.JSX.Element {
                       />
                     </Field>
                   </div>
-                  <p className="mt-2 text-xs text-muted">
-                    La diferencia se calcula contra el efectivo esperado (S/ {register.totals.expectedNow}).
-                  </p>
-                  <div className="mt-3">
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-[11px] text-muted">
+                      Cierra las mesas abiertas antes de cerrar caja.
+                    </p>
                     <Button
                       variant="danger"
                       loading={closeMutation.isPending}
                       onClick={() => closeMutation.mutate()}
                     >
+                      <LockKeyhole className="h-4 w-4" aria-hidden="true" />
                       Cerrar caja
                     </Button>
                   </div>
@@ -282,60 +474,282 @@ export function CashPage(): React.JSX.Element {
             </div>
 
             {formError ? (
-              <p role="alert" className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+              <p
+                role="alert"
+                className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+              >
                 {formError}
               </p>
             ) : null}
 
-            <h2 className="mb-2 text-sm font-semibold" data-tour="cash-movements">
-              Movimientos de la caja abierta
-            </h2>
-            {current.movements.length === 0 ? (
-              <EmptyState title="Sin movimientos" description="Los cobros y movimientos manuales aparecerán aquí." />
-            ) : (
-              <MovementTable movements={current.movements} />
-            )}
+            <section data-tour="cash-movements">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="font-display flex items-center gap-2 text-base font-semibold text-ink">
+                  <TrendingDown className="h-4 w-4 text-accent" aria-hidden="true" />
+                  Movimientos de la caja abierta
+                </h2>
+                <Badge>{current.movements.length}</Badge>
+              </div>
+              {current.movements.length === 0 ? (
+                <EmptyState
+                  title="Sin movimientos"
+                  description="Los cobros y movimientos manuales aparecerán aquí."
+                />
+              ) : (
+                <MovementList movements={current.movements} />
+              )}
+            </section>
           </>
         ) : (
-          <div className="space-y-4">
-            <EmptyState title="Caja cerrada" description="Abre la caja para registrar cobros y movimientos." />
+          <div className="grid gap-4 lg:grid-cols-[1fr_420px] lg:items-start">
+            <Card className="flex min-h-64 flex-col items-center justify-center p-8 text-center">
+              <span className="flex h-16 w-16 items-center justify-center rounded-2xl border border-line bg-panel text-muted">
+                <Wallet className="h-7 w-7" aria-hidden="true" />
+              </span>
+              <h2 className="font-display mt-4 text-2xl font-semibold text-ink">
+                Caja cerrada
+              </h2>
+              <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted">
+                Abre la caja para registrar cobros, ingresos y egresos del turno.
+              </p>
+            </Card>
+
             {canOpen ? (
-              <Card className="max-w-md" data-tour="cash-open-form">
-                <h2 className="mb-3 text-sm font-semibold">Abrir caja</h2>
+              <Card className="border-accent/35" data-tour="cash-open-form">
+                <h2 className="font-display mb-4 flex items-center gap-2 text-lg font-semibold text-ink">
+                  <Wallet className="h-4 w-4 text-accent" aria-hidden="true" />
+                  Abrir caja
+                </h2>
                 <Field label="Monto inicial en efectivo (S/)" htmlFor="cash-initial">
                   <Input
                     id="cash-initial"
                     type="number"
                     step="0.01"
                     min="0"
+                    autoFocus
                     value={initialAmount}
                     onChange={(e) => setInitialAmount(e.target.value)}
                   />
                 </Field>
-                {formError ? <p role="alert" className="mt-2 text-sm text-red-300">{formError}</p> : null}
-                <div className="mt-3">
-                  <Button loading={openMutation.isPending} onClick={() => openMutation.mutate()}>
-                    Abrir caja
-                  </Button>
-                </div>
-                <p className="mt-2 text-xs text-muted">Recuerda tener tu asistencia abierta.</p>
+                {formError ? (
+                  <p role="alert" className="mt-3 text-sm text-red-300">
+                    {formError}
+                  </p>
+                ) : null}
+                <Button
+                  className="mt-4 w-full"
+                  loading={openMutation.isPending}
+                  onClick={() => openMutation.mutate()}
+                >
+                  Abrir caja
+                </Button>
+                <p className="mt-3 text-center text-[11px] text-muted">
+                  Necesitas tu asistencia abierta para iniciar.
+                </p>
               </Card>
             ) : null}
           </div>
         )
       ) : null}
 
-      {canView && historyQuery.data && historyQuery.data.items.length > 0 ? (
-        <>
-          <h2 className="mb-2 mt-7 text-sm font-semibold">Historial reciente de movimientos</h2>
-          <MovementTable movements={historyQuery.data.items} showRegister />
-        </>
+      {canView ? (
+        <section className="mt-7">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-semibold text-ink">
+              Historial de movimientos
+            </h2>
+            {historyQuery.data ? <Badge>{historyTotal}</Badge> : null}
+          </div>
+
+          <Card className="mb-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label
+                  htmlFor="cash-from"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
+                >
+                  Desde
+                </label>
+                <DatePicker
+                  id="cash-from"
+                  className="w-44"
+                  value={historyFrom}
+                  max={historyTo || undefined}
+                  onChange={(event) => {
+                    setHistoryFrom(event.target.value);
+                    setHistoryPage(1);
+                  }}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="cash-to"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
+                >
+                  Hasta
+                </label>
+                <DatePicker
+                  id="cash-to"
+                  className="w-44"
+                  value={historyTo}
+                  min={historyFrom || undefined}
+                  onChange={(event) => {
+                    setHistoryTo(event.target.value);
+                    setHistoryPage(1);
+                  }}
+                />
+              </div>
+              <div className="w-40">
+                <label
+                  htmlFor="cash-type"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
+                >
+                  Tipo
+                </label>
+                <Select
+                  id="cash-type"
+                  value={historyType}
+                  onChange={(event) => {
+                    setHistoryType(event.target.value);
+                    setHistoryPage(1);
+                  }}
+                >
+                  <option value="">Todos</option>
+                  <option value="INGRESO">Ingresos</option>
+                  <option value="EGRESO">Egresos</option>
+                </Select>
+              </div>
+              <div className="w-48">
+                <label
+                  htmlFor="cash-register"
+                  className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
+                >
+                  Caja
+                </label>
+                <Select
+                  id="cash-register"
+                  value={historyRegister}
+                  onChange={(event) => {
+                    setHistoryRegister(event.target.value);
+                    setHistoryPage(1);
+                  }}
+                >
+                  <option value="">Todas</option>
+                  {register ? (
+                    <option value={String(register.id)}>
+                      Caja abierta #{register.id}
+                    </option>
+                  ) : null}
+                  {historyRegister &&
+                  !(register && String(register.id) === historyRegister) ? (
+                    <option value={historyRegister}>Caja #{historyRegister}</option>
+                  ) : null}
+                </Select>
+              </div>
+              {historyHasFilters ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setHistoryFrom('');
+                    setHistoryTo('');
+                    setHistoryType('');
+                    setHistoryRegister('');
+                    setHistoryPage(1);
+                  }}
+                >
+                  Limpiar filtros
+                </Button>
+              ) : null}
+            </div>
+            {invalidHistoryRange ? (
+              <p role="alert" className="mt-3 text-sm text-red-300">
+                La fecha «Desde» no puede ser posterior a «Hasta».
+              </p>
+            ) : null}
+          </Card>
+
+          {historyQuery.isLoading ? <LoadingBlock /> : null}
+          {historyQuery.isError ? (
+            <ErrorState
+              message={errorMessage(historyQuery.error)}
+              onRetry={() => void historyQuery.refetch()}
+            />
+          ) : null}
+          {!invalidHistoryRange &&
+          historyQuery.data &&
+          historyQuery.data.items.length === 0 ? (
+            <EmptyState
+              title={
+                historyHasFilters ? 'Sin movimientos con esos filtros' : 'Sin movimientos'
+              }
+              description={
+                historyHasFilters
+                  ? 'Prueba con otro rango de fechas, tipo o caja.'
+                  : 'Los movimientos de caja aparecerán aquí.'
+              }
+            />
+          ) : null}
+          {historyQuery.data && historyQuery.data.items.length > 0 ? (
+            <>
+              <MovementList movements={historyQuery.data.items} showRegister />
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <p className="text-xs text-muted">
+                    Mostrando {historyFromRow}–{historyToRow} de {historyTotal} · página{' '}
+                    {historyPage} de {historyTotalPages}
+                  </p>
+                  <label className="inline-flex items-center gap-2 text-xs text-muted">
+                    Mostrar
+                    <Select
+                      aria-label="Movimientos por página"
+                      className="h-8 w-20 py-1 text-xs"
+                      value={historyPageSize}
+                      onChange={(event) => {
+                        setHistoryPageSize(Number(event.target.value));
+                        setHistoryPage(1);
+                      }}
+                    >
+                      {[10, 15, 20, 25, 50].map((size) => (
+                        <option key={size} value={size}>
+                          {size}
+                        </option>
+                      ))}
+                    </Select>
+                  </label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={historyPage <= 1}
+                    onClick={() => setHistoryPage((currentPage) => Math.max(1, currentPage - 1))}
+                  >
+                    Anterior
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={historyPage >= historyTotalPages}
+                    onClick={() =>
+                      setHistoryPage((currentPage) =>
+                        Math.min(historyTotalPages, currentPage + 1),
+                      )
+                    }
+                  >
+                    Siguiente
+                  </Button>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </section>
       ) : null}
     </div>
   );
 }
 
-function MovementTable({
+function MovementList({
   movements,
   showRegister = false,
 }: {
@@ -343,40 +757,55 @@ function MovementTable({
   showRegister?: boolean;
 }): React.JSX.Element {
   return (
-    <Card className="overflow-x-auto p-0">
-      <table className={tableClass}>
-        <thead>
-          <tr>
-            <th className={thClass}>Fecha</th>
-            <th className={thClass}>Tipo</th>
-            <th className={thClass}>Monto</th>
-            <th className={thClass}>Concepto</th>
-            <th className={thClass}>Motivo</th>
-            <th className={thClass}>Usuario</th>
-            {showRegister ? <th className={thClass}>Caja</th> : null}
-          </tr>
-        </thead>
-        <tbody>
-          {movements.map((movement) => (
-            <tr key={movement.id}>
-              <td className={tdClass}>{formatDateTime(movement.createdAt)}</td>
-              <td className={tdClass}>
-                <Badge tone={movement.type === 'INGRESO' ? 'success' : 'danger'}>
-                  {movement.type}
-                </Badge>
+    <div className="space-y-2">
+      {movements.map((movement: CashMovementResponse) => {
+        const isIncome = movement.type === 'INGRESO';
+        return (
+          <Card
+            key={movement.id}
+            className="flex flex-wrap items-center gap-3 px-3.5 py-3 sm:flex-nowrap"
+          >
+            <span
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                isIncome
+                  ? 'bg-[var(--color-success)]/12 text-[var(--color-success)]'
+                  : 'bg-[var(--color-danger)]/12 text-[var(--color-danger)]'
+              }`}
+              aria-hidden="true"
+            >
+              {isIncome ? (
+                <ArrowUpRight className="h-4 w-4" />
+              ) : (
+                <ArrowDownLeft className="h-4 w-4" />
+              )}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="truncate text-sm font-medium text-ink">{movement.concept}</p>
                 {movement.payment ? (
-                  <span className="ml-1 block text-[11px] text-muted">{movement.payment.method}</span>
+                  <Badge tone="info">{movement.payment.method}</Badge>
                 ) : null}
-              </td>
-              <td className={tdClass}>S/ {movement.amount}</td>
-              <td className={tdClass}>{movement.concept}</td>
-              <td className={tdClass}>{movement.reason ?? '—'}</td>
-              <td className={tdClass}>{movement.createdBy.name}</td>
-              {showRegister ? <td className={tdClass}>#{movement.cashRegisterId}</td> : null}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </Card>
+                {showRegister ? (
+                  <span className="font-mono text-[10px] text-muted">
+                    Caja #{movement.cashRegisterId}
+                  </span>
+                ) : null}
+              </div>
+              <p className="mt-0.5 truncate text-[11px] text-muted">
+                {formatTime(movement.createdAt)} · {movement.createdBy.name}
+                {movement.reason ? ` · ${movement.reason}` : ''}
+              </p>
+            </div>
+            <p
+              className={`shrink-0 font-mono text-sm font-semibold ${
+                isIncome ? 'text-[var(--color-success)]' : 'text-[var(--color-danger)]'
+              }`}
+            >
+              {isIncome ? '+' : '−'} S/ {movement.amount}
+            </p>
+          </Card>
+        );
+      })}
+    </div>
   );
 }

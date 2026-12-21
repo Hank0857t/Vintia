@@ -24,12 +24,12 @@ Rama de trabajo: `vintia-demo`.
 - `pnpm check:fast`: OK (typecheck + constraints + prisma validate).
 - `pnpm --filter @vintia/api build`, `pnpm --filter @vintia/admin build` y
   `pnpm --filter @vintia/customer build`: OK (2026-12-21).
-- `pnpm --filter @vintia/api test`: **44/44 pruebas OK** (5 unitarias de `request-meta`/`trust-proxy`
+- `pnpm --filter @vintia/api test`: **45/45 pruebas OK** (5 unitarias de `request-meta`/`trust-proxy`
   + 11 de auditoría en `test/api.test.ts` + 8 de Fase 4 en `test/business.test.ts` + 8 del Hito 2,
-  solicitud de apertura y C-15 en `test/guest.test.ts` + 6 de Fase 8/configuración/marca en
-  `test/reports.test.ts` + 5 del Hito 3 y guías en `test/hito3.test.ts` + 1 e2e del flujo completo en
-  `test/e2e.test.ts`), ejecutadas con `--test-concurrency=1` contra la API levantada y base con
-  seed.
+  solicitud de apertura y C-15 en `test/guest.test.ts` + 7 de Fase 8/configuración/marca/exportación
+  Excel en `test/reports.test.ts` + 5 del Hito 3 y guías en `test/hito3.test.ts` + 1 e2e del flujo
+  completo en `test/e2e.test.ts`), ejecutadas con `--test-concurrency=1` contra la API levantada y
+  base con seed.
 - Solicitud de apertura y cliente claro verificados en navegador (2026-12-21): mesa libre → armar
   carrito → solicitud con alias/18+ → tarjeta «Esperando que abran tu mesa»; en `/mesas` la mesa
   aparece como `Solicita abrir` y el diálogo permite **Aceptar y abrir** / **Rechazar**; al aceptar,
@@ -318,5 +318,16 @@ este orden:
    auto-apertura en la primera visita según permisos/rutas y preferencias, Centro de ayuda con
    botón «?», y progreso `UserGuideProgress` vía `GET/PUT /api/guias/progreso` solo con JWT del
    personal (ADR-022, EX-02). Cierre de caja bloqueado con mesas abiertas (ADR-021).
-   Pendientes: fotos de producto (`Product.imageUrl`) si se confirma, ayuda mínima en la app del
-   cliente, y despliegue real en VPS cuando el usuario proporcione dominio/accesos.
+   Ayuda mínima del cliente implementada (botón «?» en la carta con hoja «¿Cómo funciona?»: pasos
+   para pedir, estados, cancelación, cuentas compartidas/separadas y avisos de mesa/caja/producto).
+   Panel con componentes propios `Select` (Radix Select) y `DatePicker` (react-day-picker +
+   Popover + date-fns, dependencias aprobadas) en todas las fechas y desplegables; Mi asistencia
+   rediseñada con filtros, paginación y selector de 10/15/20/50 registros.
+   Dashboard rediseñado con gráficos SVG propios (línea de ventas, dona de medios de pago,
+   histograma por hora, barras de compras/flujo de caja, top productos y tiempos), KPI compactos y
+   stock bajo en tarjetas. Exportación del Dashboard a Excel `.xlsx` vía
+   `GET /api/dashboard/exportar/excel` (dependencia aprobada `exceljs`, hojas Resumen, Ventas,
+   Productos, Compras, Caja, Stock bajo y Tiempos) y PDF mediante impresión del navegador con
+   estilos de impresión; suite 45/45 con la prueba de exportación.
+   Pendientes: fotos de producto (`Product.imageUrl`) si se confirma y despliegue real en VPS
+   cuando el usuario proporcione dominio/accesos.

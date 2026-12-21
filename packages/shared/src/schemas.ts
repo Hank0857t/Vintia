@@ -621,10 +621,16 @@ export const createCashMovementSchema = z.object({
 });
 export type CreateCashMovementInput = z.infer<typeof createCashMovementSchema>;
 
-export const listCashMovementsQuerySchema = paginationQuerySchema.extend({
-  cashRegisterId: z.coerce.number().int().positive().optional(),
-  type: z.nativeEnum(CashMovementType).optional(),
-});
+export const listCashMovementsQuerySchema = paginationQuerySchema
+  .extend({
+    cashRegisterId: z.coerce.number().int().positive().optional(),
+    type: z.nativeEnum(CashMovementType).optional(),
+    from: dateOnlySchema.optional(),
+    to: dateOnlySchema.optional(),
+  })
+  .refine((value) => !value.from || !value.to || value.from <= value.to, {
+    message: 'La fecha "desde" no puede ser posterior a la fecha "hasta".',
+  });
 export type ListCashMovementsQuery = z.infer<typeof listCashMovementsQuerySchema>;
 
 // ---------- Mesas, sesiones y cuentas ----------

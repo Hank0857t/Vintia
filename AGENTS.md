@@ -186,12 +186,16 @@ usuario). Las Skills no reemplazan `CONSTRAINTS.md`, los ADRs ni `docs/permisos.
   `LocalSettings.pendingOrderTtlMinutes` (ADR-019);
   pagos parciales permiten agregar/anular/mover mientras el total cubra lo pagado (ADR-020);
   prueba e2e API del flujo completo; CI en `.github/workflows/ci.yml`; runbook y plantillas de
-  despliegue VPS en `deploy/` (systemd, Caddy, respaldo/restauración y rollback). Suite: 44/44.
+  despliegue VPS en `deploy/` (systemd, Caddy, respaldo/restauración y rollback). Suite: 45/45.
+  Dashboard rediseñado con gráficos SVG propios y exportación a Excel `.xlsx` (dependencia aprobada
+  `exceljs` en la API) + PDF por impresión del navegador.
   Se añadieron: cierre de caja bloqueado con mesas abiertas (ADR-021) y guías paso a paso por ruta
   con `driver.js` y progreso `UserGuideProgress` solo con JWT del personal (ADR-022, EX-02).
   También se rediseñó el panel (`/pedidos`, `/avisos`) y se agregó el toggle sol/luna claro/oscuro
   en el panel y en la app del cliente.
 - El repositorio está en la rama `vintia-demo`; los cambios de las Fases 4, endurecimiento,
   Hito 1, Hito 2, Fase 8 y Hito 3 están sin commitear salvo que el usuario indique lo contrario.
-- **Siguiente tarea:** ayuda mínima en la app del cliente, fotos de producto (`Product.imageUrl`)
-  si se aprueba, o despliegue real en VPS cuando proporcione dominio/accesos.
+- **Ayuda mínima del cliente (2026-12-21):** botón «?» en la carta del cliente con hoja «¿Cómo
+  funciona?» (pasos, estados, cancelación, cuentas compartidas/separadas y avisos).
+- **Siguiente tarea:** fotos de producto (`Product.imageUrl`) si se aprueba, o despliegue real en
+  VPS cuando proporcione dominio/accesos; afinar guías del panel con feedback del usuario.

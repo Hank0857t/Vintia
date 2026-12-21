@@ -331,7 +331,9 @@ a ADR-020.
 `/api/guias/progreso` solo con JWT del personal; ADR-022) y cierre de caja bloqueado mientras haya
 mesas abiertas (ADR-021). Ver también `docs/estado-proyecto.md`.
 
-**Pendiente:** ayuda mínima en la app del cliente, fotos de producto si se confirma y despliegue
-real en VPS con dominio/accesos.
+**Ayuda en la app del cliente (2026-12-21):** botón «?» en la carta con hoja «¿Cómo funciona?»
+(pasos para pedir, estados del pedido, cancelación, cuentas compartidas/separadas y avisos).
+
+**Pendiente:** fotos de producto si se confirma y despliegue real en VPS con dominio/accesos.
 Configura `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` en `.env` para Web Push real
 (HTTPS + PWA instalada; iOS 16.4+ requiere añadir a pantalla de inicio).

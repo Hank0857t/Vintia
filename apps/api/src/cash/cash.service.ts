@@ -15,6 +15,7 @@ import type {
 } from '@vintia/shared';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
+import { resolveDateRange } from '../common/date-range';
 import { dec, formatMoney, roundMoney } from '../common/money';
 import {
   lockCashBranch,
@@ -264,6 +265,18 @@ export class CashService {
     const where: Prisma.CashMovementWhereInput = { branchId: actor.branchId };
     if (query.cashRegisterId !== undefined) where.cashRegisterId = query.cashRegisterId;
     if (query.type !== undefined) where.type = query.type;
+    if (query.from !== undefined || query.to !== undefined) {
+      const branch = await this.prisma.branch.findUnique({
+        where: { id: actor.branchId },
+        select: { timezone: true },
+      });
+      const range = resolveDateRange(
+        branch?.timezone ?? 'America/Lima',
+        query.from,
+        query.to,
+      );
+      where.createdAt = { gte: range.startUtc, lt: range.endUtc };
+    }
 
     const [total, movements] = await this.prisma.$transaction([
       this.prisma.cashMovement.count({ where }),

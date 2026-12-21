@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, UserX } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { Combobox } from '../components/Combobox';
 import {
   Badge,
   Button,
@@ -280,18 +281,18 @@ export function UsersPage(): React.JSX.Element {
               />
             </Field>
             <Field label="Rol" htmlFor="user-role">
-              <Select
+              <Combobox
                 id="user-role"
+                aria-label="Rol"
                 value={roleId}
-                onChange={(event) => setRoleId(event.target.value)}
-              >
-                <option value="">Selecciona un rol…</option>
-                {roleOptions.map((role) => (
-                  <option key={role.id} value={role.id}>
-                    {role.name}
-                  </option>
-                ))}
-              </Select>
+                onChange={setRoleId}
+                placeholder="Buscar y seleccionar rol…"
+                searchPlaceholder="Buscar rol…"
+                options={roleOptions.map((role) => ({
+                  value: String(role.id),
+                  label: role.name,
+                }))}
+              />
             </Field>
             <Field label="Área de preparación" htmlFor="user-area">
               <Select id="user-area" value={area} onChange={(event) => setArea(event.target.value)}>

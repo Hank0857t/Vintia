@@ -1,6 +1,12 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { Loader2, X } from 'lucide-react';
-import type { ComponentPropsWithRef, ReactNode } from 'react';
+import * as SelectPrimitive from '@radix-ui/react-select';
+import { Check, ChevronDown, Loader2, X } from 'lucide-react';
+import {
+  Children,
+  isValidElement,
+  type ComponentPropsWithRef,
+  type ReactNode,
+} from 'react';
 import { cn } from '../lib/cn';
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -64,15 +70,130 @@ export function Textarea({
   return <textarea className={cn(controlClass, 'min-h-20 resize-y', className)} {...props} />;
 }
 
+const EMPTY_OPTION = '__vintia_empty__';
+
+interface SelectOption {
+  value: string;
+  label: string;
+  disabled: boolean;
+}
+
+function textFromChildren(children: ReactNode): string {
+  return Children.toArray(children)
+    .map((child) => {
+      if (typeof child === 'string' || typeof child === 'number') return String(child);
+      if (isValidElement<{ children?: ReactNode }>(child)) {
+        return textFromChildren(child.props.children);
+      }
+      return '';
+    })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractSelectOptions(children: ReactNode): SelectOption[] {
+  const options: SelectOption[] = [];
+  Children.forEach(children, (child) => {
+    if (!isValidElement<{ value?: string | number; disabled?: boolean; children?: ReactNode }>(child)) {
+      return;
+    }
+    if (child.type !== 'option') return;
+    const label = textFromChildren(child.props.children);
+    const rawValue = child.props.value ?? label;
+    const value = String(rawValue ?? '');
+    options.push({
+      value: value === '' ? EMPTY_OPTION : value,
+      label: label || value,
+      disabled: Boolean(child.props.disabled),
+    });
+  });
+  return options;
+}
+
+type SelectProps = Omit<
+  ComponentPropsWithRef<'select'>,
+  'children' | 'value' | 'defaultValue' | 'onChange' | 'multiple'
+> & {
+  value?: string | number;
+  defaultValue?: string | number;
+  onChange?: (event: { target: { value: string; name?: string } }) => void;
+  children?: ReactNode;
+};
+
 export function Select({
   className,
   children,
-  ...props
-}: ComponentPropsWithRef<'select'>): React.JSX.Element {
+  value,
+  defaultValue,
+  onChange,
+  disabled,
+  id,
+  name,
+  'aria-label': ariaLabel,
+}: SelectProps): React.JSX.Element {
+  const options = extractSelectOptions(children);
+  const mappedValue =
+    value === undefined ? undefined : String(value) === '' ? EMPTY_OPTION : String(value);
+  const mappedDefault =
+    defaultValue === undefined
+      ? undefined
+      : String(defaultValue) === ''
+        ? EMPTY_OPTION
+        : String(defaultValue);
+  const selectedLabel =
+    options.find((option) => option.value === mappedValue)?.label ?? '';
+  const placeholderOption = options.find((option) => option.value === EMPTY_OPTION);
+
   return (
-    <select className={cn(controlClass, 'appearance-none', className)} {...props}>
-      {children}
-    </select>
+    <SelectPrimitive.Root
+      value={mappedValue}
+      defaultValue={mappedDefault}
+      disabled={disabled}
+      name={name}
+      onValueChange={(next) => {
+        const nextValue = next === EMPTY_OPTION ? '' : next;
+        onChange?.({ target: { value: nextValue, name } });
+      }}
+    >
+      <SelectPrimitive.Trigger
+        id={id}
+        aria-label={ariaLabel}
+        className={cn(
+          controlClass,
+          'flex items-center justify-between gap-2 text-left outline-none focus:border-accent data-[placeholder]:text-muted',
+          className,
+        )}
+      >
+        <SelectPrimitive.Value placeholder={selectedLabel || placeholderOption?.label || 'Selecciona…'} />
+        <SelectPrimitive.Icon asChild>
+          <ChevronDown className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
+        </SelectPrimitive.Icon>
+      </SelectPrimitive.Trigger>
+      <SelectPrimitive.Portal>
+        <SelectPrimitive.Content
+          position="popper"
+          sideOffset={6}
+          className="z-[80] max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-line bg-surface text-sm text-ink shadow-lg"
+        >
+          <SelectPrimitive.Viewport className="p-1">
+            {options.map((option) => (
+              <SelectPrimitive.Item
+                key={option.value}
+                value={option.value}
+                disabled={option.disabled}
+                className="relative flex cursor-pointer select-none items-center rounded-md px-2.5 py-2 pr-8 outline-none transition-colors data-[highlighted]:bg-panel data-[state=checked]:font-medium data-[state=checked]:text-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-45"
+              >
+                <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
+                <SelectPrimitive.ItemIndicator className="absolute right-2 inline-flex">
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                </SelectPrimitive.ItemIndicator>
+              </SelectPrimitive.Item>
+            ))}
+          </SelectPrimitive.Viewport>
+        </SelectPrimitive.Content>
+      </SelectPrimitive.Portal>
+    </SelectPrimitive.Root>
   );
 }
 

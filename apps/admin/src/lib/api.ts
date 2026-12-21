@@ -133,6 +133,21 @@ export async function downloadCsv(path: string, fallbackName: string): Promise<C
   };
 }
 
+export interface BinaryDownload {
+  filename: string;
+  blob: Blob;
+}
+
+export async function downloadFile(path: string, fallbackName: string): Promise<BinaryDownload> {
+  const response = await fetchWithAuth(path, {}, '*/*');
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const match = /filename="([^"]+)"/.exec(disposition);
+  return {
+    filename: match?.[1] ?? fallbackName,
+    blob: await response.blob(),
+  };
+}
+
 export async function login(email: string, password: string): Promise<MeResponse> {
   const tokens = await api<AuthTokens>('/auth/login', {
     method: 'POST',

@@ -9,6 +9,7 @@ import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { PrismaClient } from '@prisma/client';
+import ExcelJS from 'exceljs';
 import { withoutImmutableGuards } from './immutable-cleanup';
 import { PERMISSIONS } from '@vintia/shared';
 
@@ -1091,4 +1092,56 @@ test('marca local: color, logo, carta pública por QR, imagen QR y /auth/me', as
   assert.equal(clearLogo.body.logoUrl, null);
   const removedLogo = await fetch(`${baseUrl}${logo.body.logoUrl}`);
   assert.equal(removedLogo.status, 404, 'Al quitar el logo debe borrarse el archivo local');
+});
+
+test('dashboard: exportación Excel .xlsx con hojas del rango y permisos', async () => {
+  const headers = {
+    Authorization: `Bearer ${state.staffToken}`,
+    'X-Branch-Id': String(state.branchId),
+  };
+  const response = await fetch(
+    `${API_URL}/dashboard/exportar/excel?from=2026-12-20&to=2026-12-20`,
+    { headers },
+  );
+  assert.equal(response.status, 200);
+  assert.match(
+    response.headers.get('content-type') ?? '',
+    /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/,
+  );
+  assert.match(
+    response.headers.get('content-disposition') ?? '',
+    /dashboard_2026-12-20_2026-12-20\.xlsx/,
+  );
+
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+  const names = workbook.worksheets.map((sheet) => sheet.name);
+  for (const expected of [
+    'Resumen',
+    'Ventas por día',
+    'Top productos',
+    'Compras',
+    'Caja',
+    'Caja por día',
+    'Stock bajo',
+    'Tiempos',
+  ]) {
+    assert.ok(names.includes(expected), `Falta la hoja ${expected}`);
+  }
+  const resumen = workbook.getWorksheet('Resumen');
+  assert.equal(resumen?.getCell('B4').value, 'S/ 45.00');
+  const ventas = workbook.getWorksheet('Ventas por día');
+  assert.equal(ventas?.getCell('A4').value, '2026-12-20');
+  assert.equal(ventas?.getCell('B4').value, 45);
+
+  const forbidden = await fetch(
+    `${API_URL}/dashboard/exportar/excel?from=2026-12-20&to=2026-12-20`,
+    {
+      headers: {
+        Authorization: `Bearer ${state.limitedToken}`,
+        'X-Branch-Id': String(state.branchId),
+      },
+    },
+  );
+  assert.equal(forbidden.status, 403);
 });

@@ -3,6 +3,7 @@ import { Plus, Trash2, XCircle } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
+import { Combobox } from '../components/Combobox';
 import {
   Badge,
   Button,
@@ -14,7 +15,6 @@ import {
   Input,
   LoadingBlock,
   PageHeader,
-  Select,
   tableClass,
   tdClass,
   thClass,
@@ -44,6 +44,7 @@ export function PurchasesPage(): React.JSX.Element {
   const [documentNumber, setDocumentNumber] = useState('');
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<PurchaseLine[]>([{ ...EMPTY_LINE }]);
+  const [productSearch, setProductSearch] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
   const purchasesQuery = useQuery({
@@ -56,8 +57,12 @@ export function PurchasesPage(): React.JSX.Element {
     enabled: can(PERMISSIONS.inventario.proveedores.ver),
   });
   const productsQuery = useQuery({
-    queryKey: ['products', 'for-purchases'],
-    queryFn: () => api<ProductListResponse>('/productos?page=1&pageSize=100&isActive=true'),
+    queryKey: ['products', 'for-purchases', productSearch],
+    queryFn: () => {
+      const params = new URLSearchParams({ page: '1', pageSize: '100', isActive: 'true' });
+      if (productSearch.trim()) params.set('search', productSearch.trim());
+      return api<ProductListResponse>(`/productos?${params.toString()}`);
+    },
     enabled: can(PERMISSIONS.inventario.productos.ver),
   });
 
@@ -66,6 +71,7 @@ export function PurchasesPage(): React.JSX.Element {
     setDocumentNumber('');
     setNotes('');
     setLines([{ ...EMPTY_LINE }]);
+    setProductSearch('');
     setFormError(null);
     setDialogOpen(true);
   };
@@ -242,15 +248,21 @@ export function PurchasesPage(): React.JSX.Element {
       >
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="Proveedor">
-              <Select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
-                <option value="">Selecciona…</option>
-                {suppliers.map((supplier) => (
-                  <option key={supplier.id} value={supplier.id}>
-                    {supplier.name}
-                  </option>
-                ))}
-              </Select>
+            <Field label="Proveedor" htmlFor="purchase-supplier">
+              <Combobox
+                id="purchase-supplier"
+                aria-label="Proveedor"
+                value={supplierId}
+                onChange={setSupplierId}
+                placeholder="Buscar proveedor…"
+                searchPlaceholder="Buscar por nombre, RUC o contacto…"
+                options={suppliers.map((supplier) => ({
+                  value: String(supplier.id),
+                  label: supplier.name,
+                  description: supplier.taxId ? `RUC ${supplier.taxId}` : undefined,
+                  keywords: `${supplier.taxId ?? ''} ${supplier.contactName ?? ''} ${supplier.email ?? ''}`,
+                }))}
+              />
             </Field>
             <Field label="Documento (opcional)">
               <Input value={documentNumber} maxLength={60} onChange={(e) => setDocumentNumber(e.target.value)} />
@@ -273,18 +285,22 @@ export function PurchasesPage(): React.JSX.Element {
             </div>
             {lines.map((line, index) => (
               <div key={index} className="grid gap-2 sm:grid-cols-[2fr_1fr_1fr_auto]">
-                <Select
+                <Combobox
                   aria-label={`Producto línea ${index + 1}`}
                   value={line.productId}
-                  onChange={(e) => updateLine(index, { productId: e.target.value })}
-                >
-                  <option value="">Producto…</option>
-                  {products.map((product) => (
-                    <option key={product.id} value={product.id}>
-                      {product.name}
-                    </option>
-                  ))}
-                </Select>
+                  onChange={(next) => updateLine(index, { productId: next })}
+                  placeholder="Buscar producto…"
+                  searchPlaceholder="Buscar por nombre, SKU o código…"
+                  onSearchChange={setProductSearch}
+                  loading={productsQuery.isFetching}
+                  totalMatches={productsQuery.data?.total}
+                  options={products.map((product) => ({
+                    value: String(product.id),
+                    label: product.name,
+                    description: `${product.category.name} · ${product.unit}`,
+                    keywords: `${product.sku ?? ''} ${product.barcode ?? ''}`,
+                  }))}
+                />
                 <Input
                   aria-label={`Cantidad línea ${index + 1}`}
                   type="number"

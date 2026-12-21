@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
+import { Combobox } from '../components/Combobox';
 import {
   Badge,
   Button,
@@ -15,13 +16,11 @@ import {
   LoadingBlock,
   PageHeader,
   Select,
-  tableClass,
-  tdClass,
-  thClass,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
 import { usePermissions } from '../lib/permissions';
+import { useDebouncedValue } from '../lib/use-debounced-value';
 import type { BrandResponse, CategoryResponse, ProductListResponse, ProductResponse } from '../lib/types';
 
 interface ProductForm {
@@ -58,6 +57,11 @@ const EMPTY_FORM: ProductForm = {
   priceChangeReason: '',
 };
 
+const AREA_LABEL: Record<string, string> = {
+  BARRA: 'Barra',
+  COCINA: 'Cocina',
+};
+
 export function ProductsPage(): React.JSX.Element {
   const queryClient = useQueryClient();
   const { can } = usePermissions();
@@ -66,17 +70,37 @@ export function ProductsPage(): React.JSX.Element {
     ? String(Number(userSettings.taxRate))
     : '18';
   const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [areaFilter, setAreaFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<ProductResponse | null>(null);
   const [form, setForm] = useState<ProductForm>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
+  const listParams = new URLSearchParams({
+    page: String(page),
+    pageSize: String(pageSize),
+  });
+  if (debouncedSearch) listParams.set('search', debouncedSearch);
+  if (categoryFilter) listParams.set('categoryId', categoryFilter);
+  if (areaFilter) listParams.set('preparationArea', areaFilter);
+  if (statusFilter) listParams.set('isActive', statusFilter);
+
   const productsQuery = useQuery({
-    queryKey: ['products', search],
-    queryFn: () =>
-      api<ProductListResponse>(
-        `/productos?page=1&pageSize=100${search.trim() ? `&search=${encodeURIComponent(search.trim())}` : ''}`,
-      ),
+    queryKey: [
+      'products',
+      debouncedSearch,
+      categoryFilter,
+      areaFilter,
+      statusFilter,
+      page,
+      pageSize,
+    ],
+    queryFn: () => api<ProductListResponse>(`/productos?${listParams.toString()}`),
   });
   const categoriesQuery = useQuery({
     queryKey: ['catalog', 'categorias'],
@@ -208,46 +232,134 @@ export function ProductsPage(): React.JSX.Element {
   });
 
   const products = productsQuery.data?.items ?? [];
+  const total = productsQuery.data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const fromRow = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const toRow = Math.min(total, page * pageSize);
+  const hasFilters = Boolean(search.trim() || categoryFilter || areaFilter || statusFilter);
+  const canCreate = can(PERMISSIONS.inventario.productos.crear);
+  const categories = categoriesQuery.data ?? [];
+
+  const clearFilters = (): void => {
+    setSearch('');
+    setCategoryFilter('');
+    setAreaFilter('');
+    setStatusFilter('');
+    setPage(1);
+  };
 
   return (
     <div>
       <PageHeader
         title="Productos"
-        subtitle="Carta de productos, precios con IGV, área de preparación y stock del local."
+        subtitle="Carta, precios y stock del local."
         actions={
-          can(PERMISSIONS.inventario.productos.crear) ? (
-            <Button onClick={openCreate} disabled={(categoriesQuery.data?.length ?? 0) === 0}>
+          canCreate ? (
+            <Button onClick={openCreate} disabled={categories.length === 0}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               Nuevo producto
             </Button>
           ) : null
         }
       />
-      {can(PERMISSIONS.inventario.productos.crear) && categoriesQuery.data && categoriesQuery.data.length === 0 ? (
+      {canCreate && categoriesQuery.data && categories.length === 0 ? (
         <p className="mb-3 text-xs text-amber-300">
           Primero crea una categoría en «Catálogo» para poder agregar productos.
         </p>
       ) : null}
 
-      <div className="mb-4 max-w-sm">
-        <Input
-          aria-label="Buscar productos"
-          placeholder="Buscar por nombre, SKU o código…"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      </div>
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="relative min-w-[12rem] flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label="Buscar productos"
+              placeholder="Buscar por nombre, SKU o código…"
+              value={search}
+              className="h-10 rounded-xl pl-9"
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+          <div className="w-44">
+            <Combobox
+              aria-label="Filtrar por categoría"
+              value={categoryFilter}
+              onChange={(next) => {
+                setCategoryFilter(next);
+                setPage(1);
+              }}
+              placeholder="Todas las categorías"
+              searchPlaceholder="Buscar categoría…"
+              options={[
+                { value: '', label: 'Todas las categorías' },
+                ...categories.map((category) => ({
+                  value: String(category.id),
+                  label: category.name,
+                })),
+              ]}
+            />
+          </div>
+          <div className="w-32">
+            <Select
+              aria-label="Filtrar por área"
+              className="h-10"
+              value={areaFilter}
+              onChange={(event) => {
+                setAreaFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">Todas las áreas</option>
+              <option value="BARRA">Barra</option>
+              <option value="COCINA">Cocina</option>
+            </Select>
+          </div>
+          <div className="w-32">
+            <Select
+              aria-label="Filtrar por estado"
+              className="h-10"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">Todos</option>
+              <option value="true">Activos</option>
+              <option value="false">Inactivos</option>
+            </Select>
+          </div>
+          {hasFilters ? (
+            <Button variant="ghost" size="sm" onClick={clearFilters}>
+              Limpiar
+            </Button>
+          ) : null}
+        </div>
+      </Card>
 
       {productsQuery.isLoading ? <LoadingBlock /> : null}
       {productsQuery.isError ? (
-        <ErrorState message={errorMessage(productsQuery.error)} onRetry={() => void productsQuery.refetch()} />
+        <ErrorState
+          message={errorMessage(productsQuery.error)}
+          onRetry={() => void productsQuery.refetch()}
+        />
       ) : null}
       {productsQuery.data && products.length === 0 ? (
         <EmptyState
-          title="Sin productos"
-          description="Crea tu primer producto para empezar a vender."
+          title={hasFilters ? 'Sin productos con esos filtros' : 'Sin productos'}
+          description={
+            hasFilters
+              ? 'Prueba con otro término o limpia los filtros.'
+              : 'Crea tu primer producto para empezar a vender.'
+          }
           action={
-            can(PERMISSIONS.inventario.productos.crear) ? (
+            !hasFilters && canCreate ? (
               <Button onClick={openCreate}>
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 Nuevo producto
@@ -256,79 +368,157 @@ export function ProductsPage(): React.JSX.Element {
           }
         />
       ) : null}
+
       {products.length > 0 ? (
-        <Card className="overflow-x-auto p-0" data-tour="products-list">
-          <table className={tableClass}>
-            <thead>
-              <tr>
-                <th className={thClass}>Producto</th>
-                <th className={thClass}>Área</th>
-                <th className={thClass}>Precio</th>
-                <th className={thClass}>Costo</th>
-                <th className={thClass}>Stock</th>
-                <th className={thClass}>Estado</th>
-                <th className={thClass}>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {products.map((product) => (
-                <tr key={product.id}>
-                  <td className={tdClass}>
-                    <p className="font-medium">{product.name}</p>
-                    <p className="text-xs text-muted">
-                      {product.category.name}
-                      {product.brand ? ` · ${product.brand.name}` : ''}
-                      {product.sku ? ` · ${product.sku}` : ''}
-                    </p>
-                  </td>
-                  <td className={tdClass}>{product.preparationArea}</td>
-                  <td className={tdClass}>
-                    S/ {product.salePrice}
-                    <span className="ml-1 text-xs text-muted">
-                      {product.priceIncludesIgv ? 'IGV incl.' : `+IGV ${product.taxRate}%`}
-                    </span>
-                  </td>
-                  <td className={tdClass}>S/ {product.cost}</td>
-                  <td className={tdClass}>
-                    {product.stock.quantity} {product.unit}
-                    {product.stock.lowStock ? (
-                      <span className="ml-1">
-                        <Badge tone="accent">Stock bajo</Badge>
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className={tdClass}>
+        <div
+          className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
+          data-tour="products-list"
+        >
+          {products.map((product) => (
+            <Card key={product.id} className="flex flex-col p-4">
+              <div className="flex items-start gap-3">
+                <span
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-line bg-panel font-display text-lg font-semibold text-ink"
+                  aria-hidden="true"
+                >
+                  {(product.name.trim().slice(0, 1) || 'P').toUpperCase()}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="truncate font-medium text-ink" title={product.name}>
+                      {product.name}
+                    </h2>
                     <Badge tone={product.isActive ? 'success' : 'neutral'}>
                       {product.isActive ? 'Activo' : 'Inactivo'}
                     </Badge>
-                  </td>
-                  <td className={tdClass}>
-                    <div className="flex flex-wrap gap-1.5">
-                      {can(PERMISSIONS.inventario.productos.editar) ? (
-                        <Button variant="secondary" size="sm" onClick={() => openEdit(product)}>
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          Editar
-                        </Button>
-                      ) : null}
-                      {can(PERMISSIONS.inventario.productos.eliminar) && product.isActive ? (
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          onClick={() => {
-                            if (window.confirm(`¿Desactivar "${product.name}"?`)) removeMutation.mutate(product.id);
-                          }}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          Desactivar
-                        </Button>
-                      ) : null}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
+                  </div>
+                  <p className="mt-0.5 truncate text-xs text-muted">
+                    {product.category.name}
+                    {product.brand ? ` · ${product.brand.name}` : ''}
+                    {product.sku ? ` · ${product.sku}` : ''}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <Badge tone={product.preparationArea === 'BARRA' ? 'info' : 'accent'}>
+                      {AREA_LABEL[product.preparationArea] ?? product.preparationArea}
+                    </Badge>
+                    {product.stock.lowStock ? (
+                      <Badge tone="accent">
+                        <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                        Stock bajo
+                      </Badge>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <div className="rounded-lg bg-canvas px-3 py-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-muted">Precio</p>
+                  <p className="font-mono text-lg font-semibold leading-tight text-ink">
+                    S/ {product.salePrice}
+                  </p>
+                  <p className="text-[10px] text-muted">
+                    {product.priceIncludesIgv ? 'IGV incluido' : `+ IGV ${product.taxRate}%`}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-canvas px-3 py-2.5">
+                  <p className="text-[10px] uppercase tracking-wide text-muted">Stock</p>
+                  <p
+                    className={`font-mono text-lg font-semibold leading-tight ${
+                      product.stock.lowStock ? 'text-amber-300' : 'text-ink'
+                    }`}
+                  >
+                    {product.stock.quantity}
+                    <span className="ml-1 text-[11px] font-normal text-muted">
+                      {product.unit}
+                    </span>
+                  </p>
+                  <p className="text-[10px] text-muted">Mín. {product.stock.minStock}</p>
+                </div>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between gap-2 text-xs text-muted">
+                <span>Costo S/ {product.cost}</span>
+                <span className="truncate">{product.description ?? ''}</span>
+              </div>
+
+              <div className="mt-3 flex items-center gap-2 border-t border-line pt-3">
+                {can(PERMISSIONS.inventario.productos.editar) ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="flex-1"
+                    onClick={() => openEdit(product)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    Editar
+                  </Button>
+                ) : null}
+                {can(PERMISSIONS.inventario.productos.eliminar) && product.isActive ? (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    className="flex-1"
+                    onClick={() => {
+                      if (window.confirm(`¿Desactivar "${product.name}"?`)) {
+                        removeMutation.mutate(product.id);
+                      }
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Desactivar
+                  </Button>
+                ) : null}
+              </div>
+            </Card>
+          ))}
+        </div>
+      ) : null}
+
+      {productsQuery.data && total > 0 ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-xs text-muted">
+              Mostrando {fromRow}–{toRow} de {total} · página {page} de {totalPages}
+            </p>
+            <label className="inline-flex items-center gap-2 text-xs text-muted">
+              Mostrar
+              <Select
+                aria-label="Productos por página"
+                className="h-8 w-20 py-1 text-xs"
+                value={pageSize}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value));
+                  setPage(1);
+                }}
+              >
+                {[10, 15, 20, 25, 50].map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={page <= 1}
+              onClick={() => setPage((currentPage) => Math.max(1, currentPage - 1))}
+            >
+              Anterior
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={page >= totalPages}
+              onClick={() => setPage((currentPage) => Math.min(totalPages, currentPage + 1))}
+            >
+              Siguiente
+            </Button>
+          </div>
+        </div>
       ) : null}
 
       <Dialog
@@ -352,28 +542,35 @@ export function ProductsPage(): React.JSX.Element {
             <Input id="prod-name" value={form.name} onChange={(e) => update('name', e.target.value)} />
           </Field>
           <Field label="Categoría" htmlFor="prod-category">
-            <Select
+            <Combobox
               id="prod-category"
+              aria-label="Categoría"
               value={form.categoryId}
-              onChange={(e) => update('categoryId', e.target.value)}
-            >
-              <option value="">Selecciona…</option>
-              {(categoriesQuery.data ?? []).map((category) => (
-                <option key={category.id} value={category.id}>
-                  {category.name}
-                </option>
-              ))}
-            </Select>
+              onChange={(next) => update('categoryId', next)}
+              placeholder="Selecciona una categoría…"
+              searchPlaceholder="Buscar categoría…"
+              options={categories.map((category) => ({
+                value: String(category.id),
+                label: category.name,
+              }))}
+            />
           </Field>
           <Field label="Marca (opcional)" htmlFor="prod-brand">
-            <Select id="prod-brand" value={form.brandId} onChange={(e) => update('brandId', e.target.value)}>
-              <option value="">Sin marca</option>
-              {(brandsQuery.data ?? []).map((brand) => (
-                <option key={brand.id} value={brand.id}>
-                  {brand.name}
-                </option>
-              ))}
-            </Select>
+            <Combobox
+              id="prod-brand"
+              aria-label="Marca"
+              value={form.brandId}
+              onChange={(next) => update('brandId', next)}
+              placeholder="Sin marca"
+              searchPlaceholder="Buscar marca…"
+              options={[
+                { value: '', label: 'Sin marca' },
+                ...(brandsQuery.data ?? []).map((brand) => ({
+                  value: String(brand.id),
+                  label: brand.name,
+                })),
+              ]}
+            />
           </Field>
           <Field label="Área de preparación">
             <Select
@@ -418,10 +615,10 @@ export function ProductsPage(): React.JSX.Element {
               onChange={(e) => update('taxRate', e.target.value)}
             />
           </Field>
-          <label className="flex items-center gap-2 pt-4 text-sm text-slate-300">
+          <label className="flex items-center gap-2 pt-4 text-sm text-ink">
             <input
               type="checkbox"
-              className="accent-amber-500"
+              className="accent-[var(--color-accent)]"
               checked={form.priceIncludesIgv}
               onChange={(e) => update('priceIncludesIgv', e.target.checked)}
             />
@@ -467,10 +664,10 @@ export function ProductsPage(): React.JSX.Element {
                   onChange={(e) => update('priceChangeReason', e.target.value)}
                 />
               </Field>
-              <label className="flex items-center gap-2 pt-4 text-sm text-slate-300">
+              <label className="flex items-center gap-2 pt-4 text-sm text-ink">
                 <input
                   type="checkbox"
-                  className="accent-amber-500"
+                  className="accent-[var(--color-accent)]"
                   checked={form.isActive}
                   onChange={(e) => update('isActive', e.target.checked)}
                 />

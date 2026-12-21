@@ -61,7 +61,7 @@ motivo. Las excepciones van en la tabla `Exceptions` con dueño y fecha de expir
 | Floor & architecture | Zero findings: no suppressions, no `any` in production, no stubs, every staff route with `@RequirePermissions`, every staff write with `@Idempotent`, no `Float` in schema, no skipped tests | `pnpm check:constraints` (`node scripts/check-constraints.mjs`) | Every edit / task end |
 | Prisma schema | `prisma validate` passes with zero errors | `pnpm prisma:validate` | Every edit / schema change |
 | Build | API compiles with zero errors | `pnpm --filter @vintia/api build` | Task end |
-| Integration tests | All tests pass; current baseline is 44 tests (5 unit request-meta/trust-proxy + 11 audit + 8 business + 8 Hito 2/solicitud de apertura/C-15 + 6 Fase 8/configuración/marca + 5 Hito 3/C-11/C-13/C-16/guías + 1 e2e) and the count must not fall | `pnpm --filter @vintia/api test` | Task end (API running + seeded DB) |
+| Integration tests | All tests pass; current baseline is 45 tests (5 unit request-meta/trust-proxy + 11 audit + 8 business + 8 Hito 2/solicitud de apertura/C-15 + 7 Fase 8/configuración/marca/Excel + 5 Hito 3/C-11/C-13/C-16/guías + 1 e2e) and the count must not fall | `pnpm --filter @vintia/api test` | Task end (API running + seeded DB) |
 
 `pnpm check:fast` agrupa `pnpm typecheck`, `pnpm check:constraints` y `pnpm prisma:validate`.
 Todos los checks anteriores corren hoy sobre este repositorio. `tsc`, Prisma y las pruebas de
@@ -82,7 +82,7 @@ Decisiones de umbral (por qué estos números):
 
 | Metric | Today | Direction |
 |---|---|---|
-| Test suite | 44 tests passing (5 unit request-meta/trust-proxy + 11 audit + 8 business + 8 Hito 2/solicitud de apertura/C-15 + 6 Fase 8/configuración/marca + 5 Hito 3/C-11/C-13/C-16/guías + 1 e2e); tests not in `tsc --noEmit` | Count must not fall; include tests in typecheck |
+| Test suite | 45 tests passing (5 unit request-meta/trust-proxy + 11 audit + 8 business + 8 Hito 2/solicitud de apertura/C-15 + 7 Fase 8/configuración/marca/Excel + 5 Hito 3/C-11/C-13/C-16/guías + 1 e2e); tests not in `tsc --noEmit` | Count must not fall; include tests in typecheck |
 | Coverage | No coverage tool installed; critical rules covered by integration suite | Measure before setting a threshold (default ≥ 80 % changed lines) |
 | Lint | No ESLint/Biome config; `tsc` strict + `check:constraints` are the current gate | Add only with user approval; no new suppression comments |
 | CI | Workflow `.github/workflows/ci.yml` (PostgreSQL 16, migraciones, seed, `check:fast`, builds y suite de integración) | Debe quedar verde en cada push/PR |

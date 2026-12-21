@@ -37,3 +37,7 @@
 - [x] T13 Bloqueo de cierre de caja con mesas abiertas (ADR-021)
 - [x] T14 Guías paso a paso por ruta con `driver.js`, Centro de ayuda y progreso JWT-only (ADR-022, EX-02)
 - [x] T15 Pruebas de guías y de cierre de caja bloqueado
+- [x] T16 Ayuda mínima en la app del cliente (hoja «¿Cómo funciona?»)
+- [x] T17 Rediseño del Dashboard con gráficos SVG (línea, dona, histograma, barras)
+- [x] T18 Exportación del Dashboard a Excel `.xlsx` (API, exceljs) y PDF por impresión
+- [x] T19 Selects con Radix y DatePicker con react-day-picker en todo el panel; filtros/paginación en Mi asistencia

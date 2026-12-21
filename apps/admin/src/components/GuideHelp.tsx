@@ -36,7 +36,7 @@ export function GuideHelp(): React.JSX.Element | null {
         aria-label="Ayuda y centro de guías"
         title="Ayuda y guías"
         onClick={() => setOpen(true)}
-        className="fixed bottom-4 right-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border border-line bg-surface text-accent shadow-sm transition-colors hover:bg-panel"
+        className="no-print fixed bottom-4 right-4 z-30 flex h-11 w-11 items-center justify-center rounded-full border border-line bg-surface text-accent shadow-sm transition-colors hover:bg-panel"
       >
         <HelpCircle className="h-5 w-5" aria-hidden="true" />
       </button>
