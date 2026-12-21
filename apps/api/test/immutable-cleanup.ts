@@ -10,6 +10,7 @@ const IMMUTABLE_TRIGGERS = [
   { table: 'ActivityLog', trigger: 'activity_log_immutable' },
   { table: 'InventoryMovement', trigger: 'inventory_movement_immutable' },
   { table: 'CashMovement', trigger: 'cash_movement_immutable' },
+  { table: 'Payment', trigger: 'payment_immutable' },
 ] as const;
 
 export async function withoutImmutableGuards<T>(

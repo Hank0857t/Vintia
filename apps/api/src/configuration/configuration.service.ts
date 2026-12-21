@@ -94,6 +94,7 @@ export interface LocalSettingsResponse {
   requireOrderConfirmation: boolean;
   customerCancelWindowMinutes: number;
   pendingEscalationMinutes: number;
+  pendingOrderTtlMinutes: number;
   autoCloseToleranceMinutes: number;
   activeClockMethods: ClockMethod[];
   blockQrOrdersWithoutStaff: boolean;
@@ -116,6 +117,7 @@ function toResponse(settings: LocalSettings): LocalSettingsResponse {
     requireOrderConfirmation: settings.requireOrderConfirmation,
     customerCancelWindowMinutes: settings.customerCancelWindowMinutes,
     pendingEscalationMinutes: settings.pendingEscalationMinutes,
+    pendingOrderTtlMinutes: settings.pendingOrderTtlMinutes,
     autoCloseToleranceMinutes: settings.autoCloseToleranceMinutes,
     activeClockMethods: settings.activeClockMethods,
     blockQrOrdersWithoutStaff: settings.blockQrOrdersWithoutStaff,
@@ -238,6 +240,9 @@ export class ConfigurationService {
       }
       if (input.pendingEscalationMinutes !== undefined) {
         data.pendingEscalationMinutes = input.pendingEscalationMinutes;
+      }
+      if (input.pendingOrderTtlMinutes !== undefined) {
+        data.pendingOrderTtlMinutes = input.pendingOrderTtlMinutes;
       }
       if (input.autoCloseToleranceMinutes !== undefined) {
         data.autoCloseToleranceMinutes = input.autoCloseToleranceMinutes;

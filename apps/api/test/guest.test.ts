@@ -8,7 +8,6 @@
 import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import type { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { withoutImmutableGuards } from './immutable-cleanup';
@@ -898,29 +897,17 @@ test('C-15: reserva blanda de stock, carta pública y vencimiento de pendientes'
   expectMessage(second, 'No hay stock suficiente');
   expectMessage(second, '0.000');
 
-  const ttl = process.env.PENDING_ORDER_TTL_MINUTES;
-  process.env.PENDING_ORDER_TTL_MINUTES = '30';
-  try {
-    const configStub = {
-      get: (key: string) =>
-        key === 'PENDING_ORDER_TTL_MINUTES' ? process.env.PENDING_ORDER_TTL_MINUTES : undefined,
-    } as unknown as ConfigService;
-    const service = new OrdersService(
-      prisma as unknown as PrismaService,
-      new ActivityService(prisma as unknown as PrismaService),
-      new EventEmitter2(),
-      {} as OrderRecipientsService,
-      configStub,
-    );
-    const expired = await service.expireStaleOrders(
-      new Date(Date.now() + 31 * 60_000),
-      state.branchId,
-    );
-    assert.ok(expired >= 1, 'Debe vencer el pedido pendiente de prueba');
-  } finally {
-    if (ttl === undefined) delete process.env.PENDING_ORDER_TTL_MINUTES;
-    else process.env.PENDING_ORDER_TTL_MINUTES = ttl;
-  }
+  const service = new OrdersService(
+    prisma as unknown as PrismaService,
+    new ActivityService(prisma as unknown as PrismaService),
+    new EventEmitter2(),
+    {} as OrderRecipientsService,
+  );
+  const expired = await service.expireStaleOrders(
+    new Date(Date.now() + 31 * 60_000),
+    state.branchId,
+  );
+  assert.ok(expired >= 1, 'Debe vencer el pedido pendiente de prueba');
 
   const expiredRow = await prisma.orderItem.findUniqueOrThrow({ where: { id: firstItemId } });
   assert.equal(expiredRow.status, 'ANULADO');

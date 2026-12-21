@@ -19,7 +19,8 @@ siguientes fallaban al aceptar y quedaban pendientes bloqueando el cobro de su c
   oculta productos con disponible ≤ 0.
 - **Vencimiento automático:** `OrdersScheduler` ejecuta cada minuto
   `OrdersService.expireStaleOrders()`. Los pedidos activos con más de
-  `PENDING_ORDER_TTL_MINUTES` (env, 30 por defecto; `0` desactiva) se anulan con motivo
+  `LocalSettings.pendingOrderTtlMinutes` (por local, 30 por defecto; `0` desactiva; migración
+  `20261221000006_local_pending_order_ttl`) se anulan con motivo
   `Pedido vencido automáticamente por tiempo de espera`, liberan la reserva y auditan
   `order.item.cancelled` con `automatic: true`. No se anula un pedido si dejaría el total de la
   cuenta por debajo de lo ya pagado.
@@ -28,10 +29,11 @@ siguientes fallaban al aceptar y quedaban pendientes bloqueando el cobro de su c
 - Reserva con movimientos `RESERVA`/`LIBERACION`: más compleja y ruidosa para el historial.
 - Auto-anular solo si falla la aceptación: no evita que varios clientes vean y pidan la última
   unidad.
-- Caducidad configurable por local en base de datos: se usa variable de entorno para evitar una
-  migración no pedida; puede migrarse a `LocalSettings` cuando se necesite por local.
+- Caducidad global por variable de entorno: se descartó; el TTL se configura por local en
+  `LocalSettings` (migración aditiva `20261221000006_local_pending_order_ttl`).
 
 ## Consequences
 - Un pedido activo deja de ofrecer stock aunque todavía no se haya aceptado; la carta y la
   validación usan el disponible real.
-- El TTL por env es global para la API; documentar en `.env` y ajustar según operación.
+- El TTL se edita en `/configuracion` (0 desactiva) y se aplica por local; cada local sin fila de
+  configuración usa 30 minutos por defecto.

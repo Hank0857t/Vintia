@@ -181,7 +181,7 @@ export function UsersPage(): React.JSX.Element {
       ) : null}
 
       {usersQuery.data && usersQuery.data.items.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="users-list">
           <table className={tableClass}>
             <thead>
               <tr>

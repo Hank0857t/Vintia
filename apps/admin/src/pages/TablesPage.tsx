@@ -430,7 +430,11 @@ export function TablesPage(): React.JSX.Element {
             </div>
           </section>
 
-          <section className="flex flex-wrap items-center gap-3" aria-label="Resumen y búsqueda">
+          <section
+            className="flex flex-wrap items-center gap-3"
+            aria-label="Resumen y búsqueda"
+            data-tour="tables-filters"
+          >
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               {stats.map((stat) => {
                 const active = statusFilter === stat.key;
@@ -495,7 +499,10 @@ export function TablesPage(): React.JSX.Element {
               </Button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+            <div
+        className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"
+        data-tour="tables-grid"
+      >
               {visibleTables.map((table) => {
                 const tone = tableTone(table);
                 const total = tableTotal(table);

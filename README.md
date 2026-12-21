@@ -317,14 +317,21 @@ cliente se une y envía el pedido automáticamente. La app del cliente usa tema 
 color del local como acento. Ver ADR-016.
 
 **Hito 3 — Endurecimiento y despliegue (2026-12-21):** triggers de inmutabilidad en BD para
-`ActivityLog`, `InventoryMovement` y `CashMovement` (migración `20261221000004_db_immutability`),
-asistencia MVP sin PIN/geo con cierre de respaldo sin turno y permiso `asistencia.qr_pantalla`,
-reserva blanda de stock y vencimiento automático de pedidos activos
-(`PENDING_ORDER_TTL_MINUTES`), pagos parciales que permiten operar mientras el total cubra lo
-pagado, prueba e2e API del flujo completo, CI en GitHub Actions y runbook/plantillas de despliegue
-VPS en `deploy/`. Ver ADR-017 a ADR-020.
+`ActivityLog`, `InventoryMovement`, `CashMovement` y `Payment`
+(`20261221000004_db_immutability` y `20261221000005_payment_immutable`), asistencia MVP sin
+PIN/geo con cierre de respaldo sin turno y permiso `asistencia.qr_pantalla`, reserva blanda de
+stock y vencimiento automático de pedidos activos por local
+(`LocalSettings.pendingOrderTtlMinutes`, migración `20261221000006_local_pending_order_ttl`),
+pagos parciales que permiten operar mientras el total cubra lo pagado, prueba e2e API del flujo
+completo, CI en GitHub Actions y runbook/plantillas de despliegue VPS en `deploy/`. Ver ADR-017
+a ADR-020.
 
-**Pendiente:** guías del Módulo 12 (recorridos con `driver.js`, progreso y Centro de ayuda) y
-pulido UX/PWA; fotos de producto si se confirma; despliegue real en VPS con dominio/accesos.
+**Guías del Módulo 12 y cierre de caja (2026-12-21):** guías paso a paso por ruta con `driver.js`
+(auto en la primera visita según permisos/rutas, botón «?» con Centro de ayuda y progreso
+`/api/guias/progreso` solo con JWT del personal; ADR-022) y cierre de caja bloqueado mientras haya
+mesas abiertas (ADR-021). Ver también `docs/estado-proyecto.md`.
+
+**Pendiente:** ayuda mínima en la app del cliente, fotos de producto si se confirma y despliegue
+real en VPS con dominio/accesos.
 Configura `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` en `.env` para Web Push real
 (HTTPS + PWA instalada; iOS 16.4+ requiere añadir a pantalla de inicio).

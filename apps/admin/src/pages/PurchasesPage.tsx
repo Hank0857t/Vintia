@@ -173,7 +173,7 @@ export function PurchasesPage(): React.JSX.Element {
         <EmptyState title="Sin compras registradas" description="Registra la primera compra para cargar stock." />
       ) : null}
       {purchases.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="purchases-list">
           <table className={tableClass}>
             <thead>
               <tr>

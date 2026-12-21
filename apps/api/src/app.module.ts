@@ -10,6 +10,7 @@ import { AuthModule } from './auth/auth.module';
 import { CashModule } from './cash/cash.module';
 import { ConfigurationModule } from './configuration/configuration.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { GuidesModule } from './guides/guides.module';
 import { HistoryModule } from './history/history.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
@@ -55,6 +56,7 @@ import { UsersModule } from './users/users.module';
     HistoryModule,
     DashboardModule,
     ConfigurationModule,
+    GuidesModule,
   ],
   controllers: [HealthController],
   providers: [

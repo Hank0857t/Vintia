@@ -394,6 +394,17 @@ export class CashService {
       });
       if (!register) throw new NotFoundException('La caja no existe.');
 
+      const openTables = await tx.tableSession.count({
+        where: { branchId: actor.branchId, closedAt: null },
+      });
+      if (openTables > 0) {
+        throw new ConflictException(
+          `No se puede cerrar la caja mientras haya mesas abiertas (${openTables} ${
+            openTables === 1 ? 'mesa' : 'mesas'
+          }). Cierra las mesas primero.`,
+        );
+      }
+
       const totals = await this.computeTotals(tx, register.id, register.initialAmount);
       const countedAmount = roundMoney(dec(input.countedAmount));
       const difference = roundMoney(countedAmount.minus(totals.expected));

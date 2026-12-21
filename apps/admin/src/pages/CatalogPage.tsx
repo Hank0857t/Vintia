@@ -192,7 +192,7 @@ export function CatalogPage(): React.JSX.Element {
         title="Catálogo"
         subtitle="Categorías, marcas y proveedores del catálogo global."
       />
-      <div className="grid gap-4 xl:grid-cols-3">
+      <div className="grid gap-4 xl:grid-cols-3" data-tour="catalog-content">
         <CatalogPanel
           title="Categorías"
           endpoint="categorias"

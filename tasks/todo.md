@@ -32,3 +32,8 @@
 - [x] T8 Runbook y plantillas de despliegue VPS
 - [x] T9 ADRs y documentación
 - [x] T10 Revisión final y verificación completa
+- [x] T11 Payment en triggers de inmutabilidad (`20261221000005_payment_immutable`)
+- [x] T12 TTL de vencimiento de pedidos por local (`20261221000006_local_pending_order_ttl`) y en `/configuracion`
+- [x] T13 Bloqueo de cierre de caja con mesas abiertas (ADR-021)
+- [x] T14 Guías paso a paso por ruta con `driver.js`, Centro de ayuda y progreso JWT-only (ADR-022, EX-02)
+- [x] T15 Pruebas de guías y de cierre de caja bloqueado

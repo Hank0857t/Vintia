@@ -101,7 +101,7 @@ export function MyAttendancePage(): React.JSX.Element {
         subtitle="Marca tu entrada, descansos y salida. Solo el personal de turno recibe avisos de pedidos."
       />
 
-      <Card className="mb-5">
+      <Card className="mb-5" data-tour="my-attendance-actions">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-xs uppercase tracking-wide text-muted">Estado actual</p>
@@ -238,7 +238,7 @@ export function MyAttendancePage(): React.JSX.Element {
         <EmptyState title="Aún no tienes marcaciones" description="Cuando inicies turno aparecerán aquí." />
       ) : null}
       {canList && items.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="my-attendance-history">
           <table className={tableClass}>
             <thead>
               <tr>

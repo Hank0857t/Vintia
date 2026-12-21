@@ -257,7 +257,7 @@ export function ProductsPage(): React.JSX.Element {
         />
       ) : null}
       {products.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="products-list">
           <table className={tableClass}>
             <thead>
               <tr>

@@ -96,7 +96,10 @@ export function OrdersPage(): React.JSX.Element {
         subtitle="Bandeja de pedidos de las mesas. Se actualiza automáticamente cada pocos segundos."
       />
 
-      <div className="-mx-1 mb-4 flex gap-2 overflow-x-auto px-1 pb-1 scrollbar-thin">
+      <div
+        className="-mx-1 mb-4 flex gap-2 overflow-x-auto px-1 pb-1 scrollbar-thin"
+        data-tour="orders-filters"
+      >
         {FILTERS.map((option) => {
           const activeFilter = filter === option.key;
           return (
@@ -135,7 +138,7 @@ export function OrdersPage(): React.JSX.Element {
         />
       ) : null}
       {items.length > 0 ? (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" data-tour="orders-list">
           {items.map((item) => (
             <Card
               key={item.id}

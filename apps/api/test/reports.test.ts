@@ -869,6 +869,7 @@ test('configuración local: permisos, validación, auditoría, /me e IGV por def
   assert.deepEqual(initial.body.activeClockMethods, ['APP']);
   assert.equal(initial.body.requireOrderConfirmation, true);
   assert.equal(initial.body.autoGuidesEnabled, true);
+  assert.equal(initial.body.pendingOrderTtlMinutes, 30);
 
   const forbiddenRead = await api('/configuracion/local', {
     token: state.limitedToken,
@@ -925,6 +926,7 @@ test('configuración local: permisos, validación, auditoría, /me e IGV por def
       requireOrderConfirmation: false,
       customerCancelWindowMinutes: 5,
       pendingEscalationMinutes: 0,
+      pendingOrderTtlMinutes: 45,
       activeClockMethods: ['QR', 'APP', 'QR'],
     },
   });
@@ -934,6 +936,7 @@ test('configuración local: permisos, validación, auditoría, /me e IGV por def
   assert.equal(update.body.requireOrderConfirmation, false);
   assert.equal(update.body.customerCancelWindowMinutes, 5);
   assert.equal(update.body.pendingEscalationMinutes, 0);
+  assert.equal(update.body.pendingOrderTtlMinutes, 45);
   assert.deepEqual(update.body.activeClockMethods, ['QR', 'APP']);
 
   const audit = await prisma.activityLog.findFirst({

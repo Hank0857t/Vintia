@@ -113,12 +113,13 @@ export function Field({
 export function Card({
   className,
   children,
-}: {
-  className?: string;
-  children: ReactNode;
-}): React.JSX.Element {
+  ...props
+}: ComponentPropsWithRef<'section'>): React.JSX.Element {
   return (
-    <section className={cn('rounded-xl border border-line bg-surface p-4 sm:p-5', className)}>
+    <section
+      className={cn('rounded-xl border border-line bg-surface p-4 sm:p-5', className)}
+      {...props}
+    >
       {children}
     </section>
   );
@@ -163,14 +164,21 @@ export function PageHeader({
   actions?: ReactNode;
 }): React.JSX.Element {
   return (
-    <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
+    <header
+      data-tour="page-header"
+      className="mb-5 flex flex-wrap items-start justify-between gap-3"
+    >
       <div>
         <h1 className="font-display text-2xl font-semibold tracking-tight text-ink sm:text-[1.7rem]">
           {title}
         </h1>
         {subtitle ? <p className="mt-1 max-w-2xl text-sm text-muted">{subtitle}</p> : null}
       </div>
-      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? (
+        <div data-tour="page-actions" className="flex flex-wrap items-center gap-2">
+          {actions}
+        </div>
+      ) : null}
     </header>
   );
 }

@@ -93,9 +93,10 @@ Notas de entorno y pruebas:
   auth, roles, usuarios, turnos, asistencia, inventario, caja, mesas y pedidos). Guarda copia del
   nombre del actor y datos clave en `metadata`. Los movimientos `InventoryMovement` y
   `CashMovement` también son inmutables: se corrigen con ajuste/reversa, nunca editando.
-  La inmutabilidad de las tres tablas está reforzada en PostgreSQL con triggers
-  `BEFORE UPDATE OR DELETE` (migración `20261221000004_db_immutability`); los tests de integración
-  solo pausan esos triggers dentro de su limpieza de fixtures (`test/immutable-cleanup.ts`).
+  La inmutabilidad de las tres tablas y de `Payment` está reforzada en PostgreSQL con triggers
+  `BEFORE UPDATE OR DELETE` (migraciones `20261221000004_db_immutability` y
+  `20261221000005_payment_immutable`); los tests de integración solo pausan esos triggers dentro
+  de su limpieza de fixtures (`test/immutable-cleanup.ts`).
 - **Idempotencia**: `@Idempotent()` + cabecera obligatoria `Idempotency-Key` (8–128 chars) en
   toda escritura del personal (`POST`/`PATCH`/`PUT`/`DELETE`), excepto `login`, `refresh`
   (públicas) y `logout` (sin clave por diseño). Cualquier otra escritura nueva en
@@ -179,15 +180,18 @@ usuario). Las Skills no reemplazan `CONSTRAINTS.md`, los ADRs ni `docs/permisos.
   `apps/customer` usa paleta clara/cálida con el color del local como acento. ADR-016.
 - **Hito 3 — Endurecimiento y despliegue completado (2026-12-21):** migración
   `20261221000004_db_immutability` con triggers de inmutabilidad en `ActivityLog`,
-  `InventoryMovement` y `CashMovement` (ADR-017); asistencia MVP sin PIN/geo, cierre de respaldo
+  `InventoryMovement`, `CashMovement` y `Payment` (ADR-017); asistencia MVP sin PIN/geo, cierre de respaldo
   sin turno y permiso `asistencia.qr_pantalla` (ADR-018); reserva blanda de stock
-  (`POR_CONFIRMAR`/`PENDIENTE`) y vencimiento automático con `PENDING_ORDER_TTL_MINUTES` (ADR-019);
+  (`POR_CONFIRMAR`/`PENDIENTE`) y vencimiento automático por local con
+  `LocalSettings.pendingOrderTtlMinutes` (ADR-019);
   pagos parciales permiten agregar/anular/mover mientras el total cubra lo pagado (ADR-020);
   prueba e2e API del flujo completo; CI en `.github/workflows/ci.yml`; runbook y plantillas de
-  despliegue VPS en `deploy/` (systemd, Caddy, respaldo/restauración y rollback). Suite: 43/43.
+  despliegue VPS en `deploy/` (systemd, Caddy, respaldo/restauración y rollback). Suite: 44/44.
+  Se añadieron: cierre de caja bloqueado con mesas abiertas (ADR-021) y guías paso a paso por ruta
+  con `driver.js` y progreso `UserGuideProgress` solo con JWT del personal (ADR-022, EX-02).
   También se rediseñó el panel (`/pedidos`, `/avisos`) y se agregó el toggle sol/luna claro/oscuro
   en el panel y en la app del cliente.
 - El repositorio está en la rama `vintia-demo`; los cambios de las Fases 4, endurecimiento,
   Hito 1, Hito 2, Fase 8 y Hito 3 están sin commitear salvo que el usuario indique lo contrario.
-- **Siguiente tarea:** guías del Módulo 12 (C-08) cuando el usuario lo confirme, fotos de producto
-  (`Product.imageUrl`) si se aprueba, o despliegue real en VPS cuando proporcione dominio/accesos.
+- **Siguiente tarea:** ayuda mínima en la app del cliente, fotos de producto (`Product.imageUrl`)
+  si se aprueba, o despliegue real en VPS cuando proporcione dominio/accesos.

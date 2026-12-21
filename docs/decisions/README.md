@@ -26,6 +26,8 @@ crea un ADR nuevo que referencia y reemplaza al anterior.
 | [ADR-018](ADR-018-asistencia-mvp-sin-pin-geo.md) | Asistencia MVP sin PIN/geo y cierre de respaldo sin turno (C-13) | Accepted | 2026-12-21 |
 | [ADR-019](ADR-019-reserva-stock-vencimiento.md) | Reserva blanda de stock y vencimiento de pedidos activos (C-15) | Accepted | 2026-12-21 |
 | [ADR-020](ADR-020-pagos-parciales-reglas.md) | Pagos parciales: operar mientras el total cubra lo pagado (C-16) | Accepted | 2026-12-21 |
+| [ADR-021](ADR-021-cierre-caja-bloqueo-mesas-abiertas.md) | Bloqueo del cierre de caja con mesas abiertas | Accepted | 2026-12-21 |
+| [ADR-022](ADR-022-guias-paso-a-paso.md) | Guías paso a paso por ruta con driver.js y progreso por JWT | Accepted | 2026-12-21 |
 
 ## Cómo agregar un ADR
 

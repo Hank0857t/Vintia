@@ -157,7 +157,7 @@ export function ShiftsPage(): React.JSX.Element {
         />
       ) : null}
       {shiftsQuery.data && shiftsQuery.data.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="shifts-list">
           <table className={tableClass}>
             <thead>
               <tr>

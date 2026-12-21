@@ -11,10 +11,11 @@ movimientos de stock/caja.
 
 ## Decision
 La migración `20261221000004_db_immutability` crea la función `vintia_immutable_row()` y triggers
-`BEFORE UPDATE OR DELETE` en `ActivityLog`, `InventoryMovement` y `CashMovement`. Cualquier
-`UPDATE` o `DELETE` falla con SQLSTATE `55000` y mensaje «La tabla … es solo de inserción».
-Las correcciones se siguen haciendo con ajustes y movimientos `REVERSA`; nunca editando filas.
-`Payment` queda fuera por ahora.
+`BEFORE UPDATE OR DELETE` en `ActivityLog`, `InventoryMovement` y `CashMovement`; la migración
+`20261221000005_payment_immutable` agrega el trigger `payment_immutable` sobre `Payment`.
+Cualquier `UPDATE` o `DELETE` falla con SQLSTATE `55000` y mensaje «La tabla … es solo de
+inserción». Las correcciones se siguen haciendo con ajustes y movimientos `REVERSA`; nunca
+editando filas.
 
 Los tests de integración deshabilitan los triggers únicamente dentro de su helper de limpieza de
 fixtures (`test/immutable-cleanup.ts`, requiere el rol dueño) y los reactivan al terminar; una

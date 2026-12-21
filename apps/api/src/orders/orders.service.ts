@@ -4,7 +4,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import type {
@@ -106,7 +105,6 @@ export class OrdersService {
     private readonly activity: ActivityService,
     private readonly events: EventEmitter2,
     private readonly recipients: OrderRecipientsService,
-    private readonly config: ConfigService,
   ) {}
 
   async list(actor: AuthUser, query: ListOrdersQuery): Promise<OrderListResponse> {
@@ -1261,21 +1259,47 @@ export class OrdersService {
   /**
    * Vencimiento de pedidos activos (`POR_CONFIRMAR`/`PENDIENTE`): libera la
    * reserva blanda de stock anulando el pedido con un motivo visible y auditado.
-   * TTL configurable por `PENDING_ORDER_TTL_MINUTES` (0 desactiva el vencimiento).
+   * TTL por local en `LocalSettings.pendingOrderTtlMinutes` (0 desactiva).
    * No anula si dejaría el total de la cuenta por debajo de lo ya pagado.
    */
   async expireStaleOrders(now: Date = new Date(), branchId?: number): Promise<number> {
-    const ttlMinutes = this.pendingOrderTtlMinutes();
+    if (branchId !== undefined) {
+      const settings = await this.prisma.localSettings.findUnique({
+        where: { branchId },
+        select: { pendingOrderTtlMinutes: true },
+      });
+      return this.expireBranchStaleOrders(
+        now,
+        branchId,
+        settings?.pendingOrderTtlMinutes ?? DEFAULT_PENDING_ORDER_TTL_MINUTES,
+      );
+    }
+    const branches = await this.prisma.branch.findMany({
+      select: { id: true, settings: { select: { pendingOrderTtlMinutes: true } } },
+    });
+    let expiredCount = 0;
+    for (const branch of branches) {
+      expiredCount += await this.expireBranchStaleOrders(
+        now,
+        branch.id,
+        branch.settings?.pendingOrderTtlMinutes ?? DEFAULT_PENDING_ORDER_TTL_MINUTES,
+      );
+    }
+    return expiredCount;
+  }
+
+  private async expireBranchStaleOrders(
+    now: Date,
+    branchId: number,
+    ttlMinutes: number,
+  ): Promise<number> {
     if (ttlMinutes <= 0) return 0;
     const cutoff = new Date(now.getTime() - ttlMinutes * 60_000);
     const candidates = await this.prisma.orderItem.findMany({
       where: {
         status: { in: ['POR_CONFIRMAR', 'PENDIENTE'] },
         createdAt: { lte: cutoff },
-        session: {
-          closedAt: null,
-          ...(branchId !== undefined ? { branchId } : {}),
-        },
+        session: { closedAt: null, branchId },
       },
       select: { id: true },
       orderBy: { createdAt: 'asc' },
@@ -1355,14 +1379,6 @@ export class OrdersService {
       }
     }
     return expiredCount;
-  }
-
-  private pendingOrderTtlMinutes(): number {
-    const raw = this.config.get<string>('PENDING_ORDER_TTL_MINUTES');
-    if (raw === undefined || raw.trim() === '') return DEFAULT_PENDING_ORDER_TTL_MINUTES;
-    const parsed = Number.parseInt(raw, 10);
-    if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_PENDING_ORDER_TTL_MINUTES;
-    return parsed;
   }
 
   // ------------------------------------------------------------------

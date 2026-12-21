@@ -159,7 +159,7 @@ export function CashPage(): React.JSX.Element {
       {canView && current ? (
         current.open && register ? (
           <>
-            <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4" data-tour="cash-summary">
               <Card className="p-4">
                 <p className="text-xs text-muted">Monto inicial</p>
                 <p className="mt-1 text-xl font-semibold">S/ {register.initialAmount}</p>
@@ -198,7 +198,7 @@ export function CashPage(): React.JSX.Element {
 
             <div className="mb-5 grid gap-4 lg:grid-cols-2">
               {canMove ? (
-                <Card>
+                <Card data-tour="cash-movement-form">
                   <h2 className="mb-3 text-sm font-semibold">Registrar ingreso o egreso</h2>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Field label="Tipo">
@@ -287,7 +287,9 @@ export function CashPage(): React.JSX.Element {
               </p>
             ) : null}
 
-            <h2 className="mb-2 text-sm font-semibold">Movimientos de la caja abierta</h2>
+            <h2 className="mb-2 text-sm font-semibold" data-tour="cash-movements">
+              Movimientos de la caja abierta
+            </h2>
             {current.movements.length === 0 ? (
               <EmptyState title="Sin movimientos" description="Los cobros y movimientos manuales aparecerán aquí." />
             ) : (
@@ -298,7 +300,7 @@ export function CashPage(): React.JSX.Element {
           <div className="space-y-4">
             <EmptyState title="Caja cerrada" description="Abre la caja para registrar cobros y movimientos." />
             {canOpen ? (
-              <Card className="max-w-md">
+              <Card className="max-w-md" data-tour="cash-open-form">
                 <h2 className="mb-3 text-sm font-semibold">Abrir caja</h2>
                 <Field label="Monto inicial en efectivo (S/)" htmlFor="cash-initial">
                   <Input

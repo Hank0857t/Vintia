@@ -101,6 +101,11 @@ try {
   const ROUTE_DECORATORS = new Set(['Get', 'Post', 'Patch', 'Put', 'Delete']);
   const WRITE_DECORATORS = new Set(['Post', 'Patch', 'Put', 'Delete']);
   const AUTH_ONLY_ROUTES = new Set(['logout', 'me']);
+  // Excepción EX-02 de CONSTRAINTS.md: progreso de guías solo con JWT del personal.
+  const JWT_ONLY_ROUTE_EXCEPTIONS = new Set([
+    'guides.controller.ts:getProgress',
+    'guides.controller.ts:saveProgress',
+  ]);
   // Escrituras de AuthController que no usan Idempotency-Key por diseño.
   const AUTH_NON_IDEMPOTENT_ROUTES = new Set(['login', 'refresh', 'logout']);
   const decoratorsOf = (node) => (ts.canHaveDecorators(node) ? ts.getDecorators(node) ?? [] : []);
@@ -141,7 +146,8 @@ try {
           names.includes('RequirePermissions') ||
           names.includes('RequireAnyPermissions');
         const isAuthOnlyException = baseName === 'auth.controller.ts' && AUTH_ONLY_ROUTES.has(methodName);
-        if (!isPublic && !hasPermission && !isAuthOnlyException) {
+        const isJwtOnlyException = JWT_ONLY_ROUTE_EXCEPTIONS.has(`${baseName}:${methodName}`);
+        if (!isPublic && !hasPermission && !isAuthOnlyException && !isJwtOnlyException) {
           flag(
             'endpoint-without-permission',
             file,

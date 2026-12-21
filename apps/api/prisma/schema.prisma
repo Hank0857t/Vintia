@@ -323,6 +323,7 @@ model LocalSettings {
   requireOrderConfirmation    Boolean       @default(true)
   customerCancelWindowMinutes Int           @default(2)
   pendingEscalationMinutes    Int           @default(5)
+  pendingOrderTtlMinutes      Int           @default(30)
   autoCloseToleranceMinutes   Int           @default(15)
   activeClockMethods          ClockMethod[] @default([APP])
   geofenceRadiusMeters        Int?

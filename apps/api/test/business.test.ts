@@ -2310,35 +2310,57 @@ test('caja: el cierre final incluye los cobros y con la caja cerrada no se regis
     assert.ok(movement.payment, 'Cada ingreso de cobro debe estar ligado a su Payment');
   }
 
-  // Concurrencia: aceptar un pedido (cuenta -> caja -> stock) y cerrar caja
-  // (caja) se serializan. Nunca puede haber una VENTA confirmada con la caja ya
-  // cerrada: o la aceptación gana el lock y entra antes del cierre, o el cierre
-  // gana y la aceptación recibe 409 sin tocar stock.
-  const [acceptARes, closeRes] = await Promise.all([
-    api(`/pedidos/${pendingItemAId}/aceptar`, {
-      method: 'POST',
-      token: cashier,
-      ip: IP.cashier,
-      idem: idem('accept-pending-race'),
-    }),
-    api('/caja/cierre', {
-      method: 'POST',
-      token: cashier,
-      ip: IP.cashier,
-      idem: idem('cash-close-final'),
-      body: { countedAmount: 870.5, closingNote: 'Sobrante de 2.50' },
-    }),
-  ]);
-  assert.ok(
-    acceptARes.status === 200 || acceptARes.status === 409,
-    `Estado inesperado de la aceptación concurrente: ${describeResult(acceptARes)}`,
-  );
-  assert.equal(
-    closeRes.status,
-    200,
-    `El cierre de caja debe completarse (espera el lock de la caja): ${describeResult(closeRes)}`,
-  );
-  const closed = closeRes;
+  // Con mesas abiertas el cierre de caja se bloquea y no deja auditoría.
+  const closeWithOpenTables = await api('/caja/cierre', {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('cash-close-blocked-open-tables'),
+    body: { countedAmount: 870.5, closingNote: 'Sobrante de 2.50' },
+  });
+  expectStatus(closeWithOpenTables, 409);
+  expectMessage(closeWithOpenTables, 'mesas abiertas');
+  assert.equal(await auditCount('cash.register.closed', state.cashRegister2Id), 0);
+  const stillOpen = await api('/caja/actual', { token: cashier, ip: IP.cashier });
+  expectStatus(stillOpen, 200);
+  assert.equal(stillOpen.body.open, true);
+
+  // Al anular los pendientes y cerrar la mesa, la caja sí puede cerrarse.
+  const cancelPendingA = await api(`/pedidos/${pendingItemAId}/anular`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('cancel-pending-before-close-a'),
+    body: { reason: 'Limpieza previa al cierre de caja' },
+  });
+  expectStatus(cancelPendingA, 200);
+  const cancelPendingB = await api(`/pedidos/${pendingItemBId}/anular`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('cancel-pending-before-close-b'),
+    body: { reason: 'Limpieza previa al cierre de caja' },
+  });
+  expectStatus(cancelPendingB, 200);
+  assert.equal(await stockOf(state.product1Id), '5.000');
+  const closePendingSession = await api(`/sesiones/${pendingSessionId}/cerrar`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('session-closed-before-cash-close'),
+    body: {},
+  });
+  expectStatus(closePendingSession, 200);
+  assert.equal(closePendingSession.body.table.status, 'LIBRE');
+
+  const closed = await api('/caja/cierre', {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('cash-close-final'),
+    body: { countedAmount: 870.5, closingNote: 'Sobrante de 2.50' },
+  });
+  expectStatus(closed, 200);
   assert.equal(closed.body.status, 'CERRADA');
   assert.equal(closed.body.initialAmount, '50.00');
   assert.equal(closed.body.expectedAmount, '868.00');
@@ -2390,7 +2412,7 @@ test('caja: el cierre final incluye los cobros y con la caja cerrada no se regis
   expectStatus(afterClose, 200);
   assert.deepEqual(afterClose.body, { open: false, register: null, movements: [] });
 
-  // Con la caja cerrada no se registran movimientos, pedidos ni aceptaciones (que descuentan stock).
+  // Con la caja cerrada no se registran movimientos ni pedidos.
   const movementClosed = await api('/caja/movimientos', {
     method: 'POST',
     token: cashier,
@@ -2401,67 +2423,18 @@ test('caja: el cierre final incluye los cobros y con la caja cerrada no se regis
   expectStatus(movementClosed, 409);
   expectMessage(movementClosed, 'caja abierta');
 
-  // Resultado de la carrera: si la aceptación ganó el lock, entró antes del
-  // cierre (VENTA + stock descontado); si el cierre ganó, fue rechazada sin efectos.
-  const acceptedBeforeClose = acceptARes.status === 200;
-  if (acceptedBeforeClose) {
-    assert.equal(acceptARes.body.status, 'ACEPTADO');
-    assert.equal(await stockOf(state.product1Id), '4.000');
-    assert.equal(
-      await prisma.inventoryMovement.count({ where: { orderItemId: pendingItemAId, type: 'VENTA' } }),
-      1,
-    );
-    assert.equal(await auditCount('order.item.accepted', pendingItemAId), 1);
-  } else {
-    expectMessage(acceptARes, 'caja abierta');
-    assert.equal(await stockOf(state.product1Id), '5.000');
-    assert.equal(
-      await prisma.inventoryMovement.count({ where: { orderItemId: pendingItemAId, type: 'VENTA' } }),
-      0,
-    );
-    assert.equal(await auditCount('order.item.accepted', pendingItemAId), 0);
-  }
-
-  // Con la caja ya cerrada, aceptar el segundo ítem siempre se rechaza sin efectos.
-  const acceptWithoutCash = await api(`/pedidos/${pendingItemBId}/aceptar`, {
+  const openAfterCashClose = await api(`/mesas/${state.table1Id}/sesiones`, {
     method: 'POST',
     token: cashier,
     ip: IP.cashier,
-    idem: idem('accept-without-cash'),
+    idem: idem('session-open-without-cash'),
+    body: { accountMode: 'SHARED' },
   });
-  expectStatus(acceptWithoutCash, 409);
-  expectMessage(acceptWithoutCash, 'caja abierta');
+  expectStatus(openAfterCashClose, 201);
+  const sessionAfterCashCloseId = openAfterCashClose.body.id as number;
+  const checkAfterCashCloseId = openAfterCashClose.body.checks[0].id as number;
 
-  const pendingRow = await prisma.orderItem.findUniqueOrThrow({ where: { id: pendingItemBId } });
-  assert.equal(pendingRow.status, 'PENDIENTE', 'La aceptación rechazada no cambia el estado');
-  assert.equal(pendingRow.acceptedById, null);
-  assert.equal(
-    await stockOf(state.product1Id),
-    acceptedBeforeClose ? '4.000' : '5.000',
-    'No se descuenta stock al rechazar',
-  );
-  assert.equal(
-    await prisma.inventoryMovement.count({ where: { orderItemId: pendingItemBId, type: 'VENTA' } }),
-    0,
-  );
-  assert.equal(
-    await prisma.activityLog.count({
-      where: { branchId: state.branchId, action: 'order.item.accepted', entityId: String(pendingItemBId) },
-    }),
-    0,
-    'La aceptación rechazada no debe quedar auditada como aceptada',
-  );
-  const sessionAfterRejectedAccept = await prisma.tableSession.findUniqueOrThrow({
-    where: { id: pendingSessionId },
-    include: { checks: true },
-  });
-  assert.equal(
-    sessionAfterRejectedAccept.checks[0]?.total.toFixed(2),
-    '472.00',
-    'La cuenta conserva el total de los pedidos pendientes sin cambios',
-  );
-
-  const orderWithoutCash = await api(`/sesiones/${pendingSessionId}/pedidos`, {
+  const orderWithoutCash = await api(`/sesiones/${sessionAfterCashCloseId}/pedidos`, {
     method: 'POST',
     token: admin,
     ip: IP.admin,
@@ -2471,41 +2444,69 @@ test('caja: el cierre final incluye los cobros y con la caja cerrada no se regis
   expectStatus(orderWithoutCash, 409);
   expectMessage(orderWithoutCash, 'caja abierta');
 
-  const sessionCheckAfterRejectedOrder = await prisma.check.findFirstOrThrow({
-    where: { sessionId: pendingSessionId },
+  // Un pedido pendiente preexistente tampoco puede aceptarse con la caja cerrada.
+  const product1 = await prisma.product.findUniqueOrThrow({ where: { id: state.product1Id } });
+  const pendingWithoutCash = await prisma.orderItem.create({
+    data: {
+      sessionId: sessionAfterCashCloseId,
+      checkId: checkAfterCashCloseId,
+      productId: product1.id,
+      quantity: 1,
+      unitPrice: product1.salePrice,
+      taxRate: product1.taxRate,
+      priceIncludesIgv: product1.priceIncludesIgv,
+      taxableBase: product1.salePrice,
+      igvAmount: 0,
+      lineTotal: product1.salePrice,
+      status: 'PENDIENTE',
+      createdByUserId: state.cashierId,
+      confirmedById: state.cashierId,
+      confirmedAt: new Date(),
+    },
   });
-  assert.equal(sessionCheckAfterRejectedOrder.total.toFixed(2), '472.00');
-
-  const cancelPendingA = await api(`/pedidos/${pendingItemAId}/anular`, {
+  const acceptWithoutCash = await api(`/pedidos/${pendingWithoutCash.id}/aceptar`, {
     method: 'POST',
     token: cashier,
     ip: IP.cashier,
-    idem: idem('cancel-pending-after-close-a'),
-    body: { reason: 'Prueba de caja cerrada A' },
+    idem: idem('accept-without-cash'),
   });
-  expectStatus(cancelPendingA, 200);
-  const cancelPendingB = await api(`/pedidos/${pendingItemBId}/anular`, {
-    method: 'POST',
-    token: cashier,
-    ip: IP.cashier,
-    idem: idem('cancel-pending-after-close-b'),
-    body: { reason: 'Prueba de caja cerrada B' },
+  expectStatus(acceptWithoutCash, 409);
+  expectMessage(acceptWithoutCash, 'caja abierta');
+  const pendingRow = await prisma.orderItem.findUniqueOrThrow({
+    where: { id: pendingWithoutCash.id },
   });
-  expectStatus(cancelPendingB, 200);
+  assert.equal(pendingRow.status, 'PENDIENTE', 'La aceptación rechazada no cambia el estado');
+  assert.equal(pendingRow.acceptedById, null);
+  assert.equal(await stockOf(state.product1Id), '5.000');
   assert.equal(
-    await stockOf(state.product1Id),
-    '5.000',
-    'Anular devuelve el stock si la aceptación había ganado la carrera',
+    await prisma.inventoryMovement.count({ where: { orderItemId: pendingWithoutCash.id, type: 'VENTA' } }),
+    0,
   );
-  const closePendingSession = await api(`/sesiones/${pendingSessionId}/cerrar`, {
+  assert.equal(
+    await prisma.activityLog.count({
+      where: { branchId: state.branchId, action: 'order.item.accepted', entityId: String(pendingWithoutCash.id) },
+    }),
+    0,
+  );
+
+  // Limpieza: anular el pendiente y cerrar la sesión de prueba.
+  const cancelWithoutCash = await api(`/pedidos/${pendingWithoutCash.id}/anular`, {
     method: 'POST',
     token: cashier,
     ip: IP.cashier,
-    idem: idem('session-closed-cash-close'),
+    idem: idem('cancel-without-cash'),
+    body: { reason: 'Prueba de caja cerrada' },
+  });
+  expectStatus(cancelWithoutCash, 200);
+  const closeSessionAfterCash = await api(`/sesiones/${sessionAfterCashCloseId}/cerrar`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('session-close-after-cash'),
     body: {},
   });
-  expectStatus(closePendingSession, 200);
-  assert.equal(closePendingSession.body.table.status, 'LIBRE');
+  expectStatus(closeSessionAfterCash, 200);
+  assert.equal(closeSessionAfterCash.body.table.status, 'LIBRE');
 });
 
 // =====================================================================

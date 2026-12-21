@@ -34,7 +34,7 @@ export function AdjustmentsPage(): React.JSX.Element {
         <EmptyState title="Sin ajustes registrados" description="Las mermas y correcciones de stock aparecerán aquí." />
       ) : null}
       {items.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="adjustments-list">
           <table className={tableClass}>
             <thead>
               <tr>

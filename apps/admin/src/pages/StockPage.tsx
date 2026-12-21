@@ -87,7 +87,7 @@ export function StockPage(): React.JSX.Element {
       />
 
       {can(PERMISSIONS.inventario.ajustes.crear) ? (
-        <Card className="mb-5">
+        <Card className="mb-5" data-tour="stock-quick-adjust">
           <h2 className="mb-3 text-sm font-semibold">Ajuste rápido de stock</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
             <Field label="Producto" className="lg:col-span-2">
@@ -165,7 +165,7 @@ export function StockPage(): React.JSX.Element {
         <EmptyState title="Sin resultados" description="No hay productos que coincidan con el filtro." />
       ) : null}
       {items.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="stock-list">
           <table className={tableClass}>
             <thead>
               <tr>

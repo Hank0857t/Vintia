@@ -47,7 +47,8 @@ motivo. Las excepciones van en la tabla `Exceptions` con dueño y fecha de expir
   `ActivityService.record(entry, tx)` dentro de la misma transacción que el cambio. `ActivityLog`,
   `InventoryMovement` y `CashMovement` son solo de inserción; se corrigen con movimiento de
   ajuste/reversa, nunca editando. Desde Hito 3 la base de datos lo garantiza con triggers
-  `BEFORE UPDATE OR DELETE` (migración `20261221000004_db_immutability`).
+  `BEFORE UPDATE OR DELETE` (`20261221000004_db_immutability` y `20261221000005_payment_immutable`
+  también sobre `Payment`).
 - **`CONSTRAINTS.md` no se debilita para hacer pasar un cambio**: no bajar umbrales, no quitar
   reglas del floor, no agregar excepciones sin dueño y fecha, no silenciar checkers. Subir el
   estándar es silencioso; bajarlo debe ser visible en revisión.
@@ -60,7 +61,7 @@ motivo. Las excepciones van en la tabla `Exceptions` con dueño y fecha de expir
 | Floor & architecture | Zero findings: no suppressions, no `any` in production, no stubs, every staff route with `@RequirePermissions`, every staff write with `@Idempotent`, no `Float` in schema, no skipped tests | `pnpm check:constraints` (`node scripts/check-constraints.mjs`) | Every edit / task end |
 | Prisma schema | `prisma validate` passes with zero errors | `pnpm prisma:validate` | Every edit / schema change |
 | Build | API compiles with zero errors | `pnpm --filter @vintia/api build` | Task end |
-| Integration tests | All tests pass; current baseline is 43 tests (5 unit request-meta/trust-proxy + 11 audit + 8 business + 8 Hito 2/solicitud de apertura/C-15 + 6 Fase 8/configuración/marca + 4 Hito 3/C-11/C-13/C-16 + 1 e2e) and the count must not fall | `pnpm --filter @vintia/api test` | Task end (API running + seeded DB) |
+| Integration tests | All tests pass; current baseline is 44 tests (5 unit request-meta/trust-proxy + 11 audit + 8 business + 8 Hito 2/solicitud de apertura/C-15 + 6 Fase 8/configuración/marca + 5 Hito 3/C-11/C-13/C-16/guías + 1 e2e) and the count must not fall | `pnpm --filter @vintia/api test` | Task end (API running + seeded DB) |
 
 `pnpm check:fast` agrupa `pnpm typecheck`, `pnpm check:constraints` y `pnpm prisma:validate`.
 Todos los checks anteriores corren hoy sobre este repositorio. `tsc`, Prisma y las pruebas de
@@ -81,7 +82,7 @@ Decisiones de umbral (por qué estos números):
 
 | Metric | Today | Direction |
 |---|---|---|
-| Test suite | 43 tests passing (5 unit request-meta/trust-proxy + 11 audit + 8 business + 8 Hito 2/solicitud de apertura/C-15 + 6 Fase 8/configuración/marca + 4 Hito 3/C-11/C-13/C-16 + 1 e2e); tests not in `tsc --noEmit` | Count must not fall; include tests in typecheck |
+| Test suite | 44 tests passing (5 unit request-meta/trust-proxy + 11 audit + 8 business + 8 Hito 2/solicitud de apertura/C-15 + 6 Fase 8/configuración/marca + 5 Hito 3/C-11/C-13/C-16/guías + 1 e2e); tests not in `tsc --noEmit` | Count must not fall; include tests in typecheck |
 | Coverage | No coverage tool installed; critical rules covered by integration suite | Measure before setting a threshold (default ≥ 80 % changed lines) |
 | Lint | No ESLint/Biome config; `tsc` strict + `check:constraints` are the current gate | Add only with user approval; no new suppression comments |
 | CI | Workflow `.github/workflows/ci.yml` (PostgreSQL 16, migraciones, seed, `check:fast`, builds y suite de integración) | Debe quedar verde en cada push/PR |
@@ -93,6 +94,7 @@ Decisiones de umbral (por qué estos números):
 | ID | Rule | Path | Reason | Owner | Expires |
 |----|------|------|--------|-------|---------|
 | EX-01 | Sin `@RequirePermissions` (público) | `apps/api/src/public/public.controller.ts` (`/api/publico/*`) | App del cliente por QR sin login del personal; usa `@Public()` + `GuestAuthGuard` y rate limiting | Arquitectura Vintia | 2027-06-30 (revisar en Fase 8) |
+| EX-02 | Sin `@RequirePermissions` (solo JWT del personal) | `apps/api/src/guides/guides.controller.ts` (`GET/PUT /api/guias/progreso`) | Cada empleado guarda su propio progreso de guías; el servicio filtra por `actor.id` y la escritura es `@Idempotent()` | Arquitectura Vintia | 2027-06-30 |
 
 ## Reglas de negocio que complementan el piso
 
@@ -100,15 +102,15 @@ Decisiones de umbral (por qué estos números):
   (resuelto por `JwtAuthGuard` desde `X-Branch-Id` o el local por defecto del usuario) y filtra
   por `branchId` en tablas propias del local (`StockLevel`, `CashRegister`, `Table`, etc.).
 - **Caja**: solo una caja `ABIERTA` por local (lock asesor por local al abrir); abrir exige
-  `Attendance` `OPEN` del actor; con caja cerrada no se aceptan movimientos, pedidos,
-  aceptaciones ni cobros; el efectivo esperado del cierre es
+  `Attendance` `OPEN` del actor; **el cierre se bloquea con `409` si hay mesas/sesiones abiertas**
+  (ADR-021); con caja cerrada no se aceptan movimientos, pedidos, aceptaciones ni cobros; el efectivo esperado del cierre es
   `inicial + ingresos manuales + cobros EFECTIVO − egresos` (los cobros no efectivo se reportan
   por medio en `byPaymentMethod`); el cierre guarda `esperado`, `contado` y
   `diferencia = contado − esperado`.
 - **Pedidos**: precio y totales se calculan en el servidor; creación y aceptación exigen caja
   abierta (con lock de la caja); la creación valida stock disponible = físico − reserva blanda de
   pedidos `POR_CONFIRMAR`/`PENDIENTE` bajo lock de stock; los activos vencen según
-  `PENDING_ORDER_TTL_MINUTES` y se anulan liberando la reserva; el stock físico se descuenta al
+  `LocalSettings.pendingOrderTtlMinutes` (0 desactiva) y se anulan liberando la reserva; el stock físico se descuenta al
   aceptar (atómico); entrega única; liberar/anular revierten stock con `REVERSA`; un pedido
   entregado no se anula directamente ni se entrega dos veces.
 - **Pagos parciales**: en cuentas con pagos se puede agregar, anular o mover ítems mientras el

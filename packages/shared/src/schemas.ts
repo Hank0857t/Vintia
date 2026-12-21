@@ -5,6 +5,7 @@ import {
   AttendanceStatus,
   CashMovementType,
   ClockMethod,
+  GuideStatus,
   InventoryMovementType,
   OrderItemStatus,
   PaymentMethod,
@@ -843,6 +844,12 @@ export const updateLocalSettingsSchema = z
       .min(0, 'Usa 0 para desactivar el escalamiento.')
       .max(1440, 'Máximo 1440 minutos.')
       .optional(),
+    pendingOrderTtlMinutes: z
+      .number()
+      .int('Usa un número entero de minutos.')
+      .min(0, 'Usa 0 para desactivar el vencimiento de pedidos.')
+      .max(1440, 'Máximo 1440 minutos.')
+      .optional(),
     autoCloseToleranceMinutes: z
       .number()
       .int('Usa un número entero de minutos.')
@@ -950,3 +957,17 @@ export const dashboardTopProductsQuerySchema = z
     message: 'La fecha "desde" no puede ser posterior a la fecha "hasta".',
   });
 export type DashboardTopProductsQuery = z.infer<typeof dashboardTopProductsQuerySchema>;
+
+// ---------- Guías (Módulo 12) ----------
+
+export const guideProgressInputSchema = z.object({
+  guideId: z
+    .string()
+    .trim()
+    .min(1, 'El identificador de la guía es obligatorio.')
+    .max(100, 'Identificador de guía demasiado largo.')
+    .regex(/^[a-z0-9-]+$/, 'Usa solo minúsculas, números y guiones.'),
+  version: z.number().int().positive('La versión debe ser un entero positivo.'),
+  status: z.enum([GuideStatus.COMPLETED, GuideStatus.SKIPPED]),
+});
+export type GuideProgressInput = z.infer<typeof guideProgressInputSchema>;

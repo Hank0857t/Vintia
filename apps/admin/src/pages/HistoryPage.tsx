@@ -182,7 +182,7 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
         }
       />
 
-      <Card className="mb-5">
+      <Card className="mb-5" data-tour="history-filters">
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -355,7 +355,7 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
       ) : null}
 
       {items.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="history-list">
           <table className={tableClass}>
             <thead>
               <tr>

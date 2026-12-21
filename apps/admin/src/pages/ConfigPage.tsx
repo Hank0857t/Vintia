@@ -31,6 +31,7 @@ interface ConfigForm {
   customerCancelWindowMinutes: string;
   blockQrOrdersWithoutStaff: boolean;
   pendingEscalationMinutes: string;
+  pendingOrderTtlMinutes: string;
   autoCloseToleranceMinutes: string;
   attendanceQrRotationSeconds: string;
   activeClockMethods: ClockMethod[];
@@ -56,6 +57,7 @@ function toForm(settings: LocalSettingsResponse): ConfigForm {
     customerCancelWindowMinutes: String(settings.customerCancelWindowMinutes),
     blockQrOrdersWithoutStaff: settings.blockQrOrdersWithoutStaff,
     pendingEscalationMinutes: String(settings.pendingEscalationMinutes),
+    pendingOrderTtlMinutes: String(settings.pendingOrderTtlMinutes),
     autoCloseToleranceMinutes: String(settings.autoCloseToleranceMinutes),
     attendanceQrRotationSeconds: String(settings.attendanceQrRotationSeconds),
     activeClockMethods: settings.activeClockMethods,
@@ -124,6 +126,7 @@ function ConfigForm({
       const taxRate = Number(form.taxRate);
       const cancelWindow = Number(form.customerCancelWindowMinutes);
       const escalation = Number(form.pendingEscalationMinutes);
+      const orderTtl = Number(form.pendingOrderTtlMinutes);
       const tolerance = Number(form.autoCloseToleranceMinutes);
       const rotation = Number(form.attendanceQrRotationSeconds);
       if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
@@ -134,6 +137,9 @@ function ConfigForm({
       }
       if (!Number.isInteger(escalation) || escalation < 0 || escalation > 1440) {
         throw new Error('El escalamiento debe ser un entero entre 0 y 1440 minutos.');
+      }
+      if (!Number.isInteger(orderTtl) || orderTtl < 0 || orderTtl > 1440) {
+        throw new Error('El vencimiento de pedidos debe ser un entero entre 0 y 1440 minutos.');
       }
       if (!Number.isInteger(tolerance) || tolerance < 0 || tolerance > 240) {
         throw new Error('La tolerancia de cierre debe ser un entero entre 0 y 240 minutos.');
@@ -159,6 +165,7 @@ function ConfigForm({
           customerCancelWindowMinutes: cancelWindow,
           blockQrOrdersWithoutStaff: form.blockQrOrdersWithoutStaff,
           pendingEscalationMinutes: escalation,
+          pendingOrderTtlMinutes: orderTtl,
           autoCloseToleranceMinutes: tolerance,
           attendanceQrRotationSeconds: rotation,
           activeClockMethods: form.activeClockMethods,
@@ -177,6 +184,7 @@ function ConfigForm({
   return (
     <form
       className="space-y-5"
+      data-tour="config-form"
       onSubmit={(event) => {
         event.preventDefault();
         saveMutation.mutate();
@@ -380,6 +388,20 @@ function ConfigForm({
                 />
                 <p className="text-xs text-muted">0 desactiva el aviso de escalamiento.</p>
               </Field>
+              <Field label="Vencimiento de pedidos (min)" htmlFor="cfg-order-ttl">
+                <Input
+                  id="cfg-order-ttl"
+                  type="number"
+                  min="0"
+                  max="1440"
+                  step="1"
+                  value={form.pendingOrderTtlMinutes}
+                  onChange={(event) => update('pendingOrderTtlMinutes', event.target.value)}
+                />
+                <p className="text-xs text-muted">
+                  0 desactiva la anulación automática de pedidos pendientes.
+                </p>
+              </Field>
             </div>
           </div>
         </Card>
@@ -482,7 +504,7 @@ function ConfigForm({
         </p>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2" data-tour="config-save">
         <Button type="submit" loading={saveMutation.isPending}>
           <Save className="h-4 w-4" aria-hidden="true" />
           Guardar configuración

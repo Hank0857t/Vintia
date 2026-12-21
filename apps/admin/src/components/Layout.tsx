@@ -13,7 +13,10 @@ import type { OrderListResponse } from '../lib/types';
 import { appRoutes, navGroups, routeAllowed } from '../routes.config';
 import { cn } from '../lib/cn';
 import { Button } from './ui';
+import { GuideHelp } from './GuideHelp';
+import { GuideHost } from './GuideHost';
 import { ThemeToggle } from './ThemeToggle';
+import { useGuidesStore } from '../lib/guides-store';
 
 interface NotificationPayload {
   title: string;
@@ -147,6 +150,7 @@ export function Layout(): React.JSX.Element {
     setLoggingOut(true);
     try {
       await logout();
+      useGuidesStore.getState().reset();
       toast.success('Sesión cerrada');
       navigate('/login', { replace: true });
     } finally {
@@ -330,6 +334,8 @@ export function Layout(): React.JSX.Element {
           <Outlet />
         </main>
       </div>
+      <GuideHost />
+      <GuideHelp />
     </div>
   );
 }

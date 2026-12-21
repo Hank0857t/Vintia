@@ -69,7 +69,6 @@ jobs:
           ADMIN_APP_URL=http://localhost:5173
           CUSTOMER_APP_URL=http://localhost:5174
           PUBLIC_APP_URL=http://localhost:5174
-          PENDING_ORDER_TTL_MINUTES=30
           EOF
           mkdir -p apps/api/storage/branding
 

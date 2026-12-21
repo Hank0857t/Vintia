@@ -4,8 +4,8 @@ import { OrdersService } from './orders.service';
 
 /**
  * Vencimiento de pedidos activos: cada minuto anula los pedidos `POR_CONFIRMAR`
- * y `PENDIENTE` que superaron el TTL configurado (`PENDING_ORDER_TTL_MINUTES`),
- * liberando la reserva blanda de stock.
+ * y `PENDIENTE` que superaron el TTL configurado por local
+ * (`LocalSettings.pendingOrderTtlMinutes`), liberando la reserva blanda de stock.
  */
 @Injectable()
 export class OrdersScheduler {

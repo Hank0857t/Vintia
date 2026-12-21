@@ -56,6 +56,7 @@ export interface LocalSettingsResponse {
   requireOrderConfirmation: boolean;
   customerCancelWindowMinutes: number;
   pendingEscalationMinutes: number;
+  pendingOrderTtlMinutes: number;
   autoCloseToleranceMinutes: number;
   activeClockMethods: ClockMethod[];
   blockQrOrdersWithoutStaff: boolean;

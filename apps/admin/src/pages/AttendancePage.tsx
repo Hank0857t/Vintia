@@ -56,7 +56,7 @@ export function AttendancePage(): React.JSX.Element {
         }
       />
 
-      <div className="mb-5 grid gap-4 lg:grid-cols-[1fr_320px]">
+      <div className="mb-5 grid gap-4 lg:grid-cols-[1fr_320px]" data-tour="attendance-summary">
         <div className="space-y-4">
           {data ? (
             <div className="grid grid-cols-3 gap-3">
@@ -77,7 +77,7 @@ export function AttendancePage(): React.JSX.Element {
         </div>
 
         {canSeeQr ? (
-          <Card className="border-amber-500/30 bg-amber-500/5">
+          <Card className="border-amber-500/30 bg-amber-500/5" data-tour="attendance-qr">
             <p className="text-xs uppercase tracking-wide text-amber-300">QR del local</p>
             {qrQuery.isLoading ? <LoadingBlock label="Generando código…" /> : null}
             {qrQuery.isError ? (
@@ -111,7 +111,7 @@ export function AttendancePage(): React.JSX.Element {
         />
       ) : null}
       {data && data.items.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="attendance-list">
           <table className={tableClass}>
             <thead>
               <tr>

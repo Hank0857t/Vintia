@@ -16,7 +16,7 @@ Rama de trabajo: `vintia-demo`.
 | Fase 6 — Tiempo real y notificaciones | Completada (Hito 2, 2026-12-21) | `RealtimeGateway` autenticado (personal e invitados) con salas por usuario/local/área/sesión, `NotificationService` con canales intercambiables (WebSocket + Web Push VAPID), reglas de destinatarios por asistencia/permiso/área/mesero, fallback a responsables, escalamiento con `OrderItem.escalatedAt`, bandeja con sonido/contador, `/avisos` con PWA/service worker propio, ayuda iOS y Wake Lock. |
 | Fase 7 — App del cliente por QR | Completada + tema claro cálido (2026-12-21) | `apps/customer` mobile-first PWA white-label en paleta clara/cálida: carta directa por QR con logo/nombre/color del local, alias + confirmación 18+ al enviar el primer pedido (sin PIN; ADR-015), solicitud de apertura de mesa libre con aprobación del personal (ADR-016), JWT temporal de invitado invalidado al cerrar la mesa, carta con stock/precio vigente, carrito Zustand, pedidos con confirmación `POR_CONFIRMAR`/`PENDIENTE`, cancelación con ventana, estados en vivo por WebSocket con línea de tiempo, rate limiting público e idempotencia por `guestId`. |
 | Fase 8 — Dashboard y cierre | Backend + pantallas completados (2026-12-21) | Backend de dashboard (resumen, ventas por día/semana/mes/hora/mesa, productos top, compras, caja vs pagos, stock bajo, tiempos), historial general/propio y exportación CSV segura con permisos y filtro por local; pruebas de métricas, CSV y aceptación concurrente por última unidad. Pantallas `/dashboard`, `/historial` y `/historial/mio` con filtros, gráficos CSS, paginación y exportación CSV. |
-| Hito 3 — Endurecimiento y despliegue | Completado (2026-12-21) | C-11 triggers de inmutabilidad en BD (`20261221000004_db_immutability`); C-13 asistencia MVP sin PIN/geo, cierre de respaldo sin turno y permiso `asistencia.qr_pantalla`; C-15 reserva blanda de stock y vencimiento de pedidos activos (`PENDING_ORDER_TTL_MINUTES`); C-16 pagos parciales (operar si el total cubre lo pagado); prueba e2e API del flujo completo; CI en GitHub Actions; runbook y plantillas de despliegue VPS en `deploy/` (systemd, Caddy, respaldo/restauración y rollback). |
+| Hito 3 — Endurecimiento y despliegue | Completado (2026-12-21) | C-11 triggers de inmutabilidad en BD (`20261221000004_db_immutability` + `20261221000005_payment_immutable`); C-13 asistencia MVP sin PIN/geo, cierre de respaldo sin turno y permiso `asistencia.qr_pantalla`; C-15 reserva blanda de stock y vencimiento de pedidos activos por local (`LocalSettings.pendingOrderTtlMinutes`, migración `20261221000006_local_pending_order_ttl`); C-16 pagos parciales (operar si el total cubre lo pagado); cierre de caja bloqueado con mesas abiertas (ADR-021); guías del Módulo 12 con `driver.js` y progreso JWT-only (ADR-022); prueba e2e API del flujo completo; CI en GitHub Actions; runbook y plantillas de despliegue VPS en `deploy/` (systemd, Caddy, respaldo/restauración y rollback). |
 
 ## Verificación registrada
 
@@ -24,10 +24,10 @@ Rama de trabajo: `vintia-demo`.
 - `pnpm check:fast`: OK (typecheck + constraints + prisma validate).
 - `pnpm --filter @vintia/api build`, `pnpm --filter @vintia/admin build` y
   `pnpm --filter @vintia/customer build`: OK (2026-12-21).
-- `pnpm --filter @vintia/api test`: **43/43 pruebas OK** (5 unitarias de `request-meta`/`trust-proxy`
+- `pnpm --filter @vintia/api test`: **44/44 pruebas OK** (5 unitarias de `request-meta`/`trust-proxy`
   + 11 de auditoría en `test/api.test.ts` + 8 de Fase 4 en `test/business.test.ts` + 8 del Hito 2,
   solicitud de apertura y C-15 en `test/guest.test.ts` + 6 de Fase 8/configuración/marca en
-  `test/reports.test.ts` + 4 del Hito 3 en `test/hito3.test.ts` + 1 e2e del flujo completo en
+  `test/reports.test.ts` + 5 del Hito 3 y guías en `test/hito3.test.ts` + 1 e2e del flujo completo en
   `test/e2e.test.ts`), ejecutadas con `--test-concurrency=1` contra la API levantada y base con
   seed.
 - Solicitud de apertura y cliente claro verificados en navegador (2026-12-21): mesa libre → armar
@@ -212,6 +212,9 @@ Rama de trabajo: `vintia-demo`.
    `TableOpenRequestStatus` para solicitudes de apertura desde el QR (ADR-016).
 9. `20261221000004_db_immutability` — función `vintia_immutable_row()` y triggers
    `BEFORE UPDATE OR DELETE` en `ActivityLog`, `InventoryMovement` y `CashMovement` (ADR-017).
+10. `20261221000005_payment_immutable` — trigger `BEFORE UPDATE OR DELETE` en `Payment` (ADR-017).
+11. `20261221000006_local_pending_order_ttl` — `LocalSettings.pendingOrderTtlMinutes` (TTL de
+    vencimiento de pedidos activos por local, 30 por defecto; ADR-019).
 
 ## Revisión de diseño Goldfish (2026-12-20)
 
@@ -258,10 +261,11 @@ Hallazgos y estado (detalle y evidencia en el informe; lo resuelto se marca abaj
   `settings` en `/auth/me`, `LocalSettings.taxRate` gobierna productos nuevos cuando el cuerpo no
   envía tasa (ADR-013). `geofenceRadiusMeters` se mantiene sin exponer (geolocalización fuera del
   MVP, C-13).
-- **C-11/C-13/C-15/C-16 resueltos (Hito 3, 2026-12-21):** triggers de inmutabilidad en BD y prueba
-  de rechazo (ADR-017); asistencia MVP sin PIN/geo con cierre de respaldo sin turno y permiso
-  `asistencia.qr_pantalla` (ADR-018); reserva blanda de stock + vencimiento automático de pedidos
-  activos por `PENDING_ORDER_TTL_MINUTES` (ADR-019); pagos parciales permiten agregar/anular/mover
+- **C-11/C-13/C-15/C-16 resueltos (Hito 3, 2026-12-21):** triggers de inmutabilidad en BD para
+  `ActivityLog`, `InventoryMovement`, `CashMovement` y `Payment` con prueba de rechazo (ADR-017);
+  asistencia MVP sin PIN/geo con cierre de respaldo sin turno y permiso `asistencia.qr_pantalla`
+  (ADR-018); reserva blanda de stock + vencimiento automático de pedidos activos por
+  `LocalSettings.pendingOrderTtlMinutes` (ADR-019); pagos parciales permiten agregar/anular/mover
   mientras el total no quede bajo lo pagado (ADR-020). CI (`.github/workflows/ci.yml`) y runbook
   VPS (`deploy/`) listos.
 - **C-04/C-10 resueltos (Hito 2):** pedidos QR con `POR_CONFIRMAR` → `PENDIENTE` vía
@@ -309,7 +313,10 @@ este orden:
    C-13/C-15/C-16, e2e API, CI y runbook VPS en `deploy/`.
 5. **Hito 4 — Dashboard e historial: completado (2026-12-21).** Pantallas `/dashboard`,
    `/historial` y `/historial/mio` construidas; exportación de dashboard queda opcional.
-6. **Próximo pendiente:** guías del Módulo 12 (C-08, requiere aprobar `driver.js` y contrato de
-   progreso), fotos de producto (`Product.imageUrl`) si se confirma, y despliegue real en VPS
-   cuando el usuario proporcione dominio/accesos. También queda `Payment` fuera de los triggers de
-   inmutabilidad y la reserva de stock configurable por env global (no por local).
+6. **Guías del Módulo 12 (C-08) implementadas (2026-12-21):** `driver.js` en el panel, registro
+   `apps/admin/src/guides.config.ts` con una guía por ruta visible (18 rutas), atributos `data-tour`,
+   auto-apertura en la primera visita según permisos/rutas y preferencias, Centro de ayuda con
+   botón «?», y progreso `UserGuideProgress` vía `GET/PUT /api/guias/progreso` solo con JWT del
+   personal (ADR-022, EX-02). Cierre de caja bloqueado con mesas abiertas (ADR-021).
+   Pendientes: fotos de producto (`Product.imageUrl`) si se confirma, ayuda mínima en la app del
+   cliente, y despliegue real en VPS cuando el usuario proporcione dominio/accesos.

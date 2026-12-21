@@ -299,8 +299,8 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   caja abierta (bloquea la fila de la caja para serializarse con el cierre), productos activos y
   stock disponible; el disponible es `StockLevel.quantity` − reserva blanda de pedidos
   `POR_CONFIRMAR`/`PENDIENTE` del local (locks de stock en orden ascendente, ADR-019).
-  Los pedidos activos que superan `PENDING_ORDER_TTL_MINUTES` se anulan automáticamente con
-  motivo y liberan su reserva. Copia `unitPrice`, `taxRate`, `priceIncludesIgv` y el desglose
+  Los pedidos activos que superan `LocalSettings.pendingOrderTtlMinutes` (por local, 0 desactiva)
+  se anulan automáticamente con motivo y liberan su reserva. Copia `unitPrice`, `taxRate`, `priceIncludesIgv` y el desglose
   `taxableBase`/`igvAmount`/`lineTotal` del producto (si el precio incluye IGV:
   `total = precio × cantidad`, `base = total / (1 + tasa)`, `IGV = total − base`).
   Los ítems nacen `PENDIENTE`; **aceptar** es atómico (`UPDATE ... WHERE status = 'PENDIENTE'`),
@@ -331,9 +331,10 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   `order.item.delivered`, `order.item.delivery_reverted`, `order.item.cancelled`,
   `table.session.opened`, `table.session.closed` y `check.paid`. Los consumirán las
   notificaciones/tiempo real (Fase 6) y el módulo de facturación futura.
-- **Auditoría e inmutabilidad en BD:** `ActivityLog`, `InventoryMovement` y `CashMovement` tienen
-  triggers `BEFORE UPDATE OR DELETE` (migración `20261221000004_db_immutability`, ADR-017) que
-  rechazan cualquier modificación o borrado. Todas las operaciones de la Fase 4 escriben en `ActivityLog` dentro de la misma
+- **Auditoría e inmutabilidad en BD:** `ActivityLog`, `InventoryMovement`, `CashMovement` y
+  `Payment` tienen triggers `BEFORE UPDATE OR DELETE` (migraciones
+  `20261221000004_db_immutability` y `20261221000005_payment_immutable`, ADR-017) que rechazan
+  cualquier modificación o borrado. Todas las operaciones de la Fase 4 escriben en `ActivityLog` dentro de la misma
   transacción (`category.*`, `brand.*`, `supplier.*`, `product.*`, `purchase.created`,
   `purchase.annulled`, `stock.adjusted`, `cash.register.opened`, `cash.register.closed`,
   `cash.movement.created`, `table.created`, `table.updated`, `table.deactivated`,
@@ -398,7 +399,8 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   `tradeName`, `taxId`, `fiscalAddress`, `logoUrl`, `primaryColor` (`#RRGGBB`), `taxRate`
   (texto con 2 decimales en respuesta), `requireOrderConfirmation`,
   `customerCancelWindowMinutes` (0–60), `blockQrOrdersWithoutStaff`,
-  `pendingEscalationMinutes` (0–1440), `autoCloseToleranceMinutes` (0–240),
+  `pendingEscalationMinutes` (0-1440), `pendingOrderTtlMinutes` (0-1440, 0 desactiva el
+  vencimiento de pedidos activos), `autoCloseToleranceMinutes` (0-240),
   `attendanceQrRotationSeconds` (5–300), `activeClockMethods` (`APP`/`QR`/`MANUAL`, al menos uno)
   y `autoGuidesEnabled`. `currency` y `geofenceRadiusMeters` no se editan.
 - `POST /api/configuracion/local/logo` (idempotente) sube el logo del local como `dataUrl`
@@ -416,3 +418,9 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   en `GET /api/mesas/:id/qr/imagen`. Ver ADR-014 y ADR-015.
 - Al crear un producto, `taxRate` es opcional en el cuerpo: si se omite se usa
   `LocalSettings.taxRate` del local (respaldo 18). Ver ADR-013.
+- **Cierre de caja (ADR-021):** `POST /api/caja/cierre` responde `409` si el local tiene mesas o
+  sesiones abiertas (`TableSession.closedAt = null`); primero deben cerrarse las mesas.
+- **Guías del panel (Módulo 12, ADR-022):** `GET /api/guias/progreso` y
+  `PUT /api/guias/progreso` (`{ guideId, version, status }`, idempotente) leen y guardan solo el
+  progreso `UserGuideProgress` del usuario autenticado. Solo exigen JWT del personal
+  (excepción EX-02); las guías visibles se filtran en el frontend por los permisos de las rutas.

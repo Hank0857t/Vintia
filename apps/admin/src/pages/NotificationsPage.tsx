@@ -213,7 +213,7 @@ export function NotificationsPage(): React.JSX.Element {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start justify-between gap-3" data-tour="notifications-device">
             <div>
               <h2 className="font-display flex items-center gap-2 text-lg font-semibold text-ink">
                 <Bell className="h-4 w-4 text-accent" aria-hidden="true" />
@@ -286,7 +286,10 @@ export function NotificationsPage(): React.JSX.Element {
             <Volume2 className="h-4 w-4 text-accent" aria-hidden="true" />
             Sonido y monitor fijo
           </h2>
-          <label className="mt-4 flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-sm">
+          <label
+            className="mt-4 flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-sm"
+            data-tour="notifications-sound"
+          >
             <span>
               <span className="font-medium">Sonido al recibir pedidos</span>
               <span className="block text-xs text-muted">Campana corta en este navegador.</span>

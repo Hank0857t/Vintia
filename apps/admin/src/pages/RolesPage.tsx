@@ -202,7 +202,7 @@ export function RolesPage(): React.JSX.Element {
       ) : null}
 
       {rolesQuery.data && rolesQuery.data.length > 0 ? (
-        <Card className="overflow-x-auto p-0">
+        <Card className="overflow-x-auto p-0" data-tour="roles-list">
           <table className={tableClass}>
             <thead>
               <tr>

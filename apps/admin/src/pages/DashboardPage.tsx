@@ -193,7 +193,7 @@ export function DashboardPage(): React.JSX.Element {
         }
       />
 
-      <Card className="mb-5">
+      <Card className="mb-5" data-tour="dashboard-filters">
         <div className="flex flex-wrap items-end gap-3">
           <div>
             <label htmlFor="dash-from" className="mb-1 block text-xs font-medium text-muted">
@@ -242,7 +242,7 @@ export function DashboardPage(): React.JSX.Element {
 
       {data ? (
         <>
-          <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3" data-tour="dashboard-kpis">
             <StatCard
               label="Ventas"
               value={`S/ ${data.summary.salesTotal}`}

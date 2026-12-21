@@ -9,7 +9,7 @@ import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { PrismaClient, type Prisma } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { PERMISSIONS } from '@vintia/shared';
 import { withoutImmutableGuards } from './immutable-cleanup';
 import { ActivityService } from '../src/activity/activity.service';
@@ -330,6 +330,27 @@ test('C-11: triggers rechazan UPDATE y DELETE en ActivityLog, InventoryMovement 
     where: { branchId: state.branchId },
   });
   const cash = await prisma.cashMovement.findFirstOrThrow({ where: { branchId: state.branchId } });
+  const cashRegister = await prisma.cashRegister.findFirstOrThrow({
+    where: { branchId: state.branchId, status: 'ABIERTA' },
+  });
+  const paymentCheck = await prisma.check.create({
+    data: {
+      sessionId: state.sessionId,
+      label: 'Cuenta C-11',
+      status: 'ABIERTA',
+      total: new Prisma.Decimal(0),
+    },
+  });
+  const payment = await prisma.payment.create({
+    data: {
+      branchId: state.branchId,
+      checkId: paymentCheck.id,
+      cashRegisterId: cashRegister.id,
+      method: 'EFECTIVO',
+      amount: new Prisma.Decimal(1),
+      createdById: state.staffId,
+    },
+  });
 
   await assert.rejects(
     prisma.$executeRawUnsafe(
@@ -359,6 +380,16 @@ test('C-11: triggers rechazan UPDATE y DELETE en ActivityLog, InventoryMovement 
   );
   await assert.rejects(
     prisma.$executeRawUnsafe(`DELETE FROM "CashMovement" WHERE "id" = ${cash.id}`),
+    /solo de inserción/,
+  );
+  await assert.rejects(
+    prisma.$executeRawUnsafe(
+      `UPDATE "Payment" SET "reference" = 'alterado' WHERE "id" = ${payment.id}`,
+    ),
+    /solo de inserción/,
+  );
+  await assert.rejects(
+    prisma.$executeRawUnsafe(`DELETE FROM "Payment" WHERE "id" = ${payment.id}`),
     /solo de inserción/,
   );
 
@@ -428,6 +459,62 @@ test('C-13: el cierre de respaldo cierra asistencias sin turno en PENDING_REVIEW
   const metadata = audit?.metadata as { shiftId?: number | null; status?: string } | null;
   assert.equal(metadata?.shiftId, null);
   assert.equal(metadata?.status, 'PENDING_REVIEW');
+});
+
+test('guías: progreso por usuario solo con JWT del personal', async () => {
+  const opts = { token: state.verToken, branchId: state.branchId };
+  const initial = await api('/guias/progreso', opts);
+  expectStatus(initial, 200);
+  assert.deepEqual(initial.body.items, []);
+
+  const withoutIdem = await api('/guias/progreso', {
+    method: 'PUT',
+    ...opts,
+    body: { guideId: 'dashboard-inicio', version: 1, status: 'SKIPPED' },
+  });
+  expectStatus(withoutIdem, 400);
+  expectMessage(withoutIdem, 'Idempotency-Key');
+
+  const badId = await api('/guias/progreso', {
+    method: 'PUT',
+    ...opts,
+    idem: idem('guide-bad-id'),
+    body: { guideId: 'Dashboard Inicio', version: 1, status: 'SKIPPED' },
+  });
+  expectStatus(badId, 400);
+
+  const saved = await api('/guias/progreso', {
+    method: 'PUT',
+    ...opts,
+    idem: idem('guide-save-1'),
+    body: { guideId: 'dashboard-inicio', version: 1, status: 'SKIPPED' },
+  });
+  expectStatus(saved, 200);
+  assert.equal(saved.body.guideId, 'dashboard-inicio');
+  assert.equal(saved.body.version, 1);
+  assert.equal(saved.body.status, 'SKIPPED');
+
+  const list = await api('/guias/progreso', opts);
+  expectStatus(list, 200);
+  assert.equal(list.body.items.length, 1);
+
+  const updated = await api('/guias/progreso', {
+    method: 'PUT',
+    ...opts,
+    idem: idem('guide-save-2'),
+    body: { guideId: 'dashboard-inicio', version: 2, status: 'COMPLETED' },
+  });
+  expectStatus(updated, 200);
+  assert.equal(updated.body.version, 2);
+  assert.equal(updated.body.status, 'COMPLETED');
+
+  // Aislamiento: otro usuario no ve ni pisa el progreso ajeno.
+  const other = await api('/guias/progreso', {
+    token: state.qrToken,
+    branchId: state.branchId,
+  });
+  expectStatus(other, 200);
+  assert.deepEqual(other.body.items, []);
 });
 
 const ORDER_DONE_ACTIONS = [

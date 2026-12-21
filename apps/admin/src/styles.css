@@ -140,7 +140,86 @@ html:not([data-theme='dark']) {
 
 @media (prefers-reduced-motion: reduce) {
   .dialog-overlay[data-state='open'],
-  .dialog-content[data-state='open'] {
-    animation: none;
+  .dialog-content[data-state='open'],
+  .driver-popover {
+    transition: none !important;
+    animation: none !important;
   }
+}
+
+/* Guías paso a paso (driver.js) con la paleta Cava & Crema. */
+.driver-popover.vintia-tour {
+  background: var(--color-surface);
+  color: var(--color-ink);
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  padding: 16px;
+  max-width: min(340px, calc(100vw - 24px));
+  box-shadow: 0 12px 32px -18px rgba(0, 0, 0, 0.45);
+}
+
+.driver-popover.vintia-tour .driver-popover-title {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.driver-popover.vintia-tour .driver-popover-description {
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--color-muted);
+}
+
+.driver-popover.vintia-tour .driver-popover-progress-text {
+  color: var(--color-muted);
+  font-size: 0.75rem;
+}
+
+.driver-popover.vintia-tour .driver-popover-navigation-btns button {
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  border-radius: 10px;
+  padding: 8px 12px;
+  text-shadow: none;
+  border: 1px solid var(--color-line);
+}
+
+.driver-popover.vintia-tour .driver-popover-next-btn,
+.driver-popover.vintia-tour .driver-popover-next-btn:hover {
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  border-color: transparent;
+}
+
+.driver-popover.vintia-tour .driver-popover-prev-btn,
+.driver-popover.vintia-tour .driver-popover-prev-btn:hover {
+  background: var(--color-panel);
+  color: var(--color-ink);
+}
+
+.driver-popover.vintia-tour .driver-popover-close-btn {
+  color: var(--color-muted);
+}
+
+.driver-popover.vintia-tour .driver-popover-arrow {
+  border-color: var(--color-surface);
+}
+
+.driver-popover.vintia-tour .driver-popover-arrow-side-left {
+  border-left-color: var(--color-surface);
+}
+
+.driver-popover.vintia-tour .driver-popover-arrow-side-right {
+  border-right-color: var(--color-surface);
+}
+
+.driver-popover.vintia-tour .driver-popover-arrow-side-top {
+  border-top-color: var(--color-surface);
+}
+
+.driver-popover.vintia-tour .driver-popover-arrow-side-bottom {
+  border-bottom-color: var(--color-surface);
 }
