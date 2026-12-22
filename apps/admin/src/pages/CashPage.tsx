@@ -637,12 +637,12 @@ export function CashPage(): React.JSX.Element {
                   <option value="">Todas</option>
                   {register ? (
                     <option value={String(register.id)}>
-                      Caja abierta #{register.id}
+                      Caja abierta N.° {register.id}
                     </option>
                   ) : null}
                   {historyRegister &&
                   !(register && String(register.id) === historyRegister) ? (
-                    <option value={historyRegister}>Caja #{historyRegister}</option>
+                    <option value={historyRegister}>Caja N.° {historyRegister}</option>
                   ) : null}
                 </Select>
               </div>
@@ -787,7 +787,7 @@ function MovementList({
                 ) : null}
                 {showRegister ? (
                   <span className="font-mono text-[10px] text-muted">
-                    Caja #{movement.cashRegisterId}
+                    Caja N.° {movement.cashRegisterId}
                   </span>
                 ) : null}
               </div>

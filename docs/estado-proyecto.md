@@ -1,6 +1,6 @@
 # Estado del proyecto Vintia
 
-Última actualización: 2026-12-21.
+Última actualización: 2026-12-22.
 Rama de trabajo: `vintia-demo`.
 
 ## Fases
@@ -12,7 +12,7 @@ Rama de trabajo: `vintia-demo`.
 | Fase 3 — Backend núcleo | Completada | Auth (JWT corto + refresh rotativo), usuarios, roles/permisos (guard + caché + `permissions.updated`), idempotencia, turnos y asistencia (QR rotativo, cierre automático, reporte y CSV). |
 | Endurecimiento de auditoría (Ponytail) | Completada | 15 hallazgos corregidos + migración `20261220000001_audit_hardening` (`User.tokensValidAfter`, índice único funcional `Role_name_lower_key`). Ver README, sección «Endurecimiento (auditoría)». |
 | Fase 4 — Backend de negocio | Completada | Inventario (catálogo, productos, compras, stock, ajustes, precio histórico), caja (apertura, movimientos, cierre, cobros), mesas/sesiones/cuentas (QR, PIN, `SHARED`/`SPLIT`, dividir, mover ítems, cobrar) y pedidos (registro, aceptación atómica, preparación, listo, entrega única, reversión, liberar, reasignar, anular y reversas). Todo con `ActivityLog` transaccional e idempotencia. |
-| Fase 5 — Frontend del panel | Hito 1 + dashboard/historial/configuración (2026-12-21) | Panel mínimo usable en `apps/admin`: login, layout responsive, `ProtectedRoute`, menú filtrado por permisos, roles con árbol, usuarios, asistencia/turnos, inventario (catálogo, productos, stock/ajustes, compras), caja, mesas/sesiones/cuentas/pedidos/cobro/cierre, dashboard (`/dashboard`), historial general/propio (`/historial`, `/historial/mio`) con exportación CSV y configuración del local (`/configuracion`). Tokens en memoria + refresh single-flight, `Idempotency-Key` por escritura. Pendientes: guías del Módulo 12 y pulido UX/PWA. |
+| Fase 5 — Frontend del panel | Hito 1 + dashboard/historial/configuración (2026-12-21) | Panel mínimo usable en `apps/admin`: login, layout responsive, `ProtectedRoute`, menú filtrado por permisos, roles con árbol, usuarios, asistencia/turnos, inventario (catálogo, productos, stock/ajustes, compras), caja, mesas/sesiones/cuentas/pedidos/cobro/cierre, dashboard (`/dashboard`), historial general/propio (`/historial`, `/historial/mio`) con exportación CSV y configuración del local (`/configuracion`). Sesión persistente en el dispositivo con cierre por inactividad a los 3 días (ADR-023) + refresh single-flight, `Idempotency-Key` por escritura. Pendientes: guías del Módulo 12 y pulido UX/PWA. |
 | Fase 6 — Tiempo real y notificaciones | Completada (Hito 2, 2026-12-21) | `RealtimeGateway` autenticado (personal e invitados) con salas por usuario/local/área/sesión, `NotificationService` con canales intercambiables (WebSocket + Web Push VAPID), reglas de destinatarios por asistencia/permiso/área/mesero, fallback a responsables, escalamiento con `OrderItem.escalatedAt`, bandeja con sonido/contador, `/avisos` con PWA/service worker propio, ayuda iOS y Wake Lock. |
 | Fase 7 — App del cliente por QR | Completada + tema claro cálido (2026-12-21) | `apps/customer` mobile-first PWA white-label en paleta clara/cálida: carta directa por QR con logo/nombre/color del local, alias + confirmación 18+ al enviar el primer pedido (sin PIN; ADR-015), solicitud de apertura de mesa libre con aprobación del personal (ADR-016), JWT temporal de invitado invalidado al cerrar la mesa, carta con stock/precio vigente, carrito Zustand, pedidos con confirmación `POR_CONFIRMAR`/`PENDIENTE`, cancelación con ventana, estados en vivo por WebSocket con línea de tiempo, rate limiting público e idempotencia por `guestId`. |
 | Fase 8 — Dashboard y cierre | Backend + pantallas completados (2026-12-21) | Backend de dashboard (resumen, ventas por día/semana/mes/hora/mesa, productos top, compras, caja vs pagos, stock bajo, tiempos), historial general/propio y exportación CSV segura con permisos y filtro por local; pruebas de métricas, CSV y aceptación concurrente por última unidad. Pantallas `/dashboard`, `/historial` y `/historial/mio` con filtros, gráficos CSS, paginación y exportación CSV. |
@@ -20,16 +20,24 @@ Rama de trabajo: `vintia-demo`.
 
 ## Verificación registrada
 
+- **Áreas de preparación y de trabajo (2026-12-22):** migraciones `20261222000000_dynamic_areas`
+  y `20261222000001_work_areas` aplicadas; `pnpm db:seed` con permisos nuevos (`92` nodos, `61`
+  hojas); `pnpm check:fast` OK (179 archivos de producción, 128 rutas); builds de API/admin/customer
+  OK. API local verificada: `/auth/me`, `/usuarios` y `/turnos` exponen `workArea` (Cajero y turno
+  migrados a `Barra`), `/areas` expone `area` con solo `productCount` y `/areas-trabajo` devuelve
+  `Salón`, `Barra`, `Cocina`, `Caja` con conteos. Suite de integración **48/48 OK** (incluye CRUD
+  de áreas de preparación y de trabajo y avisos por coincidencia de nombre con prioridad del turno).
+  Ver ADR-024 y ADR-025.
 - `pnpm typecheck` (todos los paquetes): OK.
 - `pnpm check:fast`: OK (typecheck + constraints + prisma validate).
 - `pnpm --filter @vintia/api build`, `pnpm --filter @vintia/admin build` y
   `pnpm --filter @vintia/customer build`: OK (2026-12-21).
-- `pnpm --filter @vintia/api test`: **45/45 pruebas OK** (5 unitarias de `request-meta`/`trust-proxy`
-  + 11 de auditoría en `test/api.test.ts` + 8 de Fase 4 en `test/business.test.ts` + 8 del Hito 2,
-  solicitud de apertura y C-15 en `test/guest.test.ts` + 7 de Fase 8/configuración/marca/exportación
+- `pnpm --filter @vintia/api test`: **48/48 pruebas OK** (5 unitarias de `request-meta`/`trust-proxy`
+  + 11 de auditoría en `test/api.test.ts` + 10 de Fase 4/áreas en `test/business.test.ts` + 9 del Hito 2,
+  solicitud de apertura, C-15 y avisos por área en `test/guest.test.ts` + 7 de Fase 8/configuración/marca/exportación
   Excel en `test/reports.test.ts` + 5 del Hito 3 y guías en `test/hito3.test.ts` + 1 e2e del flujo
   completo en `test/e2e.test.ts`), ejecutadas con `--test-concurrency=1` contra la API levantada y
-  base con seed.
+  base con seed (2026-12-22).
 - Solicitud de apertura y cliente claro verificados en navegador (2026-12-21): mesa libre → armar
   carrito → solicitud con alias/18+ → tarjeta «Esperando que abran tu mesa»; en `/mesas` la mesa
   aparece como `Solicita abrir` y el diálogo permite **Aceptar y abrir** / **Rechazar**; al aceptar,
@@ -167,8 +175,9 @@ Rama de trabajo: `vintia-demo`.
 
 - `apps/admin/src/routes.config.tsx`, `App.tsx`: rutas del Hito 1 con permisos por `anyOf`, layout y
   redirección a la primera pantalla permitida.
-- `apps/admin/src/lib/api.ts`, `auth-store.ts`, `permissions.ts`: fetch tipado, tokens en memoria,
-  refresh single-flight, `Idempotency-Key` y helper `can`.
+- `apps/admin/src/lib/api.ts`, `auth-store.ts`, `permissions.ts`: fetch tipado, sesión persistente
+  con cierre por inactividad a los 3 días (ADR-023), refresh single-flight, `Idempotency-Key` y
+  helper `can`.
 - `apps/admin/src/components/`: `Layout`, `ProtectedRoute`, `OrderActions`, `ui.tsx` (componentes
   base Tailwind v4 + Radix).
 - `apps/admin/src/pages/`: `LoginPage`, `ForbiddenPage`, `RolesPage`, `UsersPage`,

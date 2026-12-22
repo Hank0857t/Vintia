@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { SectionTabs } from '../components/SectionTabs';
 import {
   Badge,
   Button,
@@ -260,6 +261,7 @@ export function NotificationsPage(): React.JSX.Element {
           </Button>
         }
       />
+      <SectionTabs section="/sistema" />
 
       {statusQuery.isLoading ? <LoadingBlock /> : null}
       {statusQuery.isError ? (

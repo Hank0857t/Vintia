@@ -96,6 +96,7 @@ interface State {
   limitedId: number;
   limitedToken: string;
   roleLimitedId: number;
+  barraAreaId: number;
   product1Id: number;
   product2Id: number;
   tableId: number;
@@ -225,11 +226,12 @@ before(async () => {
   state.limitedToken = signToken(limited.id, limited.email);
 
   const category = await prisma.category.create({ data: { name: 'Reports Bebidas' } });
+  state.barraAreaId = (await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } })).id;
   const product1 = await prisma.product.create({
     data: {
       categoryId: category.id,
       name: 'Reports Pilsen',
-      preparationArea: 'BARRA',
+      areaId: state.barraAreaId,
       salePrice: '10.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
@@ -241,7 +243,7 @@ before(async () => {
     data: {
       categoryId: category.id,
       name: 'Reports Ron',
-      preparationArea: 'BARRA',
+      areaId: state.barraAreaId,
       salePrice: '25.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
@@ -775,7 +777,7 @@ test('pedidos: dos aceptaciones concurrentes por la última unidad dejan una sol
     data: {
       categoryId: category.id,
       name: 'Reports Última',
-      preparationArea: 'BARRA',
+      areaId: state.barraAreaId,
       salePrice: '10.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
@@ -963,7 +965,7 @@ test('configuración local: permisos, validación, auditoría, /me e IGV por def
   const productBody = {
     categoryId: category.id,
     name: 'Reports Config Product',
-    preparationArea: 'BARRA',
+    areaId: state.barraAreaId,
     salePrice: 12,
     initialStock: 0,
     minStock: 0,

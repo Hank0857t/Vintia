@@ -23,6 +23,7 @@ import {
   Select,
 } from '../components/ui';
 import { DatePicker } from '../components/DatePicker';
+import { SectionTabs } from '../components/SectionTabs';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
 import { formatMinutes, formatTime } from '../lib/format';
@@ -177,6 +178,7 @@ export function MyAttendancePage(): React.JSX.Element {
         title="Mi asistencia"
         subtitle="Marca tu entrada, descansos y salida."
       />
+      <SectionTabs section="/personal" />
 
       <Card className="mb-5 overflow-hidden p-0" data-tour="my-attendance-actions">
         <div
@@ -233,7 +235,7 @@ export function MyAttendancePage(): React.JSX.Element {
                   {openAttendance
                     ? openAttendance.shift
                       ? `Turno ${openAttendance.shift.startTime}–${openAttendance.shift.endTime}${
-                          openAttendance.shift.area ? ` · ${openAttendance.shift.area}` : ''
+                          openAttendance.shift.workArea ? ` · ${openAttendance.shift.workArea.name}` : ''
                         }`
                       : 'Sin turno programado'
                     : canClock

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PERMISSIONS, type PermissionKey, type PreparationArea } from '@vintia/shared';
+import { PERMISSIONS, type PermissionKey } from '@vintia/shared';
 import { PrismaService } from '../prisma/prisma.service';
 import { PermissionsService } from '../roles/permissions.service';
 
@@ -10,20 +10,25 @@ interface OnDutyCandidate {
   userId: number;
   name: string;
   roleId: number;
-  effectiveArea: PreparationArea | null;
+  effectiveWorkAreaName: string | null;
   permissions: readonly PermissionKey[];
 }
 
 const RECEIVE_PERMISSION: PermissionKey = PERMISSIONS.notificaciones.pedidos.recibir;
 const ACCEPT_PERMISSION: PermissionKey = PERMISSIONS.mesas.pedidos.aceptar;
 
+function normalizeName(value: string): string {
+  return value.trim().toLocaleLowerCase('es');
+}
+
 /**
  * Calcula a quién notificar un pedido según las reglas del negocio:
  * personal con asistencia abierta y sin descanso, permiso
- * `notificaciones.pedidos.recibir`, área efectiva (`shift.area ??
- * user.preparationArea`) igual al área del producto y, si la mesa tiene
- * mesero asignado, también ese mesero. Si nadie coincide, se avisa a un
- * responsable de turno con permiso de aceptación (fallback supervisores).
+ * `notificaciones.pedidos.recibir`, área de trabajo efectiva (`shift.workArea ??
+ * user.workArea`) cuyo nombre coincida con el área de preparación del producto
+ * y, si la mesa tiene mesero asignado, también ese mesero. Si nadie coincide,
+ * se avisa a un responsable de turno con permiso de aceptación (fallback
+ * supervisores).
  */
 @Injectable()
 export class OrderRecipientsService {
@@ -34,7 +39,7 @@ export class OrderRecipientsService {
 
   async resolveRecipients(
     branchId: number,
-    area: PreparationArea,
+    areaName: string,
     assignedWaiterId: number | null,
     client: DbClient = this.prisma,
   ): Promise<number[]> {
@@ -43,8 +48,13 @@ export class OrderRecipientsService {
       candidate.permissions.includes(RECEIVE_PERMISSION),
     );
 
+    const wantedArea = normalizeName(areaName);
     const byArea = receivers
-      .filter((candidate) => candidate.effectiveArea === area)
+      .filter(
+        (candidate) =>
+          candidate.effectiveWorkAreaName !== null &&
+          normalizeName(candidate.effectiveWorkAreaName) === wantedArea,
+      )
       .map((candidate) => candidate.userId);
     const assigned =
       assignedWaiterId !== null
@@ -90,14 +100,14 @@ export class OrderRecipientsService {
     return Array.from(new Set(supervisors.map((candidate) => candidate.userId)));
   }
 
-  /** ¿Hay personal de turno que pueda recibir pedidos del área indicada? */
+  /** ¿Hay personal de turno que pueda recibir pedidos del área de preparación indicada? */
   async hasEligibleStaff(
     branchId: number,
-    area: PreparationArea,
+    areaName: string,
     assignedWaiterId: number | null,
     client: DbClient = this.prisma,
   ): Promise<boolean> {
-    const recipients = await this.resolveRecipients(branchId, area, assignedWaiterId, client);
+    const recipients = await this.resolveRecipients(branchId, areaName, assignedWaiterId, client);
     return recipients.length > 0;
   }
 
@@ -105,8 +115,15 @@ export class OrderRecipientsService {
     const rows = await client.attendance.findMany({
       where: { branchId, status: 'OPEN', user: { isActive: true } },
       select: {
-        user: { select: { id: true, name: true, roleId: true, preparationArea: true } },
-        shift: { select: { area: true } },
+        user: {
+          select: {
+            id: true,
+            name: true,
+            roleId: true,
+            workArea: { select: { name: true } },
+          },
+        },
+        shift: { select: { workArea: { select: { name: true } } } },
         breaks: { where: { endAt: null }, select: { id: true }, take: 1 },
       },
     });
@@ -124,7 +141,7 @@ export class OrderRecipientsService {
         userId: row.user.id,
         name: row.user.name,
         roleId: row.user.roleId,
-        effectiveArea: row.shift?.area ?? row.user.preparationArea ?? null,
+        effectiveWorkAreaName: row.shift?.workArea?.name ?? row.user.workArea?.name ?? null,
         permissions,
       });
     }

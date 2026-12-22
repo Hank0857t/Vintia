@@ -153,7 +153,7 @@ export function CartSheet({
                 : joined
                   ? confirmationRequired
                     ? 'El personal confirmará tu pedido antes de prepararlo.'
-                    : 'Tu pedido pasará directo a la barra.'
+                    : 'Tu pedido pasará directo al área de preparación.'
                   : 'Al continuar solo te pediremos tu nombre y edad.'}
             </p>
           ) : null}

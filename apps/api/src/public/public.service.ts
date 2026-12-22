@@ -17,6 +17,7 @@ import {
   type TableOpenRequestStatus,
 } from '@prisma/client';
 import type {
+  AreaRef,
   CreateGuestOrderInput,
   GuestJoinInput,
   TableOpenRequestInput,
@@ -127,7 +128,8 @@ export interface CartaProduct {
   name: string;
   description: string | null;
   categoryName: string;
-  preparationArea: 'BARRA' | 'COCINA';
+  brandName: string | null;
+  area: AreaRef;
   salePrice: string;
   taxRate: string;
   priceIncludesIgv: boolean;
@@ -739,6 +741,8 @@ export class PublicService {
       },
       include: {
         category: { select: { name: true } },
+        brand: { select: { name: true } },
+        area: { select: { id: true, name: true, color: true } },
         stockLevels: { where: { branchId }, select: { quantity: true } },
       },
       orderBy: [{ category: { name: 'asc' } }, { name: 'asc' }],
@@ -759,7 +763,8 @@ export class PublicService {
           name: product.name,
           description: product.description,
           categoryName: product.category.name,
-          preparationArea: product.preparationArea,
+          brandName: product.brand?.name ?? null,
+          area: product.area,
           salePrice: formatMoney(product.salePrice),
           taxRate: formatRate(product.taxRate),
           priceIncludesIgv: product.priceIncludesIgv,
@@ -799,19 +804,18 @@ export class PublicService {
     }
     const blockWithoutStaff = settings?.blockQrOrdersWithoutStaff ?? true;
     if (blockWithoutStaff) {
-      const barra = await this.recipients.hasEligibleStaff(
-        branchId,
-        'BARRA',
-        assignedWaiterId,
-      );
-      const cocina = barra
-        ? true
-        : await this.recipients.hasEligibleStaff(
-            branchId,
-            'COCINA',
-            assignedWaiterId,
-          );
-      if (!barra && !cocina) {
+      const areas = await this.prisma.area.findMany({
+        where: { isActive: true },
+        select: { name: true },
+      });
+      let hasStaff = false;
+      for (const area of areas) {
+        if (await this.recipients.hasEligibleStaff(branchId, area.name, assignedWaiterId)) {
+          hasStaff = true;
+          break;
+        }
+      }
+      if (!hasStaff) {
         return {
           orderingEnabled: false,
           orderingMessage:

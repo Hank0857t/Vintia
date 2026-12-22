@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { LogOut, Menu, X } from 'lucide-react';
+import { ChevronDown, LogOut, Menu, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
@@ -60,10 +60,12 @@ export function Layout(): React.JSX.Element {
   const user = useAuthStore((state) => state.user);
   const accessToken = useAuthStore((state) => state.accessToken);
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const { can } = usePermissions();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({});
 
   const ordersRoute = appRoutes.find((route) => route.path === '/pedidos');
   const canSeeOrders = Boolean(
@@ -132,6 +134,7 @@ export function Layout(): React.JSX.Element {
   useEffect(() => {
     const onFocus = (): void => {
       if (!accessToken) return;
+      if (useAuthStore.getState().expireIfStale()) return;
       void refreshMe().catch(() => undefined);
     };
     const onPointerDown = (): void => primeAudio();
@@ -142,6 +145,51 @@ export function Layout(): React.JSX.Element {
       window.removeEventListener('pointerdown', onPointerDown);
     };
   }, [accessToken]);
+
+  useEffect(() => {
+    const { expireIfStale, touch } = useAuthStore.getState();
+    const onActivity = (): void => {
+      if (expireIfStale()) return;
+      touch();
+    };
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') onActivity();
+      else expireIfStale();
+    };
+    window.addEventListener('pointerdown', onActivity, { passive: true });
+    window.addEventListener('keydown', onActivity);
+    window.addEventListener('focus', onActivity);
+    document.addEventListener('visibilitychange', onVisibility);
+    const timer = window.setInterval(() => {
+      expireIfStale();
+    }, 60_000);
+    return () => {
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('keydown', onActivity);
+      window.removeEventListener('focus', onActivity);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    setExpandedMenus((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const route of appRoutes) {
+        if (!route.children) continue;
+        const childActive = route.children.some(
+          (child) =>
+            location.pathname === child.path || location.pathname.startsWith(`${child.path}/`),
+        );
+        if (childActive && next[route.path] !== true) {
+          next[route.path] = true;
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [location.pathname]);
 
   if (!user) return <Outlet />;
   const groups = navGroups(user);
@@ -168,6 +216,77 @@ export function Layout(): React.JSX.Element {
           <ul className="space-y-0.5">
             {group.routes.map((route) => {
               const Icon = route.icon;
+              const children = route.children?.filter((child) => routeAllowed(child, user)) ?? [];
+              if (children.length > 0) {
+                const childActive = children.some(
+                  (child) =>
+                    location.pathname === child.path ||
+                    location.pathname.startsWith(`${child.path}/`),
+                );
+                const expanded = expandedMenus[route.path] ?? childActive;
+                const childrenId = `nav-children-${route.path.replace(/\W+/g, '-')}`;
+                return (
+                  <li key={route.path}>
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      aria-controls={childrenId}
+                      onClick={() =>
+                        setExpandedMenus((current) => ({
+                          ...current,
+                          [route.path]: !expanded,
+                        }))
+                      }
+                      className={cn(
+                        'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+                        childActive
+                          ? 'bg-accent/15 font-medium text-accent'
+                          : 'text-muted hover:bg-panel hover:text-ink',
+                      )}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="flex-1">{route.label}</span>
+                      <ChevronDown
+                        className={cn(
+                          'h-3.5 w-3.5 shrink-0 transition-transform',
+                          expanded && 'rotate-180',
+                        )}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    {expanded ? (
+                      <ul
+                        id={childrenId}
+                        className="mt-0.5 ml-5 space-y-0.5 border-l border-line pl-2.5"
+                      >
+                        {children.map((child) => {
+                          const ChildIcon = child.icon;
+                          return (
+                            <li key={child.path}>
+                              <NavLink
+                                to={child.path}
+                                end
+                                onClick={() => setMobileOpen(false)}
+                                className={({ isActive }) =>
+                                  cn(
+                                    'flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors',
+                                    isActive
+                                      ? 'bg-accent/10 font-medium text-accent'
+                                      : 'text-muted hover:bg-panel hover:text-ink',
+                                  )
+                                }
+                              >
+                                <ChildIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                {child.label}
+                              </NavLink>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : null}
+                  </li>
+                );
+              }
               return (
                 <li key={route.path}>
                   <NavLink

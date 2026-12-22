@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 /**
- * Convierte una duración tipo `15m`, `7d`, `12h` o `3600` a segundos.
+ * Convierte una duración tipo `15m`, `3d`, `12h` o `3600` a segundos.
  * Si el valor no es válido usa el respaldo indicado.
  */
 export function parseDurationToSeconds(value: string, fallbackSeconds: number): number {

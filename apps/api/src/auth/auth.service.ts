@@ -10,6 +10,7 @@ import { Prisma } from '@prisma/client';
 import argon2 from 'argon2';
 import type {
   ClockMethod,
+  WorkAreaRef,
   LoginInput,
   LogoutInput,
   PermissionKey,
@@ -39,7 +40,7 @@ export interface MeResponse {
   name: string;
   roleId: number;
   role: { id: number; name: string; isSystem: boolean };
-  preparationArea: 'BARRA' | 'COCINA' | null;
+  workArea: WorkAreaRef | null;
   isActive: boolean;
   autoGuidesEnabled: boolean;
   branchId: number;
@@ -220,8 +221,8 @@ export class AuthService {
       900,
     );
     const refreshSeconds = parseDurationToSeconds(
-      this.config.get<string>('JWT_REFRESH_EXPIRES_IN') ?? '7d',
-      604_800,
+      this.config.get<string>('JWT_REFRESH_EXPIRES_IN') ?? '3d',
+      259_200,
     );
 
     return this.prisma.$transaction(async (tx) => {
@@ -330,7 +331,7 @@ export class AuthService {
         email: true,
         name: true,
         roleId: true,
-        preparationArea: true,
+        workArea: { select: { id: true, name: true } },
         isActive: true,
         autoGuidesEnabled: true,
         role: { select: { id: true, name: true, isSystem: true } },
@@ -372,7 +373,7 @@ export class AuthService {
       name: record.name,
       roleId: record.roleId,
       role: record.role,
-      preparationArea: record.preparationArea,
+      workArea: record.workArea,
       isActive: record.isActive,
       autoGuidesEnabled: record.autoGuidesEnabled,
       branchId: user.branchId,
@@ -411,8 +412,8 @@ export class AuthService {
       900,
     );
     const refreshSeconds = parseDurationToSeconds(
-      this.config.get<string>('JWT_REFRESH_EXPIRES_IN') ?? '7d',
-      604_800,
+      this.config.get<string>('JWT_REFRESH_EXPIRES_IN') ?? '3d',
+      259_200,
     );
 
     const accessToken = await this.jwtService.signAsync(

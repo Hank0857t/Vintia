@@ -36,6 +36,10 @@ export const PERMISSIONS = {
       ver: 'inventario.proveedores.ver',
       gestionar: 'inventario.proveedores.gestionar',
     },
+    areas: {
+      ver: 'inventario.areas.ver',
+      gestionar: 'inventario.areas.gestionar',
+    },
     compras: {
       ver: 'inventario.compras.ver',
       crear: 'inventario.compras.crear',
@@ -113,6 +117,10 @@ export const PERMISSIONS = {
     crear: 'usuarios.crear',
     editar: 'usuarios.editar',
     desactivar: 'usuarios.desactivar',
+    areasTrabajo: {
+      ver: 'usuarios.areas_trabajo.ver',
+      gestionar: 'usuarios.areas_trabajo.gestionar',
+    },
   },
   roles: {
     ver: 'roles.ver',
@@ -193,6 +201,14 @@ export const PERMISSION_TREE: readonly PermissionTreeNode[] = [
         children: [
           { key: PERMISSIONS.inventario.proveedores.ver, name: 'Ver proveedores' },
           { key: PERMISSIONS.inventario.proveedores.gestionar, name: 'Gestionar proveedores' },
+        ],
+      },
+      {
+        key: 'inventario.areas',
+        name: 'Áreas de preparación',
+        children: [
+          { key: PERMISSIONS.inventario.areas.ver, name: 'Ver áreas' },
+          { key: PERMISSIONS.inventario.areas.gestionar, name: 'Gestionar áreas' },
         ],
       },
       {
@@ -360,6 +376,17 @@ export const PERMISSION_TREE: readonly PermissionTreeNode[] = [
           { key: PERMISSIONS.usuarios.crear, name: 'Crear usuarios' },
           { key: PERMISSIONS.usuarios.editar, name: 'Editar usuarios' },
           { key: PERMISSIONS.usuarios.desactivar, name: 'Desactivar usuarios' },
+        ],
+      },
+      {
+        key: 'usuarios.areas_trabajo',
+        name: 'Áreas de trabajo',
+        children: [
+          { key: PERMISSIONS.usuarios.areasTrabajo.ver, name: 'Ver áreas de trabajo' },
+          {
+            key: PERMISSIONS.usuarios.areasTrabajo.gestionar,
+            name: 'Gestionar áreas de trabajo',
+          },
         ],
       },
       {

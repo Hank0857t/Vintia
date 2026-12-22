@@ -87,7 +87,8 @@ export function LoginPage(): React.JSX.Element {
           </form>
         </Card>
         <p className="mt-4 text-center text-xs text-slate-500">
-          La sesión se mantiene en memoria; al recargar la página vuelve a ingresar.
+          Tu sesión queda activa en este dispositivo y se cierra automáticamente tras 3 días sin
+          uso.
         </p>
       </div>
     </main>

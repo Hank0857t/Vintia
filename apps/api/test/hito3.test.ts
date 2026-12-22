@@ -257,6 +257,7 @@ before(async () => {
 
   const category = await prisma.category.create({ data: { name: 'Hito3 Bebidas' } });
   state.categoryId = category.id;
+  const barra = await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } });
   const createProduct = async (name: string, salePrice: number, stock: number) => {
     const res = await api('/productos', {
       method: 'POST',
@@ -266,7 +267,7 @@ before(async () => {
       body: {
         categoryId: category.id,
         name,
-        preparationArea: 'BARRA',
+        areaId: barra.id,
         salePrice,
         priceIncludesIgv: true,
         taxRate: 18,

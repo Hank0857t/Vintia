@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Clock, Coffee, QrCode, RefreshCw, Search, Users } from 'lucide-react';
 import { useState } from 'react';
 import { PERMISSIONS } from '@vintia/shared';
+import { SectionTabs } from '../components/SectionTabs';
 import {
   Badge,
   Button,
@@ -19,11 +20,6 @@ import type { OnDutyItem, OnDutyResponse, QrCodeResponse } from '../lib/types';
 
 type DutyFilter = 'ALL' | 'ON_DUTY' | 'ON_BREAK';
 
-const AREA_LABEL: Record<string, string> = {
-  BARRA: 'Barra',
-  COCINA: 'Cocina',
-};
-
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return '?';
@@ -31,8 +27,8 @@ function initials(name: string): string {
 }
 
 function dutyArea(item: OnDutyItem): string {
-  const area = item.preparationArea ?? item.shift?.area ?? null;
-  return area ? (AREA_LABEL[area] ?? area) : 'Sin área';
+  const area = item.workArea ?? item.shift?.workArea ?? null;
+  return area ? area.name : 'Sin área';
 }
 
 export function AttendancePage(): React.JSX.Element {
@@ -99,6 +95,7 @@ export function AttendancePage(): React.JSX.Element {
           </Button>
         }
       />
+      <SectionTabs section="/personal" />
 
       <div
         className={`mb-5 grid gap-4 ${canSeeQr ? 'lg:grid-cols-[1fr_320px]' : ''}`}

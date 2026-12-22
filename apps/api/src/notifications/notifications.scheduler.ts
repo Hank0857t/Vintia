@@ -41,7 +41,12 @@ export class NotificationsScheduler {
           checkId: true,
           productId: true,
           quantity: true,
-          product: { select: { name: true, preparationArea: true } },
+          product: {
+            select: {
+              name: true,
+              area: { select: { id: true, name: true, color: true } },
+            },
+          },
           session: {
             select: {
               tableId: true,
@@ -70,7 +75,7 @@ export class NotificationsScheduler {
           productId: item.productId,
           productName: item.product.name,
           quantity: item.quantity,
-          preparationArea: item.product.preparationArea,
+          area: item.product.area,
           status: 'PENDIENTE',
           occurredAt: new Date().toISOString(),
         };

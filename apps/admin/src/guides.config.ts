@@ -54,7 +54,7 @@ export const guides: readonly GuideDefinition[] = [
   {
     id: 'mi-asistencia',
     version: 1,
-    route: '/asistencia/mi',
+    route: '/personal/mi-asistencia',
     permissions: [PERMISSIONS.asistencia.verPropia, PERMISSIONS.asistencia.marcar],
     title: 'Mi asistencia',
     description: 'Marca tu entrada, descansos y salida.',
@@ -79,7 +79,7 @@ export const guides: readonly GuideDefinition[] = [
   {
     id: 'personal-en-turno',
     version: 1,
-    route: '/asistencia',
+    route: '/personal/en-turno',
     permissions: [PERMISSIONS.asistencia.verTodos],
     title: 'Personal en turno',
     description: 'Vista en vivo de quién está trabajando y QR del local.',
@@ -107,14 +107,14 @@ export const guides: readonly GuideDefinition[] = [
       {
         target: '[data-tour="attendance-list"]',
         title: 'Asistencias abiertas',
-        body: 'Cada fila muestra empleado, área, hora de entrada, turno y estado.',
+        body: 'Cada fila muestra empleado, área de trabajo, hora de entrada, turno y estado.',
       },
     ],
   },
   {
     id: 'turnos',
     version: 1,
-    route: '/turnos',
+    route: '/personal/turnos',
     permissions: [PERMISSIONS.turnos.gestionar],
     title: 'Turnos',
     description: 'Programación semanal del personal.',
@@ -127,7 +127,7 @@ export const guides: readonly GuideDefinition[] = [
       {
         target: '[data-tour="page-actions"]',
         title: 'Nuevo turno',
-        body: 'Crea un turno indicando empleado, fecha, horario y área.',
+        body: 'Crea un turno indicando empleado, fecha, horario y área de trabajo. También puedes repetirlo por varios días o semanas.',
       },
       {
         target: '[data-tour="shifts-list"]',
@@ -178,7 +178,7 @@ export const guides: readonly GuideDefinition[] = [
   {
     id: 'avisos',
     version: 1,
-    route: '/avisos',
+    route: '/sistema/avisos',
     permissions: [PERMISSIONS.notificaciones.pedidos.recibir],
     title: 'Avisos',
     description: 'Notificaciones, sonido y monitor fijo.',
@@ -275,7 +275,7 @@ export const guides: readonly GuideDefinition[] = [
       {
         target: '[data-tour="page-actions"]',
         title: 'Nuevo producto',
-        body: 'Crea un producto eligiendo categoría, marca, área BARRA o COCINA y stock inicial.',
+        body: 'Crea un producto eligiendo categoría, marca, área de preparación y stock inicial.',
       },
       {
         target: '[data-tour="products-list"]',
@@ -350,21 +350,17 @@ export const guides: readonly GuideDefinition[] = [
       {
         target: '[data-tour="adjustments-list"]',
         title: 'Historial de ajustes',
-        body: 'Cada fila indica fecha, producto, tipo, cantidad, motivo y usuario responsable.',
+        body: 'Cada tarjeta indica fecha, producto, tipo, cantidad, motivo y usuario responsable.',
       },
     ],
   },
   {
-    id: 'catalogo',
+    id: 'catalogo-categorias',
     version: 1,
-    route: '/inventario/catalogo',
-    permissions: [
-      PERMISSIONS.inventario.categorias.ver,
-      PERMISSIONS.inventario.marcas.ver,
-      PERMISSIONS.inventario.proveedores.ver,
-    ],
-    title: 'Catálogo',
-    description: 'Categorías, marcas y proveedores.',
+    route: '/inventario/catalogo/categorias',
+    permissions: [PERMISSIONS.inventario.categorias.ver],
+    title: 'Catálogo · Categorías',
+    description: 'Categorías que agrupan los productos.',
     steps: [
       {
         target: '[data-tour="page-header"]',
@@ -372,9 +368,114 @@ export const guides: readonly GuideDefinition[] = [
         body: 'Administra los datos base que usan los productos y las compras.',
       },
       {
+        target: '[data-tour="section-tabs"]',
+        title: 'Secciones del catálogo',
+        body: 'Cambia entre Categorías, Marcas y Proveedores desde estas pestañas.',
+      },
+      {
         target: '[data-tour="catalog-content"]',
-        title: 'Paneles del catálogo',
-        body: 'Crea y desactiva categorías, marcas y proveedores según los permisos de tu rol.',
+        title: 'Categorías',
+        body: 'Busca, crea, desactiva o reactiva categorías según los permisos de tu rol.',
+      },
+    ],
+  },
+  {
+    id: 'catalogo-marcas',
+    version: 1,
+    route: '/inventario/catalogo/marcas',
+    permissions: [PERMISSIONS.inventario.marcas.ver],
+    title: 'Catálogo · Marcas',
+    description: 'Marcas de los productos.',
+    steps: [
+      {
+        target: '[data-tour="page-header"]',
+        title: 'Catálogo global',
+        body: 'Administra los datos base que usan los productos y las compras.',
+      },
+      {
+        target: '[data-tour="section-tabs"]',
+        title: 'Secciones del catálogo',
+        body: 'Cambia entre Categorías, Marcas y Proveedores desde estas pestañas.',
+      },
+      {
+        target: '[data-tour="catalog-content"]',
+        title: 'Marcas',
+        body: 'Busca, crea, desactiva o reactiva marcas según los permisos de tu rol.',
+      },
+    ],
+  },
+  {
+    id: 'catalogo-proveedores',
+    version: 1,
+    route: '/inventario/catalogo/proveedores',
+    permissions: [PERMISSIONS.inventario.proveedores.ver],
+    title: 'Catálogo · Proveedores',
+    description: 'Proveedores para las compras.',
+    steps: [
+      {
+        target: '[data-tour="page-header"]',
+        title: 'Catálogo global',
+        body: 'Administra los datos base que usan los productos y las compras.',
+      },
+      {
+        target: '[data-tour="section-tabs"]',
+        title: 'Secciones del catálogo',
+        body: 'Cambia entre Categorías, Marcas y Proveedores desde estas pestañas.',
+      },
+      {
+        target: '[data-tour="catalog-content"]',
+        title: 'Proveedores',
+        body: 'Busca, crea, desactiva o reactiva proveedores según los permisos de tu rol.',
+      },
+    ],
+  },
+  {
+    id: 'catalogo-areas',
+    version: 1,
+    route: '/inventario/catalogo/areas',
+    permissions: [PERMISSIONS.inventario.areas.ver],
+    title: 'Catálogo · Áreas de preparación',
+    description: 'Áreas de preparación de productos y pedidos.',
+    steps: [
+      {
+        target: '[data-tour="page-header"]',
+        title: 'Catálogo global',
+        body: 'Administra los datos base que usan los productos: categorías, marcas, proveedores y áreas de preparación.',
+      },
+      {
+        target: '[data-tour="section-tabs"]',
+        title: 'Secciones del catálogo',
+        body: 'Cambia entre Categorías, Marcas, Proveedores y Áreas de preparación desde estas pestañas.',
+      },
+      {
+        target: '[data-tour="catalog-content"]',
+        title: 'Áreas de preparación',
+        body: 'Crea, edita o desactiva áreas de preparación como Barra, Cocina, Parrilla o Postres.',
+      },
+    ],
+  },
+  {
+    id: 'personal-areas-trabajo',
+    version: 1,
+    route: '/personal/areas-trabajo',
+    permissions: [PERMISSIONS.usuarios.areasTrabajo.ver],
+    title: 'Personal · Áreas de trabajo',
+    description: 'Áreas de trabajo para usuarios y turnos del personal.',
+    steps: [
+      {
+        target: '[data-tour="page-header"]',
+        title: 'Áreas de trabajo',
+        body: 'Este catálogo es independiente de las áreas de preparación de productos.',
+      },
+      {
+        target: '[data-tour="section-tabs"]',
+        title: 'Secciones de Personal',
+        body: 'Cambia entre Mi asistencia, Personal en turno, Turnos y Áreas de trabajo.',
+      },
+      {
+        target: '[data-tour="work-areas-content"]',
+        title: 'Áreas del personal',
+        body: 'Crea, edita o desactiva áreas de trabajo como Salón, Barra, Cocina o Caja.',
       },
     ],
   },
@@ -394,7 +495,7 @@ export const guides: readonly GuideDefinition[] = [
       {
         target: '[data-tour="page-actions"]',
         title: 'Nuevo usuario',
-        body: 'Crea un usuario con su rol, áreas y preferencia de guías automáticas.',
+        body: 'Crea un usuario con su rol, área de trabajo y preferencia de guías automáticas.',
       },
       {
         target: '[data-tour="users-list"]',
@@ -406,7 +507,7 @@ export const guides: readonly GuideDefinition[] = [
   {
     id: 'roles',
     version: 1,
-    route: '/roles',
+    route: '/sistema/roles',
     permissions: [PERMISSIONS.roles.ver],
     title: 'Roles y permisos',
     description: 'Roles y árbol de permisos.',
@@ -431,7 +532,7 @@ export const guides: readonly GuideDefinition[] = [
   {
     id: 'configuracion',
     version: 1,
-    route: '/configuracion',
+    route: '/sistema/configuracion',
     permissions: [PERMISSIONS.configuracion.local.editar],
     title: 'Configuración',
     description: 'Datos del negocio, marca y reglas operativas.',
@@ -456,7 +557,7 @@ export const guides: readonly GuideDefinition[] = [
   {
     id: 'historial',
     version: 1,
-    route: '/historial',
+    route: '/historial/general',
     permissions: [PERMISSIONS.historial.ver],
     title: 'Historial',
     description: 'Auditoría de todas las operaciones del local.',

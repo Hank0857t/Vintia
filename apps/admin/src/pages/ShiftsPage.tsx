@@ -12,8 +12,10 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { CatalogQuickSelect } from '../components/CatalogQuickSelect';
 import { Combobox } from '../components/Combobox';
 import { DatePicker } from '../components/DatePicker';
+import { SectionTabs } from '../components/SectionTabs';
 import {
   Badge,
   Button,
@@ -30,12 +32,70 @@ import {
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { localToday } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
-import type { ShiftResponse, UserListResponse } from '../lib/types';
+import type {
+  RecurringShiftsResponse,
+  ShiftResponse,
+  UserListResponse,
+  WorkAreaResponse,
+} from '../lib/types';
 
-const AREA_LABEL: Record<string, string> = {
-  BARRA: 'Barra',
-  COCINA: 'Cocina',
-};
+type RepeatMode = 'NONE' | 'DAILY' | 'WEEKDAYS' | 'WEEKENDS' | 'CUSTOM';
+
+const REPEAT_OPTIONS: Array<{ value: RepeatMode; label: string }> = [
+  { value: 'NONE', label: 'No repetir (solo este día)' },
+  { value: 'DAILY', label: 'Todos los días' },
+  { value: 'WEEKDAYS', label: 'Lunes a viernes' },
+  { value: 'WEEKENDS', label: 'Sábados y domingos' },
+  { value: 'CUSTOM', label: 'Días elegidos' },
+];
+
+const WEEKDAY_OPTIONS = [
+  { value: 1, label: 'L', name: 'Lunes' },
+  { value: 2, label: 'M', name: 'Martes' },
+  { value: 3, label: 'X', name: 'Miércoles' },
+  { value: 4, label: 'J', name: 'Jueves' },
+  { value: 5, label: 'V', name: 'Viernes' },
+  { value: 6, label: 'S', name: 'Sábado' },
+  { value: 7, label: 'D', name: 'Domingo' },
+] as const;
+
+function isoWeekday(value: string): number {
+  const day = parseDate(value).getDay();
+  return day === 0 ? 7 : day;
+}
+
+function diffDays(from: string, to: string): number {
+  return Math.round((parseDate(to).getTime() - parseDate(from).getTime()) / 86_400_000);
+}
+
+function repeatDaysFor(mode: RepeatMode, customDays: number[]): number[] {
+  if (mode === 'DAILY') return [1, 2, 3, 4, 5, 6, 7];
+  if (mode === 'WEEKDAYS') return [1, 2, 3, 4, 5];
+  if (mode === 'WEEKENDS') return [6, 7];
+  if (mode === 'CUSTOM') return customDays;
+  return [];
+}
+
+function countRecurringDates(from: string, to: string, days: number[]): number {
+  const totalDays = diffDays(from, to);
+  if (totalDays < 0) return 0;
+  const selected = new Set(days);
+  let count = 0;
+  for (let offset = 0; offset <= totalDays; offset += 1) {
+    if (selected.has(isoWeekday(addDays(from, offset)))) count += 1;
+  }
+  return count;
+}
+
+function formatDateLabel(value: string): string {
+  return new Intl.DateTimeFormat('es-PE', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  })
+    .format(parseDate(value))
+    .replace('.', '');
+}
 
 function parseDate(value: string): Date {
   const [year, month, day] = value.split('-').map(Number);
@@ -107,6 +167,9 @@ export function ShiftsPage(): React.JSX.Element {
   const [startTime, setStartTime] = useState('18:00');
   const [endTime, setEndTime] = useState('02:00');
   const [area, setArea] = useState('');
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>('NONE');
+  const [repeatUntil, setRepeatUntil] = useState('');
+  const [customDays, setCustomDays] = useState<number[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const weekEnd = addDays(weekStart, 6);
 
@@ -120,14 +183,23 @@ export function ShiftsPage(): React.JSX.Element {
     queryFn: () => api<UserListResponse>('/usuarios?page=1&pageSize=100&isActive=true'),
     enabled: canListUsers,
   });
+  const areasQuery = useQuery({
+    queryKey: ['catalog', 'areas-trabajo'],
+    queryFn: () => api<WorkAreaResponse[]>('/areas-trabajo'),
+  });
+  const areaOptions = areasQuery.data ?? [];
 
   const openCreate = (): void => {
+    const initialDate = today >= weekStart && today <= weekEnd ? today : weekStart;
     setEditing(null);
     setUserId('');
-    setWorkDate(today >= weekStart && today <= weekEnd ? today : weekStart);
+    setWorkDate(initialDate);
     setStartTime('18:00');
     setEndTime('02:00');
     setArea('');
+    setRepeatMode('NONE');
+    setRepeatUntil(addDays(initialDate, 27));
+    setCustomDays([isoWeekday(initialDate)]);
     setFormError(null);
     setDialogOpen(true);
   };
@@ -138,10 +210,36 @@ export function ShiftsPage(): React.JSX.Element {
     setWorkDate(shift.workDate);
     setStartTime(shift.startTime);
     setEndTime(shift.endTime);
-    setArea(shift.area ?? '');
+    setArea(shift.workArea ? String(shift.workArea.id) : '');
+    setRepeatMode('NONE');
+    setRepeatUntil(addDays(shift.workDate, 27));
+    setCustomDays([isoWeekday(shift.workDate)]);
     setFormError(null);
     setDialogOpen(true);
   };
+
+  const repeatWeekdays = repeatDaysFor(repeatMode, customDays);
+  const repeatRangeDays = repeatUntil ? diffDays(workDate, repeatUntil) : 0;
+  const repeatCount =
+    repeatMode !== 'NONE' && repeatUntil
+      ? countRecurringDates(workDate, repeatUntil, repeatWeekdays)
+      : 0;
+  const repeatError =
+    repeatMode === 'NONE'
+      ? null
+      : repeatMode === 'CUSTOM' && customDays.length === 0
+        ? 'Selecciona al menos un día de la semana.'
+        : !repeatUntil
+          ? 'Elige la fecha hasta la que se repetirá el turno.'
+          : repeatRangeDays < 0
+            ? 'La fecha límite debe ser igual o posterior a la fecha del turno.'
+            : repeatRangeDays > 366
+              ? 'El rango máximo para repetir turnos es de 1 año (366 días).'
+              : repeatCount === 0
+                ? 'Ninguno de los días seleccionados cae dentro del rango de fechas.'
+                : repeatCount > 180
+                  ? 'Puedes crear hasta 180 turnos por vez. Reduce el rango o los días.'
+                  : null;
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -155,23 +253,63 @@ export function ShiftsPage(): React.JSX.Element {
         workDate,
         startTime,
         endTime,
-        area: area === '' ? null : area,
+        workAreaId: area === '' ? null : Number(area),
       };
       if (editing) {
-        return api<ShiftResponse>(`/turnos/${editing.id}`, {
+        const shift = await api<ShiftResponse>(`/turnos/${editing.id}`, {
           method: 'PATCH',
           body,
           idem: newIdempotencyKey(),
         });
+        return { kind: 'single' as const, shift };
       }
-      return api<ShiftResponse>('/turnos', {
+      if (repeatMode !== 'NONE') {
+        if (repeatError) throw new Error(repeatError);
+        const result = await api<RecurringShiftsResponse>('/turnos/recurrentes', {
+          method: 'POST',
+          body: {
+            userId: numericUser,
+            from: workDate,
+            to: repeatUntil,
+            daysOfWeek: [...repeatWeekdays].sort((a, b) => a - b),
+            startTime,
+            endTime,
+            workAreaId: area === '' ? null : Number(area),
+          },
+          idem: newIdempotencyKey(),
+        });
+        return { kind: 'recurring' as const, result };
+      }
+      const shift = await api<ShiftResponse>('/turnos', {
         method: 'POST',
         body,
         idem: newIdempotencyKey(),
       });
+      return { kind: 'single' as const, shift };
     },
-    onSuccess: () => {
-      toast.success(editing ? 'Turno actualizado' : 'Turno creado');
+    onSuccess: (result) => {
+      if (result.kind === 'recurring') {
+        const { created, skipped } = result.result;
+        if (created > 0) {
+          toast.success(
+            `${created} turno${created === 1 ? '' : 's'} creado${created === 1 ? '' : 's'}`,
+          );
+        }
+        if (skipped.length > 0) {
+          const preview = skipped
+            .slice(0, 4)
+            .map((item) => item.workDate)
+            .join(', ');
+          toast.warning(
+            `${skipped.length} fecha${skipped.length === 1 ? '' : 's'} no creada${skipped.length === 1 ? '' : 's'} por superposición: ${preview}${skipped.length > 4 ? '…' : ''}`,
+          );
+        }
+        if (created === 0 && skipped.length === 0) {
+          toast.message('No se crearon turnos en ese rango.');
+        }
+      } else {
+        toast.success(editing ? 'Turno actualizado' : 'Turno creado');
+      }
       setDialogOpen(false);
       void queryClient.invalidateQueries({ queryKey: ['shifts'] });
     },
@@ -201,8 +339,8 @@ export function ShiftsPage(): React.JSX.Element {
   const allShifts = shiftsQuery.data ?? [];
   const shifts = allShifts.filter((shift) => {
     if (!areaFilter) return true;
-    if (areaFilter === 'NONE') return shift.area === null;
-    return shift.area === areaFilter;
+    if (areaFilter === 'NONE') return shift.workArea === null;
+    return shift.workArea !== null && String(shift.workArea.id) === areaFilter;
   });
   const days = Array.from({ length: 7 }, (_, index) => addDays(weekStart, index));
   const uniqueStaff = new Set(allShifts.map((shift) => shift.userId)).size;
@@ -221,6 +359,7 @@ export function ShiftsPage(): React.JSX.Element {
           </Button>
         }
       />
+      <SectionTabs section="/personal" />
 
       <Card className="mb-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
@@ -262,7 +401,7 @@ export function ShiftsPage(): React.JSX.Element {
                 htmlFor="shift-area-filter"
                 className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
               >
-                Área
+                Área de trabajo
               </label>
               <Select
                 id="shift-area-filter"
@@ -270,8 +409,11 @@ export function ShiftsPage(): React.JSX.Element {
                 onChange={(event) => setAreaFilter(event.target.value)}
               >
                 <option value="">Todas</option>
-                <option value="BARRA">Barra</option>
-                <option value="COCINA">Cocina</option>
+                {areaOptions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
                 <option value="NONE">Sin área</option>
               </Select>
             </div>
@@ -437,8 +579,8 @@ export function ShiftsPage(): React.JSX.Element {
                           {shift.user.email}
                         </p>
                         <div className="mt-2 flex items-center justify-between gap-2">
-                          <Badge tone={shift.area ? 'info' : 'neutral'}>
-                            {shift.area ? (AREA_LABEL[shift.area] ?? shift.area) : 'Sin área'}
+                          <Badge tone={shift.workArea ? 'info' : 'neutral'}>
+                            {shift.workArea ? shift.workArea.name : 'Sin área'}
                           </Badge>
                           <span className="text-[10px] text-muted">
                             {shift.attendanceCount} asist.
@@ -483,8 +625,12 @@ export function ShiftsPage(): React.JSX.Element {
             <Button variant="secondary" onClick={() => setDialogOpen(false)}>
               Cancelar
             </Button>
-            <Button loading={saveMutation.isPending} onClick={() => saveMutation.mutate()}>
-              Guardar turno
+            <Button
+              loading={saveMutation.isPending}
+              disabled={!editing && repeatMode !== 'NONE' && repeatError !== null}
+              onClick={() => saveMutation.mutate()}
+            >
+              {!editing && repeatMode !== 'NONE' ? 'Crear turnos' : 'Guardar turno'}
             </Button>
           </>
         }
@@ -524,12 +670,18 @@ export function ShiftsPage(): React.JSX.Element {
               onChange={(event) => setWorkDate(event.target.value)}
             />
           </Field>
-          <Field label="Área">
-            <Select value={area} onChange={(event) => setArea(event.target.value)}>
-              <option value="">Sin área</option>
-              <option value="BARRA">Barra</option>
-              <option value="COCINA">Cocina</option>
-            </Select>
+          <Field label="Área de trabajo" htmlFor="shift-area">
+            <CatalogQuickSelect
+              id="shift-area"
+              value={area}
+              onChange={setArea}
+              items={areaOptions}
+              emptyLabel="Sin área"
+              endpoint="areas-trabajo"
+              queryKey={['catalog', 'areas-trabajo']}
+              entityLabel="área de trabajo"
+              canManage={can('usuarios.areas_trabajo.gestionar')}
+            />
           </Field>
           <Field label="Inicio" htmlFor="shift-start">
             <Input
@@ -547,6 +699,105 @@ export function ShiftsPage(): React.JSX.Element {
               onChange={(event) => setEndTime(event.target.value)}
             />
           </Field>
+          {!editing ? (
+            <div className="space-y-3 rounded-xl border border-line bg-canvas/40 p-3.5 sm:col-span-2">
+              <div>
+                <p className="text-sm font-medium text-ink">Repetición</p>
+                <p className="mt-0.5 text-xs text-muted">
+                  Crea el turno una vez y repítelo en varias fechas. Después podrás editar o
+                  eliminar cada fecha por separado.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Repetir" htmlFor="shift-repeat">
+                  <Select
+                    id="shift-repeat"
+                    value={repeatMode}
+                    onChange={(event) => {
+                      const next = event.target.value as RepeatMode;
+                      setRepeatMode(next);
+                      if (next !== 'NONE') {
+                        if (!repeatUntil || repeatUntil < workDate) {
+                          setRepeatUntil(addDays(workDate, 27));
+                        }
+                        if (next === 'CUSTOM' && customDays.length === 0) {
+                          setCustomDays([isoWeekday(workDate)]);
+                        }
+                      }
+                    }}
+                  >
+                    {REPEAT_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                {repeatMode !== 'NONE' ? (
+                  <Field label="Repetir hasta" htmlFor="shift-repeat-until">
+                    <DatePicker
+                      id="shift-repeat-until"
+                      value={repeatUntil}
+                      min={workDate}
+                      max={addDays(workDate, 366)}
+                      onChange={(event) => setRepeatUntil(event.target.value)}
+                    />
+                  </Field>
+                ) : null}
+              </div>
+              {repeatMode === 'CUSTOM' ? (
+                <div>
+                  <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted">
+                    Días de la semana
+                  </p>
+                  <div
+                    role="group"
+                    aria-label="Días de la semana"
+                    className="flex flex-wrap gap-1.5"
+                  >
+                    {WEEKDAY_OPTIONS.map((day) => {
+                      const active = customDays.includes(day.value);
+                      return (
+                        <button
+                          key={day.value}
+                          type="button"
+                          title={day.name}
+                          aria-pressed={active}
+                          onClick={() =>
+                            setCustomDays((current) =>
+                              active
+                                ? current.filter((value) => value !== day.value)
+                                : [...current, day.value].sort((a, b) => a - b),
+                            )
+                          }
+                          className={`h-9 w-9 rounded-full border text-xs font-semibold transition-colors ${
+                            active
+                              ? 'border-transparent bg-accent text-accent-ink'
+                              : 'border-line bg-surface text-muted hover:text-ink'
+                          }`}
+                        >
+                          {day.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+              {repeatMode !== 'NONE' ? (
+                repeatError ? (
+                  <p role="alert" className="text-xs text-red-300">
+                    {repeatError}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted">
+                    Se crearán <strong className="text-ink">{repeatCount}</strong> turno
+                    {repeatCount === 1 ? '' : 's'} del {formatDateLabel(workDate)} al{' '}
+                    {formatDateLabel(repeatUntil)} en el horario {startTime}–{endTime}.
+                  </p>
+                )
+              ) : null}
+            </div>
+          ) : null}
           {editing && editing.attendanceCount > 0 ? (
             <p className="text-xs text-amber-300 sm:col-span-2">
               Este turno ya tiene asistencias: solo podrás cambiar el área.

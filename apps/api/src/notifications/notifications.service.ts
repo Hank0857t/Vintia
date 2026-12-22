@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
-import { PERMISSIONS, type PreparationArea } from '@vintia/shared';
+import { PERMISSIONS } from '@vintia/shared';
 import {
   DOMAIN_EVENTS,
   type AttendanceDutyChangedEvent,
@@ -201,15 +201,16 @@ export class NotificationService {
       where: { id: payload.tableId },
       select: { assignedWaiterId: true },
     });
-    const area = payload.preparationArea as PreparationArea;
+    const areaId = payload.area.id;
+    const areaName = payload.area.name;
     const userIds = await this.recipients.resolveRecipients(
       payload.branchId,
-      area,
+      areaName,
       table?.assignedWaiterId ?? null,
     );
     if (userIds.length === 0) {
       this.logger.warn(
-        `Pedido #${payload.orderItemId} sin destinatarios de turno (branch=${payload.branchId}, area=${area}).`,
+        `Pedido #${payload.orderItemId} sin destinatarios de turno (branch=${payload.branchId}, area=${areaName}/${areaId}).`,
       );
       return;
     }

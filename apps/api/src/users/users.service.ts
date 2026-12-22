@@ -10,6 +10,7 @@ import { Prisma } from '@prisma/client';
 import argon2 from 'argon2';
 import {
   PERMISSION_LEAF_KEYS,
+  type WorkAreaRef,
   type CreateUserInput,
   type ListUsersQuery,
   type PermissionKey,
@@ -32,7 +33,7 @@ export interface UserResponse {
   name: string;
   roleId: number;
   role: { id: number; name: string; isSystem: boolean };
-  preparationArea: 'BARRA' | 'COCINA' | null;
+  workArea: WorkAreaRef | null;
   isActive: boolean;
   autoGuidesEnabled: boolean;
   lastLoginAt: Date | null;
@@ -54,7 +55,7 @@ const userSelect = {
   email: true,
   name: true,
   roleId: true,
-  preparationArea: true,
+  workArea: { select: { id: true, name: true } },
   isActive: true,
   autoGuidesEnabled: true,
   lastLoginAt: true,
@@ -78,8 +79,8 @@ const targetUserSelect = {
   email: true,
   name: true,
   roleId: true,
+  workAreaId: true,
   isActive: true,
-  preparationArea: true,
   autoGuidesEnabled: true,
   role: { select: { id: true, name: true, isSystem: true } },
 } satisfies Prisma.UserSelect;
@@ -197,6 +198,10 @@ export class UsersService {
           select: roleWithPermissionsSelect,
         });
         this.assertCanAssignRole(actor, role);
+        const workAreaName =
+          input.workAreaId !== undefined && input.workAreaId !== null
+            ? await this.assertWorkAreaUsable(tx, input.workAreaId)
+            : null;
 
         const duplicate = await tx.user.findFirst({
           where: { email: { equals: email, mode: 'insensitive' } },
@@ -212,7 +217,7 @@ export class UsersService {
             name,
             passwordHash,
             roleId: role.id,
-            preparationArea: input.preparationArea ?? null,
+            workAreaId: input.workAreaId ?? null,
             autoGuidesEnabled: input.autoGuidesEnabled ?? true,
           },
           select: { id: true },
@@ -240,7 +245,8 @@ export class UsersService {
               roleId: role.id,
               roleName: role.name,
               branchIds,
-              preparationArea: input.preparationArea ?? null,
+              workAreaId: input.workAreaId ?? null,
+              workAreaName,
               autoGuidesEnabled: input.autoGuidesEnabled ?? true,
             },
             ip: meta.ip,
@@ -366,7 +372,7 @@ export class UsersService {
           }
         }
 
-        const preparationArea = input.preparationArea;
+        const workAreaId = input.workAreaId;
         const autoGuidesEnabled = input.autoGuidesEnabled;
         const newName = input.name !== undefined ? input.name.trim() : undefined;
 
@@ -374,11 +380,12 @@ export class UsersService {
         if (newName !== undefined && newName !== target.name) changedFields.push('name');
         if (email !== target.email) changedFields.push('email');
         if (newRole) changedFields.push('role');
-        if (
-          preparationArea !== undefined &&
-          (preparationArea ?? null) !== target.preparationArea
-        ) {
-          changedFields.push('preparationArea');
+        if (workAreaId !== undefined && (workAreaId ?? null) !== target.workAreaId) {
+          changedFields.push('workAreaId');
+        }
+        let workAreaName: string | null = null;
+        if (workAreaId !== undefined && workAreaId !== null) {
+          workAreaName = await this.assertWorkAreaUsable(tx, workAreaId);
         }
         if (
           autoGuidesEnabled !== undefined &&
@@ -404,7 +411,10 @@ export class UsersService {
         if (newName !== undefined) data.name = newName;
         if (email !== target.email) data.email = email;
         if (newRole) data.role = { connect: { id: newRole.id } };
-        if (preparationArea !== undefined) data.preparationArea = preparationArea;
+        if (workAreaId !== undefined) {
+          data.workArea =
+            workAreaId === null ? { disconnect: true } : { connect: { id: workAreaId } };
+        }
         if (autoGuidesEnabled !== undefined) data.autoGuidesEnabled = autoGuidesEnabled;
         if (passwordHash !== undefined) {
           data.passwordHash = passwordHash;
@@ -451,6 +461,7 @@ export class UsersService {
                 : { id: target.role.id, name: target.role.name },
               passwordReset: passwordHash !== undefined,
               branchIds: branchIds ?? null,
+              ...(workAreaId !== undefined ? { workAreaId, workAreaName } : {}),
             },
             ip: meta.ip,
             deviceInfo: meta.deviceInfo,
@@ -603,6 +614,18 @@ export class UsersService {
     return target;
   }
 
+  private async assertWorkAreaUsable(
+    tx: Prisma.TransactionClient,
+    workAreaId: number,
+  ): Promise<string> {
+    const area = await tx.workArea.findUnique({ where: { id: workAreaId } });
+    if (!area) throw new BadRequestException('El área de trabajo indicada no existe.');
+    if (!area.isActive) {
+      throw new BadRequestException('El área de trabajo indicada está inactiva.');
+    }
+    return area.name;
+  }
+
   private async resolveBranchIds(ids: readonly number[]): Promise<number[]> {
     const unique = Array.from(new Set(ids));
     if (unique.length === 0) {
@@ -627,7 +650,7 @@ export class UsersService {
       name: user.name,
       roleId: user.roleId,
       role: user.role,
-      preparationArea: user.preparationArea,
+      workArea: user.workArea,
       isActive: user.isActive,
       autoGuidesEnabled: user.autoGuidesEnabled,
       lastLoginAt: user.lastLoginAt,

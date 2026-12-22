@@ -11,9 +11,11 @@ import {
 } from '@nestjs/common';
 import {
   PERMISSIONS,
+  createRecurringShiftsSchema,
   createShiftSchema,
   listShiftsQuerySchema,
   updateShiftSchema,
+  type CreateRecurringShiftsInput,
   type CreateShiftInput,
   type ListShiftsQuery,
   type UpdateShiftInput,
@@ -24,7 +26,11 @@ import { Idempotent } from '../common/decorators/idempotent.decorator';
 import { RequestMetaParam } from '../common/decorators/request-meta.decorator';
 import { RequirePermissions } from '../common/decorators/require-permissions.decorator';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
-import { ShiftsService, type ShiftResponse } from './shifts.service';
+import {
+  ShiftsService,
+  type RecurringShiftsResponse,
+  type ShiftResponse,
+} from './shifts.service';
 
 @Controller('turnos')
 @RequirePermissions(PERMISSIONS.turnos.gestionar)
@@ -55,6 +61,17 @@ export class ShiftsController {
     @RequestMetaParam() meta: RequestMeta,
   ): Promise<ShiftResponse> {
     return this.shifts.create(body, actor, meta);
+  }
+
+  @Post('recurrentes')
+  @Idempotent()
+  createRecurring(
+    @Body(new ZodValidationPipe(createRecurringShiftsSchema))
+    body: CreateRecurringShiftsInput,
+    @CurrentUser() actor: AuthUser,
+    @RequestMetaParam() meta: RequestMeta,
+  ): Promise<RecurringShiftsResponse> {
+    return this.shifts.createRecurring(body, actor, meta);
   }
 
   @Patch(':id')

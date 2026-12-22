@@ -9,7 +9,6 @@ import {
   InventoryMovementType,
   OrderItemStatus,
   PaymentMethod,
-  PreparationArea,
   PurchaseStatus,
 } from './enums';
 import { isPermissionKey } from './permissions';
@@ -155,7 +154,7 @@ export const createUserSchema = z.object({
   name: z.string().trim().min(2, 'El nombre es obligatorio.').max(80),
   password: userPasswordSchema,
   roleId: z.number().int().positive(),
-  preparationArea: z.nativeEnum(PreparationArea).nullable().optional(),
+  workAreaId: z.number().int().positive().nullable().optional(),
   branchIds: branchIdsSchema.optional(),
   autoGuidesEnabled: z.boolean().optional(),
 });
@@ -167,7 +166,7 @@ export const updateUserSchema = z
     name: z.string().trim().min(2, 'El nombre es obligatorio.').max(80).optional(),
     password: userPasswordSchema.optional(),
     roleId: z.number().int().positive().optional(),
-    preparationArea: z.nativeEnum(PreparationArea).nullable().optional(),
+    workAreaId: z.number().int().positive().nullable().optional(),
     branchIds: branchIdsSchema.optional(),
     autoGuidesEnabled: z.boolean().optional(),
   })
@@ -296,12 +295,36 @@ export const createShiftSchema = z
     workDate: dateOnlySchema,
     startTime: hourMinuteSchema,
     endTime: hourMinuteSchema,
-    area: z.nativeEnum(PreparationArea).nullable().optional(),
+    workAreaId: z.number().int().positive().nullable().optional(),
   })
   .refine((value) => value.startTime !== value.endTime, {
     message: 'La hora de inicio y la hora de fin no pueden ser iguales.',
   });
 export type CreateShiftInput = z.infer<typeof createShiftSchema>;
+
+export const createRecurringShiftsSchema = z
+  .object({
+    userId: z.number().int().positive(),
+    from: dateOnlySchema,
+    to: dateOnlySchema,
+    daysOfWeek: z
+      .array(z.number().int().min(1).max(7))
+      .min(1)
+      .max(7)
+      .refine((days) => new Set(days).size === days.length, {
+        message: 'No repitas días de la semana.',
+      }),
+    startTime: hourMinuteSchema,
+    endTime: hourMinuteSchema,
+    workAreaId: z.number().int().positive().nullable().optional(),
+  })
+  .refine((value) => value.from <= value.to, {
+    message: 'La fecha "desde" no puede ser posterior a la fecha "hasta".',
+  })
+  .refine((value) => value.startTime !== value.endTime, {
+    message: 'La hora de inicio y la hora de fin no pueden ser iguales.',
+  });
+export type CreateRecurringShiftsInput = z.infer<typeof createRecurringShiftsSchema>;
 
 export const updateShiftSchema = z
   .object({
@@ -309,7 +332,7 @@ export const updateShiftSchema = z
     workDate: dateOnlySchema.optional(),
     startTime: hourMinuteSchema.optional(),
     endTime: hourMinuteSchema.optional(),
-    area: z.nativeEnum(PreparationArea).nullable().optional(),
+    workAreaId: z.number().int().positive().nullable().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: 'Envía al menos un campo para actualizar.',
@@ -464,6 +487,43 @@ export const updateSupplierSchema = z
   .refine(hasAtLeastOneKey, { message: 'Envía al menos un campo para actualizar.' });
 export type UpdateSupplierInput = z.infer<typeof updateSupplierSchema>;
 
+// ---------- Inventario: áreas de preparación ----------
+
+export const areaColorSchema = z
+  .string()
+  .trim()
+  .regex(/^#[0-9a-fA-F]{6}$/, 'El color debe ser hexadecimal (#RRGGBB).');
+
+export const createAreaSchema = z.object({
+  name: z.string().trim().min(2, 'El nombre es obligatorio.').max(60),
+  color: areaColorSchema.optional(),
+});
+export type CreateAreaInput = z.infer<typeof createAreaSchema>;
+
+export const updateAreaSchema = z
+  .object({
+    name: z.string().trim().min(2, 'El nombre es obligatorio.').max(60).optional(),
+    color: areaColorSchema.optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(hasAtLeastOneKey, { message: 'Envía al menos un campo para actualizar.' });
+export type UpdateAreaInput = z.infer<typeof updateAreaSchema>;
+
+// ---------- Personal: áreas de trabajo ----------
+
+export const createWorkAreaSchema = z.object({
+  name: z.string().trim().min(2, 'El nombre es obligatorio.').max(60),
+});
+export type CreateWorkAreaInput = z.infer<typeof createWorkAreaSchema>;
+
+export const updateWorkAreaSchema = z
+  .object({
+    name: z.string().trim().min(2, 'El nombre es obligatorio.').max(60).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(hasAtLeastOneKey, { message: 'Envía al menos un campo para actualizar.' });
+export type UpdateWorkAreaInput = z.infer<typeof updateWorkAreaSchema>;
+
 // ---------- Inventario: productos ----------
 
 export const createProductSchema = z.object({
@@ -473,7 +533,7 @@ export const createProductSchema = z.object({
   sku: nullableText(50),
   barcode: nullableText(60),
   description: nullableText(500),
-  preparationArea: z.nativeEnum(PreparationArea),
+  areaId: z.number().int().positive(),
   salePrice: nonNegativeMoneySchema,
   priceIncludesIgv: z.boolean().default(true),
   /** Si se omite, se usa el IGV configurado en el local (`LocalSettings.taxRate`). */
@@ -496,7 +556,7 @@ export const updateProductSchema = z
     sku: nullableText(50),
     barcode: nullableText(60),
     description: nullableText(500),
-    preparationArea: z.nativeEnum(PreparationArea).optional(),
+    areaId: z.number().int().positive().optional(),
     salePrice: nonNegativeMoneySchema.optional(),
     priceIncludesIgv: z.boolean().optional(),
     taxRate: taxRateSchema.optional(),
@@ -514,7 +574,7 @@ export const listProductsQuerySchema = paginationQuerySchema.extend({
   search: z.string().trim().max(100).optional(),
   categoryId: z.coerce.number().int().positive().optional(),
   brandId: z.coerce.number().int().positive().optional(),
-  preparationArea: z.nativeEnum(PreparationArea).optional(),
+  areaId: z.coerce.number().int().positive().optional(),
   isActive: booleanQuerySchema.optional(),
 });
 export type ListProductsQuery = z.infer<typeof listProductsQuerySchema>;
@@ -595,9 +655,16 @@ export const adjustStockSchema = z
   });
 export type AdjustStockInput = z.infer<typeof adjustStockSchema>;
 
-export const listAdjustmentsQuerySchema = paginationQuerySchema.extend({
-  productId: z.coerce.number().int().positive().optional(),
-});
+export const listAdjustmentsQuerySchema = paginationQuerySchema
+  .extend({
+    productId: z.coerce.number().int().positive().optional(),
+    type: z.enum(['AJUSTE', 'MERMA']).optional(),
+    from: dateOnlySchema.optional(),
+    to: dateOnlySchema.optional(),
+  })
+  .refine((value) => !value.from || !value.to || value.from <= value.to, {
+    message: 'La fecha "desde" no puede ser posterior a la fecha "hasta".',
+  });
 export type ListAdjustmentsQuery = z.infer<typeof listAdjustmentsQuerySchema>;
 
 // ---------- Caja ----------

@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Check,
   ClipboardList,
   Clock3,
   Minus,
@@ -33,7 +34,9 @@ import { CartSheet } from './CartSheet';
 import { JoinSheet } from './JoinSheet';
 import { OrdersTab } from './OrdersTab';
 import { HelpSheet } from './HelpSheet';
-import { HelpCircle } from './icons';
+import { MenuGuide } from './MenuGuide';
+import { Select } from './Select';
+import { HelpCircle, X } from './icons';
 import { ThemeToggle } from './ThemeToggle';
 import {
   BrandMark,
@@ -44,6 +47,15 @@ import {
   centsToMoney,
   toCents,
 } from './ui';
+
+function normalizeText(value: string): string {
+  return value
+    .toLocaleLowerCase('es')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+type MenuSort = 'ORDER' | 'PRICE_ASC' | 'PRICE_DESC' | 'NAME';
 
 const GUEST_ORDER_EVENTS = [
   'order.item.confirmation_requested',
@@ -92,6 +104,7 @@ function ProductCard({
   quantity,
   canAdd,
   index,
+  highlighted = false,
   onAdd,
   onQuantity,
 }: {
@@ -99,6 +112,7 @@ function ProductCard({
   quantity: number;
   canAdd: boolean;
   index: number;
+  highlighted?: boolean;
   onAdd: () => void;
   onQuantity: (quantity: number) => void;
 }): React.JSX.Element {
@@ -107,7 +121,13 @@ function ProductCard({
   const lowStock = !soldOut && stock <= 3;
   return (
     <article
-      className="animate-rise hover-lift flex items-stretch gap-3 rounded-[1.45rem] border border-line bg-surface p-3.5"
+      id={`menu-product-${product.id}`}
+      data-guide="menu-product"
+      className={`animate-rise hover-lift flex items-stretch gap-3 rounded-[1.45rem] border bg-surface p-3.5 transition-[border-color,box-shadow] duration-300 ${
+        highlighted
+          ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/35'
+          : 'border-line'
+      }`}
       style={{ animationDelay: `${Math.min(index, 8) * 45}ms` }}
     >
       <div className="brand-tile relative flex h-[4.4rem] w-[4.4rem] shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-line">
@@ -133,6 +153,11 @@ function ProductCard({
               </span>
             ) : null}
           </div>
+          {product.brandName ? (
+            <p className="mt-0.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--brand)]">
+              {product.brandName}
+            </p>
+          ) : null}
           {product.description ? (
             <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-muted">
               {product.description}
@@ -201,9 +226,18 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
 
   const [tab, setTab] = useState<'carta' | 'pedidos'>('carta');
   const [search, setSearch] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchActiveIndex, setSearchActiveIndex] = useState(0);
+  const [onlyAvailable, setOnlyAvailable] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [brandFilter, setBrandFilter] = useState('');
+  const [areaFilter, setAreaFilter] = useState('');
+  const [sortBy, setSortBy] = useState<MenuSort>('ORDER');
+  const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [joinMode, setJoinMode] = useState<'order' | 'browse' | 'request'>('browse');
   const [submitting, setSubmitting] = useState(false);
@@ -211,6 +245,8 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
   const idemRef = useRef<{ signature: string; key: string } | null>(null);
   const autoJoinRef = useRef(false);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
 
   const cartaQuery = useQuery({
     queryKey: ['public-carta', qrToken],
@@ -287,20 +323,119 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
   }, [data, brandName, table]);
 
   const products = items;
-  const filtered = useMemo(() => {
-    const normalize = (value: string): string =>
-      value
-        .toLocaleLowerCase('es')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
-    const term = normalize(search.trim());
-    if (term.length === 0) return products;
-    return products.filter((product) =>
-      normalize(`${product.name} ${product.categoryName} ${product.description ?? ''}`).includes(
-        term,
+  const categoryOptions = useMemo(
+    () => Array.from(new Set(products.map((product) => product.categoryName))),
+    [products],
+  );
+  const brandOptions = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          products
+            .map((product) => product.brandName)
+            .filter((name): name is string => Boolean(name)),
+        ),
       ),
+    [products],
+  );
+  const areaOptions = useMemo(
+    () => Array.from(new Map(products.map((product) => [product.area.id, product.area])).values()),
+    [products],
+  );
+  const showAreaFilter = areaOptions.length > 1;
+  const baseProducts = useMemo(
+    () =>
+      products.filter((product) => {
+        if (onlyAvailable && Number(product.availableStock) <= 0) return false;
+        if (categoryFilter && product.categoryName !== categoryFilter) return false;
+        if (brandFilter && product.brandName !== brandFilter) return false;
+        if (areaFilter && String(product.area.id) !== areaFilter) return false;
+        return true;
+      }),
+    [products, onlyAvailable, categoryFilter, brandFilter, areaFilter],
+  );
+  const matches = useMemo(() => {
+    const term = normalizeText(search.trim());
+    if (term.length === 0) return baseProducts;
+    return baseProducts.filter((product) =>
+      normalizeText(
+        `${product.name} ${product.categoryName} ${product.brandName ?? ''} ${
+          product.description ?? ''
+        }`,
+      ).includes(term),
     );
-  }, [products, search]);
+  }, [baseProducts, search]);
+  const filtered = useMemo(() => {
+    const list = [...matches];
+    if (sortBy === 'PRICE_ASC') {
+      list.sort((a, b) => Number(a.salePrice) - Number(b.salePrice));
+    } else if (sortBy === 'PRICE_DESC') {
+      list.sort((a, b) => Number(b.salePrice) - Number(a.salePrice));
+    } else if (sortBy === 'NAME') {
+      list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    }
+    return list;
+  }, [matches, sortBy]);
+  const suggestions = search.trim().length > 0 ? matches.slice(0, 8) : [];
+  const showSuggestions = searchOpen && search.trim().length > 0;
+  const safeSearchIndex = Math.min(
+    searchActiveIndex,
+    Math.max(0, suggestions.length - 1),
+  );
+  const hasActiveFilters =
+    onlyAvailable ||
+    Boolean(categoryFilter) ||
+    Boolean(brandFilter) ||
+    Boolean(areaFilter) ||
+    sortBy !== 'ORDER';
+  const activeCriteria = hasActiveFilters || search.trim().length > 0;
+  const resetFilters = (): void => {
+    setOnlyAvailable(false);
+    setCategoryFilter('');
+    setBrandFilter('');
+    setAreaFilter('');
+    setSortBy('ORDER');
+  };
+
+  useEffect(() => {
+    if (!searchOpen) return undefined;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.target instanceof Node && !searchBoxRef.current?.contains(event.target)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [searchOpen]);
+
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const selectProduct = (product: CartaProduct): void => {
+    setSearch('');
+    setSearchOpen(false);
+    setSearchActiveIndex(0);
+    setActiveCategory(product.categoryName);
+    setSelectedProductId(product.id);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    window.setTimeout(() => {
+      document
+        .getElementById(`menu-product-${product.id}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setSelectedProductId(null);
+      highlightTimerRef.current = null;
+    }, 2800);
+  };
 
   const grouped = useMemo(() => {
     const map = new Map<string, CartaProduct[]>();
@@ -483,7 +618,10 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
   return (
     <div className="min-h-dvh w-full">
       <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col pb-48">
-        <header className="brand-glass sticky top-0 z-30 border-b border-line px-4 pb-2.5 pt-safe">
+        <header
+          data-guide="menu-header"
+          className="brand-glass sticky top-0 z-30 border-b border-line px-4 pb-2.5 pt-safe"
+        >
           <div className="flex items-center justify-between gap-3 pt-2">
             <div className="flex min-w-0 items-center gap-2.5">
               <BrandMark name={brandName} logoUrl={brand?.logoUrl ?? null} size="md" />
@@ -497,6 +635,16 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Abrir guía rápida"
+                title="Guía rápida"
+                onClick={() => setGuideOpen(true)}
+                className="press flex h-9 items-center justify-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[11px] font-semibold text-[var(--brand)] hover:bg-panel"
+              >
+                <Sparkles className="h-[17px] w-[17px]" />
+                <span className="hidden min-[400px]:inline">Guía</span>
+              </button>
               <button
                 type="button"
                 aria-label="Ayuda para pedir"
@@ -540,6 +688,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
             <div
               role="tablist"
               aria-label="Categorías de la carta"
+              data-guide="menu-categories"
               className="scrollbar-none -mx-1 mt-3 flex gap-2 overflow-x-auto px-1 pb-1"
             >
               {categories.map((category) => {
@@ -652,18 +801,250 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                       </Card>
                     ) : null}
 
-                    <div className="relative mb-4">
+                    <div ref={searchBoxRef} className="relative mb-4" data-guide="menu-search">
                       <Search
-                        className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+                        className="pointer-events-none absolute left-3.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-muted"
                         aria-hidden="true"
                       />
                       <Input
-                        aria-label="Buscar en la carta"
-                        placeholder="Buscar en la carta…"
+                        role="combobox"
+                        aria-label="Buscar o seleccionar un producto"
+                        aria-expanded={showSuggestions}
+                        aria-controls="menu-search-listbox"
+                        aria-autocomplete="list"
+                        aria-activedescendant={
+                          showSuggestions && suggestions[safeSearchIndex]
+                            ? `menu-suggestion-${suggestions[safeSearchIndex].id}`
+                            : undefined
+                        }
+                        placeholder="Buscar o elegir un producto…"
                         value={search}
-                        className="h-12 pl-10"
-                        onChange={(event) => setSearch(event.target.value)}
+                        className="h-12 pl-10 pr-11"
+                        onFocus={() => setSearchOpen(true)}
+                        onChange={(event) => {
+                          setSearch(event.target.value);
+                          setSearchOpen(true);
+                          setSearchActiveIndex(0);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'ArrowDown') {
+                            event.preventDefault();
+                            setSearchOpen(true);
+                            setSearchActiveIndex((current) =>
+                              Math.min(suggestions.length - 1, current + 1),
+                            );
+                          } else if (event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setSearchActiveIndex((current) => Math.max(0, current - 1));
+                          } else if (event.key === 'Enter') {
+                            if (showSuggestions && suggestions[safeSearchIndex]) {
+                              event.preventDefault();
+                              selectProduct(suggestions[safeSearchIndex]);
+                            }
+                          } else if (event.key === 'Escape') {
+                            setSearchOpen(false);
+                          }
+                        }}
                       />
+                      {search.length > 0 ? (
+                        <button
+                          type="button"
+                          aria-label="Limpiar búsqueda"
+                          onClick={() => {
+                            setSearch('');
+                            setSearchOpen(false);
+                            setSearchActiveIndex(0);
+                          }}
+                          className="press absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:bg-panel hover:text-ink"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      ) : null}
+
+                      {showSuggestions ? (
+                        <div className="animate-fade absolute inset-x-0 top-[calc(100%+0.4rem)] z-40 overflow-hidden rounded-2xl border border-line bg-surface shadow-xl">
+                          {suggestions.length === 0 ? (
+                            <p className="px-3.5 py-4 text-center text-sm text-muted">
+                              No encontramos un producto con ese nombre.
+                            </p>
+                          ) : (
+                            <ul
+                              id="menu-search-listbox"
+                              role="listbox"
+                              aria-label="Productos encontrados"
+                              className="scrollbar-none max-h-72 overflow-y-auto p-1.5"
+                            >
+                              {suggestions.map((product, index) => {
+                                const active = index === safeSearchIndex;
+                                const stock = Number(product.availableStock);
+                                return (
+                                  <li
+                                    key={product.id}
+                                    id={`menu-suggestion-${product.id}`}
+                                    role="option"
+                                    aria-selected={active}
+                                  >
+                                    <button
+                                      type="button"
+                                      onMouseDown={(event) => event.preventDefault()}
+                                      onMouseEnter={() => setSearchActiveIndex(index)}
+                                      onClick={() => selectProduct(product)}
+                                      className={`press flex min-h-[3.25rem] w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                                        active ? 'bg-[var(--brand)]/10' : 'hover:bg-panel'
+                                      }`}
+                                    >
+                                      <span
+                                        className="brand-tile flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line font-display text-base text-ink/65"
+                                        aria-hidden="true"
+                                      >
+                                        {(product.name.trim().slice(0, 1) || '?').toUpperCase()}
+                                      </span>
+                                      <span className="min-w-0 flex-1">
+                                        <span className="block truncate text-sm font-medium text-ink">
+                                          {product.name}
+                                        </span>
+                                        <span className="block truncate text-[11px] text-muted">
+                                          {product.categoryName}
+                                          {product.brandName ? ` · ${product.brandName}` : ''}
+                                          {stock <= 0 ? ' · Agotado' : ''}
+                                        </span>
+                                      </span>
+                                      <span className="shrink-0 font-mono text-sm font-semibold text-ink">
+                                        {centsToMoney(toCents(product.salePrice))}
+                                      </span>
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                          {search.trim().length > 0 && matches.length > suggestions.length ? (
+                            <p className="border-t border-line px-3.5 py-2 text-[11px] text-muted">
+                              Mostrando {suggestions.length} de {matches.length} · escribe para
+                              afinar la búsqueda.
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div data-guide="menu-filters" className="mb-4 space-y-2">
+                      <div className="relative -mx-1">
+                        <div className="scrollbar-none flex snap-x items-center gap-2 overflow-x-auto px-1 pb-1 pr-8">
+                        <button
+                          type="button"
+                          aria-pressed={onlyAvailable}
+                          onClick={() => setOnlyAvailable((current) => !current)}
+                          className={`press flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors duration-200 ${
+                            onlyAvailable
+                              ? 'brand-chip-active border-transparent'
+                              : 'border-line bg-surface text-muted hover:text-ink'
+                          }`}
+                        >
+                          {onlyAvailable ? <Check className="h-3.5 w-3.5" /> : null}
+                          Solo disponibles
+                        </button>
+
+                        <Select
+                          ariaLabel="Filtrar por categoría"
+                          value={categoryFilter}
+                          onChange={setCategoryFilter}
+                          active={Boolean(categoryFilter)}
+                          options={[
+                            { value: '', label: 'Todas las categorías' },
+                            ...categoryOptions.map((category) => ({
+                              value: category,
+                              label: category,
+                            })),
+                          ]}
+                        />
+
+                        {brandOptions.length > 0 ? (
+                          <Select
+                            ariaLabel="Filtrar por marca"
+                            value={brandFilter}
+                            onChange={setBrandFilter}
+                            active={Boolean(brandFilter)}
+                            options={[
+                              { value: '', label: 'Todas las marcas' },
+                              ...brandOptions.map((brand) => ({
+                                value: brand,
+                                label: brand,
+                              })),
+                            ]}
+                          />
+                        ) : null}
+
+                        {showAreaFilter ? (
+                          <>
+                            <button
+                              type="button"
+                              aria-pressed={areaFilter === ''}
+                              onClick={() => setAreaFilter('')}
+                              className={`press h-10 shrink-0 rounded-full border px-3.5 text-xs font-semibold transition-colors duration-200 ${
+                                areaFilter === ''
+                                  ? 'brand-chip-active border-transparent'
+                                  : 'border-line bg-surface text-muted hover:text-ink'
+                              }`}
+                            >
+                              Todas las áreas
+                            </button>
+                            {areaOptions.map((area) => {
+                              const value = String(area.id);
+                              return (
+                                <button
+                                  key={area.id}
+                                  type="button"
+                                  aria-pressed={areaFilter === value}
+                                  onClick={() => setAreaFilter(value)}
+                                  className={`press h-10 shrink-0 rounded-full border px-3.5 text-xs font-semibold transition-colors duration-200 ${
+                                    areaFilter === value
+                                      ? 'brand-chip-active border-transparent'
+                                      : 'border-line bg-surface text-muted hover:text-ink'
+                                  }`}
+                                >
+                                  {area.name}
+                                </button>
+                              );
+                            })}
+                          </>
+                        ) : null}
+
+                        <Select
+                          ariaLabel="Ordenar productos"
+                          value={sortBy}
+                          onChange={(next) => setSortBy(next as MenuSort)}
+                          active={sortBy !== 'ORDER'}
+                          options={[
+                            { value: 'ORDER', label: 'Orden de carta' },
+                            { value: 'PRICE_ASC', label: 'Precio: menor a mayor' },
+                            { value: 'PRICE_DESC', label: 'Precio: mayor a menor' },
+                            { value: 'NAME', label: 'Nombre (A-Z)' },
+                          ]}
+                        />
+
+                        {hasActiveFilters ? (
+                          <button
+                            type="button"
+                            onClick={resetFilters}
+                            className="press h-10 shrink-0 rounded-full px-2.5 text-xs font-semibold text-[var(--brand)] underline-offset-2 hover:underline"
+                          >
+                            Limpiar filtros
+                          </button>
+                        ) : null}
+                        </div>
+                        <div
+                          className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[var(--color-canvas)] to-transparent"
+                          aria-hidden="true"
+                        />
+                      </div>
+
+                      {activeCriteria ? (
+                        <p className="text-[11px] text-muted">
+                          Mostrando {filtered.length} de {products.length} producto
+                          {products.length === 1 ? '' : 's'}
+                        </p>
+                      ) : null}
                     </div>
 
                     {grouped.length === 0 ? (
@@ -671,13 +1052,30 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                         <p className="font-display text-lg">
                           {products.length === 0
                             ? 'La carta está vacía por ahora'
-                            : 'No encontramos ese producto'}
+                            : hasActiveFilters && search.trim().length === 0
+                              ? 'No hay productos con esos filtros'
+                              : 'No encontramos ese producto'}
                         </p>
                         <p className="mt-1 text-sm text-muted">
                           {products.length === 0
                             ? 'Consulta con el personal.'
-                            : 'Prueba con otro nombre.'}
+                            : hasActiveFilters
+                              ? 'Prueba quitando algún filtro o cambiando la búsqueda.'
+                              : 'Prueba con otro nombre.'}
                         </p>
+                        {products.length > 0 && activeCriteria ? (
+                          <Button
+                            variant="secondary"
+                            className="mt-3 h-10"
+                            onClick={() => {
+                              setSearch('');
+                              setSearchOpen(false);
+                              resetFilters();
+                            }}
+                          >
+                            Limpiar filtros
+                          </Button>
+                        ) : null}
                       </Card>
                     ) : (
                       <div className="space-y-7">
@@ -705,6 +1103,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                                     quantity={quantity}
                                     canAdd={canAddOne}
                                     index={index}
+                                    highlighted={selectedProductId === product.id}
                                     onAdd={() => {
                                       addItem(product);
                                       setActiveCategory(category);
@@ -779,6 +1178,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
       >
         <button
           type="button"
+          data-guide="menu-cart"
           tabIndex={showCartBar ? 0 : -1}
           disabled={!showCartBar}
           onClick={() => {
@@ -829,6 +1229,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
           </button>
           <button
             type="button"
+            data-guide="menu-orders-tab"
             aria-current={tab === 'pedidos' ? 'page' : undefined}
             className={`press font-promo relative flex flex-col items-center gap-1 rounded-2xl py-1.5 text-[13px] font-normal uppercase tracking-[0.06em] transition-colors duration-200 ${
               tab === 'pedidos' ? 'text-[var(--brand)]' : 'text-muted hover:text-ink'
@@ -887,6 +1288,8 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
         onClose={() => setHelpOpen(false)}
         cancelWindowMinutes={data?.customerCancelWindowMinutes ?? 2}
       />
+
+      <MenuGuide open={guideOpen} onClose={() => setGuideOpen(false)} />
     </div>
   );
 }

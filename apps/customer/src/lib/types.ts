@@ -39,7 +39,8 @@ export interface CartaProduct {
   name: string;
   description: string | null;
   categoryName: string;
-  preparationArea: 'BARRA' | 'COCINA';
+  brandName: string | null;
+  area: { id: number; name: string; color: string };
   salePrice: string;
   taxRate: string;
   priceIncludesIgv: boolean;

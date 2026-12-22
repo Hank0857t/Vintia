@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { AreasController } from './areas.controller';
+import { AreasService } from './areas.service';
 import {
   BrandsController,
   CategoriesController,
@@ -14,6 +16,7 @@ import { StockService } from './stock.service';
 
 @Module({
   controllers: [
+    AreasController,
     CategoriesController,
     BrandsController,
     SuppliersController,
@@ -23,6 +26,7 @@ import { StockService } from './stock.service';
     AdjustmentsController,
   ],
   providers: [
+    AreasService,
     CategoriesService,
     BrandsService,
     SuppliersService,

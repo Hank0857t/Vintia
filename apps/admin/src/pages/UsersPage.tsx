@@ -1,7 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, UserX } from 'lucide-react';
+import {
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  UserRound,
+  Users,
+  UserX,
+} from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { CatalogQuickSelect } from '../components/CatalogQuickSelect';
 import { Combobox } from '../components/Combobox';
 import {
   Badge,
@@ -15,27 +24,35 @@ import {
   LoadingBlock,
   PageHeader,
   Select,
-  tableClass,
-  tdClass,
-  thClass,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
+import { cn } from '../lib/cn';
 import { formatDateTime } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
-import type { RoleResponse, UserListResponse, UserResponse } from '../lib/types';
+import { useDebouncedValue } from '../lib/use-debounced-value';
+import type {
+  RoleResponse,
+  UserListResponse,
+  UserResponse,
+  WorkAreaResponse,
+} from '../lib/types';
 
-const AREAS = [
-  { value: '', label: 'Sin área' },
-  { value: 'BARRA', label: 'Barra' },
-  { value: 'COCINA', label: 'Cocina' },
-] as const;
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const value = `${parts[0]?.[0] ?? ''}${parts[1]?.[0] ?? ''}`.toUpperCase();
+  return value || '?';
+}
 
 export function UsersPage(): React.JSX.Element {
   const queryClient = useQueryClient();
   const currentUser = useAuthStore((state) => state.user);
   const { can } = usePermissions();
   const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<UserResponse | null>(null);
   const [name, setName] = useState('');
@@ -45,25 +62,53 @@ export function UsersPage(): React.JSX.Element {
   const [area, setArea] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
+  const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+  if (debouncedSearch) params.set('search', debouncedSearch);
+  if (roleFilter) params.set('roleId', roleFilter);
+  if (statusFilter) params.set('isActive', statusFilter);
+
   const usersQuery = useQuery({
-    queryKey: ['users', search],
-    queryFn: () =>
-      api<UserListResponse>(
-        `/usuarios?page=1&pageSize=100${search.trim() ? `&search=${encodeURIComponent(search.trim())}` : ''}`,
-      ),
+    queryKey: ['users', debouncedSearch, roleFilter, statusFilter, page, pageSize],
+    queryFn: () => api<UserListResponse>(`/usuarios?${params.toString()}`),
   });
   const rolesQuery = useQuery({
     queryKey: ['roles'],
     queryFn: () => api<RoleResponse[]>('/roles'),
     enabled: can('roles.ver'),
   });
+  const areasQuery = useQuery({
+    queryKey: ['catalog', 'areas-trabajo'],
+    queryFn: () => api<WorkAreaResponse[]>('/areas-trabajo'),
+  });
+
+  const canChooseRole = can('roles.ver');
+  const canCreate = can('usuarios.crear');
+  const canEdit = can('usuarios.editar');
+  const canDeactivate = can('usuarios.desactivar');
+  const roleOptions = rolesQuery.data ?? [];
+  const users = usersQuery.data?.items ?? [];
+  const total = usersQuery.data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const fromRow = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const toRow = Math.min(total, page * pageSize);
+  const pageActive = users.filter((user) => user.isActive).length;
+  const pageInactive = users.length - pageActive;
+  const hasFilters = Boolean(debouncedSearch || roleFilter || statusFilter);
+
+  const clearFilters = (): void => {
+    setSearch('');
+    setRoleFilter('');
+    setStatusFilter('');
+    setPage(1);
+  };
 
   const openCreate = (): void => {
     setEditing(null);
     setName('');
     setEmail('');
     setPassword('');
-    setRoleId(rolesQuery.data?.[0] ? String(rolesQuery.data[0].id) : '');
+    setRoleId(roleOptions[0] ? String(roleOptions[0].id) : '');
     setArea('');
     setFormError(null);
     setDialogOpen(true);
@@ -75,7 +120,7 @@ export function UsersPage(): React.JSX.Element {
     setEmail(user.email);
     setPassword('');
     setRoleId(String(user.roleId));
-    setArea(user.preparationArea ?? '');
+    setArea(user.workArea ? String(user.workArea.id) : '');
     setFormError(null);
     setDialogOpen(true);
   };
@@ -92,7 +137,7 @@ export function UsersPage(): React.JSX.Element {
           name: name.trim(),
           email: email.trim(),
           roleId: numericRole,
-          preparationArea: area === '' ? null : area,
+          workAreaId: area === '' ? null : Number(area),
         };
         if (password.trim().length > 0) payload.password = password;
         return api<UserResponse>(`/usuarios/${editing.id}`, {
@@ -108,7 +153,7 @@ export function UsersPage(): React.JSX.Element {
           email: email.trim(),
           password,
           roleId: numericRole,
-          preparationArea: area === '' ? null : area,
+          workAreaId: area === '' ? null : Number(area),
         },
         idem: newIdempotencyKey(),
       });
@@ -141,103 +186,320 @@ export function UsersPage(): React.JSX.Element {
     }
   };
 
-  const canChooseRole = can('roles.ver');
-  const roleOptions = rolesQuery.data ?? [];
-
   return (
     <div>
       <PageHeader
         title="Usuarios"
         subtitle="Personal del local, su rol, área de preparación y estado de la cuenta."
         actions={
-          can('usuarios.crear') ? (
-            <Button onClick={openCreate} disabled={!canChooseRole}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Nuevo usuario
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={usersQuery.isFetching}
+              onClick={() => void usersQuery.refetch()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Actualizar
             </Button>
-          ) : null
+            {canCreate ? (
+              <Button onClick={openCreate} disabled={!canChooseRole}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Nuevo usuario
+              </Button>
+            ) : null}
+          </>
         }
       />
-
-      <div className="mb-4 max-w-sm">
-        <Input
-          aria-label="Buscar usuarios"
-          placeholder="Buscar por nombre o correo…"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      </div>
-      {!canChooseRole && can('usuarios.crear') ? (
+      {!canChooseRole && canCreate ? (
         <p className="mb-3 text-xs text-amber-300">
           Para crear usuarios necesitas también el permiso «Ver roles».
         </p>
       ) : null}
 
+      <div className="mb-4 grid gap-3 sm:grid-cols-3">
+        <Card className="flex items-center gap-3 p-3.5">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-accent">
+            <Users className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-[11px] uppercase tracking-wide text-muted">Usuarios</p>
+            <p className="font-mono text-2xl font-semibold leading-tight text-ink">{total}</p>
+          </div>
+        </Card>
+        <Card className="flex items-center gap-3 p-3.5">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--color-success)]/10 text-[var(--color-success)]">
+            <UserRound className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-[11px] uppercase tracking-wide text-muted">Activos (página)</p>
+            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
+              {pageActive}
+            </p>
+          </div>
+        </Card>
+        <Card className="flex items-center gap-3 p-3.5">
+          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--color-danger)]/10 text-[var(--color-danger)]">
+            <UserX className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-[11px] uppercase tracking-wide text-muted">Inactivos (página)</p>
+            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
+              {pageInactive}
+            </p>
+          </div>
+        </Card>
+      </div>
+
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="relative min-w-[12rem] flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label="Buscar usuarios"
+              placeholder="Buscar por nombre o correo…"
+              value={search}
+              className="h-10 rounded-xl pl-9"
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+          <div className="w-48">
+            <Combobox
+              aria-label="Filtrar por rol"
+              value={roleFilter}
+              onChange={(next) => {
+                setRoleFilter(next);
+                setPage(1);
+              }}
+              placeholder="Todos los roles"
+              searchPlaceholder="Buscar rol…"
+              options={[
+                { value: '', label: 'Todos los roles' },
+                ...roleOptions.map((role) => ({
+                  value: String(role.id),
+                  label: role.name,
+                })),
+              ]}
+            />
+          </div>
+          <div className="w-36">
+            <Select
+              aria-label="Filtrar por estado"
+              className="h-10"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">Todos</option>
+              <option value="true">Activos</option>
+              <option value="false">Inactivos</option>
+            </Select>
+          </div>
+          {hasFilters ? (
+            <Button variant="ghost" size="sm" onClick={clearFilters}>
+              Limpiar filtros
+            </Button>
+          ) : null}
+        </div>
+      </Card>
+
       {usersQuery.isLoading ? <LoadingBlock /> : null}
       {usersQuery.isError ? (
-        <ErrorState message={errorMessage(usersQuery.error)} onRetry={() => void usersQuery.refetch()} />
+        <ErrorState
+          message={errorMessage(usersQuery.error)}
+          onRetry={() => void usersQuery.refetch()}
+        />
       ) : null}
-      {usersQuery.data && usersQuery.data.items.length === 0 ? (
-        <EmptyState title="Sin usuarios" description="No hay usuarios que coincidan con la búsqueda." />
+      {usersQuery.data && users.length === 0 ? (
+        <EmptyState
+          title={hasFilters ? 'Sin usuarios con esos filtros' : 'Sin usuarios'}
+          description={
+            hasFilters
+              ? 'Prueba con otro nombre, rol o estado.'
+              : 'Crea el primer usuario para dar acceso al panel.'
+          }
+          action={
+            !hasFilters && canCreate && canChooseRole ? (
+              <Button onClick={openCreate}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Nuevo usuario
+              </Button>
+            ) : null
+          }
+        />
       ) : null}
 
-      {usersQuery.data && usersQuery.data.items.length > 0 ? (
-        <Card className="overflow-x-auto p-0" data-tour="users-list">
-          <table className={tableClass}>
-            <thead>
-              <tr>
-                <th className={thClass}>Usuario</th>
-                <th className={thClass}>Rol</th>
-                <th className={thClass}>Área</th>
-                <th className={thClass}>Locales</th>
-                <th className={thClass}>Último ingreso</th>
-                <th className={thClass}>Estado</th>
-                <th className={thClass}>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {usersQuery.data.items.map((user) => (
-                <tr key={user.id}>
-                  <td className={tdClass}>
-                    <p className="font-medium">{user.name}</p>
-                    <p className="text-xs text-muted">{user.email}</p>
-                  </td>
-                  <td className={tdClass}>{user.role.name}</td>
-                  <td className={tdClass}>{user.preparationArea ?? '—'}</td>
-                  <td className={tdClass}>{user.branches.map((b) => b.name).join(', ') || '—'}</td>
-                  <td className={tdClass}>{formatDateTime(user.lastLoginAt)}</td>
-                  <td className={tdClass}>
-                    <Badge tone={user.isActive ? 'success' : 'danger'}>
-                      {user.isActive ? 'Activo' : 'Inactivo'}
-                    </Badge>
-                  </td>
-                  <td className={tdClass}>
-                    <div className="flex flex-wrap gap-1.5">
-                      {can('usuarios.editar') && canChooseRole ? (
-                        <Button variant="secondary" size="sm" onClick={() => openEdit(user)}>
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          Editar
-                        </Button>
-                      ) : null}
-                      {can('usuarios.desactivar') && user.isActive && user.id !== currentUser?.id ? (
-                        <Button variant="danger" size="sm" onClick={() => onDeactivate(user)}>
-                          <UserX className="h-3.5 w-3.5" aria-hidden="true" />
-                          Desactivar
-                        </Button>
-                      ) : null}
+      {users.length > 0 ? (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3" data-tour="users-list">
+          {users.map((user) => {
+            const showActions =
+              (canEdit && canChooseRole) ||
+              (canDeactivate && user.isActive && user.id !== currentUser?.id);
+            return (
+              <Card
+                key={user.id}
+                className={cn('flex flex-col p-4', !user.isActive && 'bg-canvas/40')}
+              >
+                <div className="flex items-start gap-3">
+                  <span
+                    className={cn(
+                      'flex h-11 w-11 shrink-0 items-center justify-center rounded-full border text-sm font-semibold',
+                      user.isActive
+                        ? 'border-accent/35 bg-accent/10 text-accent'
+                        : 'border-line bg-panel text-muted',
+                    )}
+                    aria-hidden="true"
+                  >
+                    {initials(user.name)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h2 className="truncate font-medium text-ink" title={user.name}>
+                          {user.name}
+                          {user.id === currentUser?.id ? (
+                            <span className="ml-1.5 text-[10px] font-normal text-muted">(tú)</span>
+                          ) : null}
+                        </h2>
+                        <p className="truncate text-xs text-muted" title={user.email}>
+                          {user.email}
+                        </p>
+                      </div>
+                      <Badge tone={user.isActive ? 'success' : 'danger'}>
+                        {user.isActive ? 'Activo' : 'Inactivo'}
+                      </Badge>
                     </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      <Badge tone={user.role.isSystem ? 'accent' : 'info'}>
+                        {user.role.name}
+                      </Badge>
+                      <Badge tone="neutral">
+                        {user.workArea ? user.workArea.name : 'Sin área'}
+                      </Badge>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl bg-canvas px-3 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                      Locales
+                    </p>
+                    <p
+                      className="truncate text-xs text-ink"
+                      title={user.branches.map((branch) => branch.name).join(', ') || '—'}
+                    >
+                      {user.branches.map((branch) => branch.name).join(', ') || '—'}
+                    </p>
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                      Último ingreso
+                    </p>
+                    <p className="truncate text-xs text-ink">
+                      {formatDateTime(user.lastLoginAt)}
+                    </p>
+                  </div>
+                </div>
+
+                {showActions ? (
+                  <div className="mt-3 flex items-center gap-2 border-t border-line pt-3">
+                    {canEdit && canChooseRole ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="flex-1"
+                        onClick={() => openEdit(user)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        Editar
+                      </Button>
+                    ) : null}
+                    {canDeactivate && user.isActive && user.id !== currentUser?.id ? (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        className="flex-1"
+                        loading={deactivateMutation.isPending}
+                        onClick={() => onDeactivate(user)}
+                      >
+                        <UserX className="h-3.5 w-3.5" aria-hidden="true" />
+                        Desactivar
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </Card>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {usersQuery.data && total > 0 ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-xs text-muted">
+              Mostrando {fromRow}–{toRow} de {total} · página {page} de {totalPages}
+            </p>
+            <label className="inline-flex items-center gap-2 text-xs text-muted">
+              Mostrar
+              <Select
+                aria-label="Usuarios por página"
+                className="h-8 w-20 py-1 text-xs"
+                value={pageSize}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value));
+                  setPage(1);
+                }}
+              >
+                {[10, 15, 20, 25, 50].map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={page <= 1}
+              onClick={() => setPage((currentPage) => Math.max(1, currentPage - 1))}
+            >
+              Anterior
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={page >= totalPages}
+              onClick={() =>
+                setPage((currentPage) => Math.min(totalPages, currentPage + 1))
+              }
+            >
+              Siguiente
+            </Button>
+          </div>
+        </div>
       ) : null}
 
       <Dialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         title={editing ? `Editar usuario: ${editing.name}` : 'Nuevo usuario'}
+        description={
+          editing
+            ? 'Actualiza los datos, el rol o la contraseña del usuario.'
+            : 'Crea una cuenta para un miembro del personal.'
+        }
         footer={
           <>
             <Button variant="secondary" onClick={() => setDialogOpen(false)}>
@@ -294,18 +556,25 @@ export function UsersPage(): React.JSX.Element {
                 }))}
               />
             </Field>
-            <Field label="Área de preparación" htmlFor="user-area">
-              <Select id="user-area" value={area} onChange={(event) => setArea(event.target.value)}>
-                {AREAS.map((item) => (
-                  <option key={item.value} value={item.value}>
-                    {item.label}
-                  </option>
-                ))}
-              </Select>
+            <Field label="Área de trabajo" htmlFor="user-area">
+              <CatalogQuickSelect
+                id="user-area"
+                value={area}
+                onChange={setArea}
+                items={areasQuery.data ?? []}
+                emptyLabel="Sin área"
+                endpoint="areas-trabajo"
+                queryKey={['catalog', 'areas-trabajo']}
+                entityLabel="área de trabajo"
+                canManage={can('usuarios.areas_trabajo.gestionar')}
+              />
             </Field>
           </div>
           {formError ? (
-            <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+            <p
+              role="alert"
+              className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+            >
               {formError}
             </p>
           ) : null}

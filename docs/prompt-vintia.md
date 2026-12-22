@@ -148,7 +148,7 @@ Requisitos:
 # MÓDULO 3: INVENTARIO
 
 - Productos, categorías, proveedores, compras a proveedores, stock y ajustes de stock.
-- `Product` incluye `preparationArea` (`BARRA` | `COCINA`), precio de venta, costo, unidad, stock mínimo y estado activo.
+- `Product` incluye `areaId` (área de preparación dinámica: Barra, Cocina u otras creadas por el local), precio de venta, costo, unidad, stock mínimo y estado activo. El personal y los turnos usan un catálogo separado de **áreas de trabajo** (`WorkArea`: Salón, Barra, Cocina, Caja u otras).
 - **Cada entrada y salida de stock es un `InventoryMovement` inmutable** (tipos: COMPRA, VENTA, AJUSTE, REVERSA, MERMA). El stock actual se deriva de los movimientos (o se mantiene como saldo en `Product` actualizado siempre dentro de la misma transacción que crea el movimiento).
 - **Alertas de stock mínimo** por producto.
 - Los ajustes requieren motivo y quedan en el historial.
@@ -292,7 +292,7 @@ model WorkShift {
   workDate  DateTime @db.Date
   startTime String            // "18:00"
   endTime   String            // "02:00" (puede cruzar medianoche)
-  area      PreparationArea?
+  workArea  WorkArea?
   user      User     @relation(fields: [userId], references: [id])
   @@index([userId, workDate])
 }
@@ -355,15 +355,15 @@ model AttendanceBreak {
 Al crearse un pedido, notificar **solo** a los usuarios que cumplan **todo** lo siguiente:
 1. Tienen **asistencia abierta** y no están en descanso.
 2. Tienen el permiso **`notificaciones.pedidos.recibir`**.
-3. Pertenecen al **área** del producto (BARRA o COCINA).
-4. Si hay mesas o zonas asignadas por mesero, notificar al mesero asignado de esa mesa (más barra o cocina para preparar). Si no hay asignación, notificar a todo el personal de turno de ese rol.
+3. Pertenecen al **área de preparación** del producto: su **área de trabajo** (o la del turno abierto) coincide por nombre con esa área.
+4. Si hay mesas o zonas asignadas por mesero, notificar al mesero asignado de esa mesa (más el área para preparar). Si no hay asignación, notificar a todo el personal de turno de ese rol.
 
 Casos especiales:
 - Si **nadie** cumple las condiciones, notificar a un supervisor o administrador. Ajuste por local: bloquear los pedidos por QR con el mensaje "Pronto te atenderemos".
 - **Escalamiento:** si un ítem sigue `PENDIENTE` pasado un tiempo configurable, reenviar el aviso entre el personal de turno y, si persiste, notificar a un supervisor.
 
 ## Eventos en tiempo real
-`order.item.created`, `order.item.accepted`, `order.item.released`, `order.item.ready`, `order.item.delivered`, `order.item.cancelled`, `table.session.opened`, `table.session.closed`, `permissions.updated`. El evento de creación incluye: mesa, producto, cantidad, notas, quién lo pidió y área. Salas (rooms) por área (BARRA, COCINA) y por sesión de mesa.
+`order.item.created`, `order.item.accepted`, `order.item.released`, `order.item.ready`, `order.item.delivered`, `order.item.cancelled`, `table.session.opened`, `table.session.closed`, `permissions.updated`. El evento de creación incluye: mesa, producto, cantidad, notas, quién lo pidió y área. Salas (rooms) por área (`branch:{branchId}:area:{areaId}`) y por sesión de mesa.
 
 ## Panel del personal
 Sonido, contador de pendientes y bandeja de pedidos nuevos con acciones **Aceptar / Rechazar**. Vista de cada mesa con el estado de cada ítem y su responsable.
@@ -566,7 +566,7 @@ Mesas
  │                                 entregar, revertir_entrega, anular}
  └─ Cuentas:        mesas.cuentas.{dividir, mover_items, cobrar}
 Notificaciones
- └─ notificaciones.pedidos.recibir        (el área, BARRA o COCINA, sale de la configuración del usuario o turno)
+ └─ notificaciones.pedidos.recibir        (el área de trabajo, que coincide por nombre con el área de preparación, sale del usuario o turno)
 Asistencia y turnos
  ├─ asistencia.{marcar, ver_propia, ver_todos, corregir, exportar}
  └─ turnos.gestionar
@@ -588,10 +588,10 @@ Configuración
 Diseña el esquema Prisma completo con **todas** estas entidades desde el inicio (aunque algunas funciones se implementen después, el modelo debe soportarlas):
 
 - **Acceso:** `User`, `Role`, `Permission`, `RolePermission`.
-- **Inventario:** `Category`, `Product` (con `preparationArea`), `Supplier`, `Purchase`, `PurchaseItem`, `InventoryMovement`.
+- **Inventario:** `Category`, `Area` (área de preparación), `Product` (con `areaId`), `Supplier`, `Purchase`, `PurchaseItem`, `InventoryMovement`.
 - **Caja:** `CashRegister` (apertura/cierre, montos esperado y contado, diferencia), `CashMovement`, `Payment` (medio de pago).
 - **Mesas:** `Table` (con `qrToken`), `TableSession` (PIN, `accountMode`, `ageConfirmedAt`, `openedById`, `closedAt`), `Guest`, `Check`, `OrderItem`.
-- **Asistencia:** `WorkShift`, `Attendance`, `AttendanceBreak`.
+- **Asistencia:** `WorkShift` (con `workAreaId`), `WorkArea` (área de trabajo del personal), `Attendance`, `AttendanceBreak`.
 - **Notificaciones:** `PushSubscription`.
 - **Transversales:** `ActivityLog`, `IdempotencyKey`, `LocalSettings`, `UserGuideProgress`.
 

@@ -13,7 +13,8 @@ import { PrismaClient, type Prisma } from '@prisma/client';
 import { withoutImmutableGuards } from './immutable-cleanup';
 import { PERMISSIONS } from '@vintia/shared';
 import { ActivityService } from '../src/activity/activity.service';
-import type { OrderRecipientsService } from '../src/notifications/order-recipients.service';
+import { OrderRecipientsService } from '../src/notifications/order-recipients.service';
+import { PermissionsService } from '../src/roles/permissions.service';
 import { OrdersService } from '../src/orders/orders.service';
 import type { PrismaService } from '../src/prisma/prisma.service';
 
@@ -244,11 +245,12 @@ before(async () => {
 
   const category = await prisma.category.create({ data: { name: 'Guest Bebidas' } });
   state.categoryId = category.id;
+  const barra = await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } });
   const product = await prisma.product.create({
     data: {
       categoryId: category.id,
       name: 'Guest Pilsen',
-      preparationArea: 'BARRA',
+      areaId: barra.id,
       salePrice: '10.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
@@ -836,11 +838,12 @@ test('solicitud de apertura: cliente pide desde mesa libre y el personal acepta'
 });
 
 test('C-15: reserva blanda de stock, carta pública y vencimiento de pendientes', async () => {
+  const barra = await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } });
   const limited = await prisma.product.create({
     data: {
       categoryId: state.categoryId,
       name: 'Guest Única',
-      preparationArea: 'BARRA',
+      areaId: barra.id,
       salePrice: '15.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
@@ -941,4 +944,80 @@ test('C-15: reserva blanda de stock, carta pública y vencimiento de pendientes'
     body: { items: [{ productId: limited.id, quantity: 1 }] },
   });
   expectStatus(third, 201);
+});
+
+test('avisos: coincidencia por nombre entre área de trabajo y área de preparación', async () => {
+  const receivePermission = await prisma.permission.findUniqueOrThrow({
+    where: { key: PERMISSIONS.notificaciones.pedidos.recibir },
+  });
+  const role = await prisma.role.create({
+    data: { name: 'Guest Avisos Área', description: 'Solo recibe avisos por área' },
+  });
+  await prisma.rolePermission.create({
+    data: { roleId: role.id, permissionId: receivePermission.id },
+  });
+  const barra = await prisma.workArea.findFirstOrThrow({ where: { name: 'Barra' } });
+  const cocina = await prisma.workArea.findFirstOrThrow({ where: { name: 'Cocina' } });
+  const createReceiver = async (email: string, name: string, workAreaId: number) => {
+    const user = await prisma.user.create({
+      data: {
+        email,
+        name,
+        passwordHash: 'not-used-in-tests',
+        roleId: role.id,
+        workAreaId,
+        isActive: true,
+        branches: { create: { branchId: state.branchId, isDefault: true } },
+      },
+    });
+    await prisma.attendance.create({
+      data: {
+        branchId: state.branchId,
+        userId: user.id,
+        workDate: new Date(),
+        clockInAt: new Date(Date.now() - 60_000),
+        status: 'OPEN',
+        inMethod: 'APP',
+      },
+    });
+    return user;
+  };
+  const barraUser = await createReceiver('barra.area@guest.test', 'Barra Área', barra.id);
+  const cocinaUser = await createReceiver('cocina.area@guest.test', 'Cocina Área', cocina.id);
+
+  const recipients = new OrderRecipientsService(
+    prisma as unknown as PrismaService,
+    new PermissionsService(prisma as unknown as PrismaService),
+  );
+  const barraIds = await recipients.resolveRecipients(state.branchId, 'Barra', null);
+  assert.ok(barraIds.includes(barraUser.id), 'Debe avisar al personal de Barra');
+  assert.ok(!barraIds.includes(cocinaUser.id), 'No debe avisar a Cocina por un pedido de Barra');
+  const cocinaIds = await recipients.resolveRecipients(state.branchId, 'cocina', null);
+  assert.ok(cocinaIds.includes(cocinaUser.id), 'La coincidencia ignora mayúsculas/minúsculas');
+  assert.ok(!cocinaIds.includes(barraUser.id));
+
+  // El área de trabajo del turno abierto tiene prioridad sobre la del usuario.
+  const shift = await prisma.workShift.create({
+    data: {
+      branchId: state.branchId,
+      userId: barraUser.id,
+      workDate: new Date(),
+      startTime: '00:00',
+      endTime: '23:59',
+      workAreaId: cocina.id,
+    },
+  });
+  await prisma.attendance.updateMany({
+    where: { userId: barraUser.id, status: 'OPEN' },
+    data: { shiftId: shift.id },
+  });
+  const cocinaAfterShift = await recipients.resolveRecipients(state.branchId, 'Cocina', null);
+  assert.ok(cocinaAfterShift.includes(barraUser.id));
+  assert.ok(cocinaAfterShift.includes(cocinaUser.id));
+
+  await prisma.attendance.deleteMany({ where: { userId: { in: [barraUser.id, cocinaUser.id] } } });
+  await prisma.workShift.delete({ where: { id: shift.id } });
+  await prisma.user.deleteMany({ where: { id: { in: [barraUser.id, cocinaUser.id] } } });
+  await prisma.rolePermission.deleteMany({ where: { roleId: role.id } });
+  await prisma.role.delete({ where: { id: role.id } });
 });

@@ -77,7 +77,7 @@ export interface OrderItemEvent {
   productId: number;
   productName: string;
   quantity: number;
-  preparationArea: string;
+  area: { id: number; name: string; color: string };
   status: string;
   occurredAt: string;
   /** Empleado responsable del evento (aceptación, entrega, anulación...). */

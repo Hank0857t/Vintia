@@ -3,6 +3,10 @@ import { AlertTriangle, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
+import {
+  CatalogQuickSelect,
+  type QuickCatalogField,
+} from '../components/CatalogQuickSelect';
 import { Combobox } from '../components/Combobox';
 import {
   Badge,
@@ -21,13 +25,19 @@ import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
 import { usePermissions } from '../lib/permissions';
 import { useDebouncedValue } from '../lib/use-debounced-value';
-import type { BrandResponse, CategoryResponse, ProductListResponse, ProductResponse } from '../lib/types';
+import type {
+  AreaResponse,
+  BrandResponse,
+  CategoryResponse,
+  ProductListResponse,
+  ProductResponse,
+} from '../lib/types';
 
 interface ProductForm {
   name: string;
   categoryId: string;
   brandId: string;
-  preparationArea: 'BARRA' | 'COCINA';
+  areaId: string;
   salePrice: string;
   cost: string;
   taxRate: string;
@@ -40,11 +50,26 @@ interface ProductForm {
   priceChangeReason: string;
 }
 
+const CATEGORY_QUICK_FIELDS: readonly QuickCatalogField[] = [
+  {
+    key: 'description',
+    label: 'Descripción (opcional)',
+    placeholder: 'Ej. cervezas, pisco, bebidas',
+    maxLength: 250,
+    wide: true,
+    type: 'textarea',
+  },
+];
+
+const AREA_QUICK_FIELDS: readonly QuickCatalogField[] = [
+  { key: 'color', label: 'Color', type: 'color' },
+];
+
 const EMPTY_FORM: ProductForm = {
   name: '',
   categoryId: '',
   brandId: '',
-  preparationArea: 'BARRA',
+  areaId: '',
   salePrice: '',
   cost: '0',
   taxRate: '18',
@@ -55,11 +80,6 @@ const EMPTY_FORM: ProductForm = {
   initialStockReason: '',
   isActive: true,
   priceChangeReason: '',
-};
-
-const AREA_LABEL: Record<string, string> = {
-  BARRA: 'Barra',
-  COCINA: 'Cocina',
 };
 
 export function ProductsPage(): React.JSX.Element {
@@ -87,7 +107,7 @@ export function ProductsPage(): React.JSX.Element {
   });
   if (debouncedSearch) listParams.set('search', debouncedSearch);
   if (categoryFilter) listParams.set('categoryId', categoryFilter);
-  if (areaFilter) listParams.set('preparationArea', areaFilter);
+  if (areaFilter) listParams.set('areaId', areaFilter);
   if (statusFilter) listParams.set('isActive', statusFilter);
 
   const productsQuery = useQuery({
@@ -112,6 +132,10 @@ export function ProductsPage(): React.JSX.Element {
     queryFn: () => api<BrandResponse[]>('/marcas?isActive=true'),
     enabled: can(PERMISSIONS.inventario.marcas.ver),
   });
+  const areasQuery = useQuery({
+    queryKey: ['catalog', 'areas'],
+    queryFn: () => api<AreaResponse[]>('/areas'),
+  });
 
   const update = <K extends keyof ProductForm>(key: K, value: ProductForm[K]): void =>
     setForm((current) => ({ ...current, [key]: value }));
@@ -123,6 +147,9 @@ export function ProductsPage(): React.JSX.Element {
       ...EMPTY_FORM,
       taxRate: defaultTaxRate,
       categoryId: firstCategory ? String(firstCategory.id) : '',
+      areaId: areasQuery.data?.find((area) => area.isActive)
+        ? String(areasQuery.data.find((area) => area.isActive)!.id)
+        : '',
     });
     setFormError(null);
     setDialogOpen(true);
@@ -134,7 +161,7 @@ export function ProductsPage(): React.JSX.Element {
       name: product.name,
       categoryId: String(product.categoryId),
       brandId: product.brandId ? String(product.brandId) : '',
-      preparationArea: product.preparationArea,
+      areaId: String(product.area.id),
       salePrice: product.salePrice,
       cost: product.cost,
       taxRate: product.taxRate,
@@ -159,11 +186,13 @@ export function ProductsPage(): React.JSX.Element {
       const minStock = Number(form.minStock);
       const initialStock = Number(form.initialStock);
       const categoryId = Number(form.categoryId);
+      const areaId = Number(form.areaId);
       if (form.name.trim().length < 2) throw new Error('El nombre es obligatorio.');
       if (!Number.isInteger(categoryId) || categoryId <= 0) throw new Error('Selecciona una categoría.');
       if (!Number.isFinite(salePrice) || salePrice < 0) throw new Error('Ingresa un precio de venta válido.');
       if (!Number.isFinite(cost) || cost < 0) throw new Error('Ingresa un costo válido.');
       if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) throw new Error('IGV inválido.');
+      if (!Number.isInteger(areaId) || areaId <= 0) throw new Error('Selecciona un área de preparación.');
       if (!Number.isFinite(minStock) || minStock < 0) throw new Error('Stock mínimo inválido.');
       if (!editing && (!Number.isFinite(initialStock) || initialStock < 0)) throw new Error('Stock inicial inválido.');
 
@@ -172,7 +201,7 @@ export function ProductsPage(): React.JSX.Element {
           name: form.name.trim(),
           categoryId,
           brandId: form.brandId ? Number(form.brandId) : null,
-          preparationArea: form.preparationArea,
+          areaId,
           salePrice,
           cost,
           taxRate,
@@ -194,7 +223,7 @@ export function ProductsPage(): React.JSX.Element {
           name: form.name.trim(),
           categoryId,
           brandId: form.brandId ? Number(form.brandId) : null,
-          preparationArea: form.preparationArea,
+          areaId,
           salePrice,
           cost,
           taxRate,
@@ -316,8 +345,12 @@ export function ProductsPage(): React.JSX.Element {
               }}
             >
               <option value="">Todas las áreas</option>
-              <option value="BARRA">Barra</option>
-              <option value="COCINA">Cocina</option>
+              {(areasQuery.data ?? []).map((area) => (
+                <option key={area.id} value={area.id}>
+                  {area.name}
+                  {area.isActive ? '' : ' (inactiva)'}
+                </option>
+              ))}
             </Select>
           </div>
           <div className="w-32">
@@ -398,9 +431,7 @@ export function ProductsPage(): React.JSX.Element {
                     {product.sku ? ` · ${product.sku}` : ''}
                   </p>
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    <Badge tone={product.preparationArea === 'BARRA' ? 'info' : 'accent'}>
-                      {AREA_LABEL[product.preparationArea] ?? product.preparationArea}
-                    </Badge>
+                    <Badge tone="info">{product.area.name}</Badge>
                     {product.stock.lowStock ? (
                       <Badge tone="accent">
                         <AlertTriangle className="h-3 w-3" aria-hidden="true" />
@@ -542,44 +573,51 @@ export function ProductsPage(): React.JSX.Element {
             <Input id="prod-name" value={form.name} onChange={(e) => update('name', e.target.value)} />
           </Field>
           <Field label="Categoría" htmlFor="prod-category">
-            <Combobox
+            <CatalogQuickSelect
               id="prod-category"
-              aria-label="Categoría"
               value={form.categoryId}
               onChange={(next) => update('categoryId', next)}
-              placeholder="Selecciona una categoría…"
+              items={categoriesQuery.data ?? []}
+              emptyLabel="Selecciona una categoría…"
+              searchable
               searchPlaceholder="Buscar categoría…"
-              options={categories.map((category) => ({
-                value: String(category.id),
-                label: category.name,
-              }))}
+              endpoint="categorias"
+              queryKey={['catalog', 'categorias']}
+              entityLabel="categoría"
+              fields={CATEGORY_QUICK_FIELDS}
+              editValues={(item) => ({ description: item.description ?? '' })}
+              canManage={can(PERMISSIONS.inventario.categorias.gestionar)}
             />
           </Field>
           <Field label="Marca (opcional)" htmlFor="prod-brand">
-            <Combobox
+            <CatalogQuickSelect
               id="prod-brand"
-              aria-label="Marca"
               value={form.brandId}
               onChange={(next) => update('brandId', next)}
-              placeholder="Sin marca"
+              items={brandsQuery.data ?? []}
+              emptyLabel="Sin marca"
+              searchable
               searchPlaceholder="Buscar marca…"
-              options={[
-                { value: '', label: 'Sin marca' },
-                ...(brandsQuery.data ?? []).map((brand) => ({
-                  value: String(brand.id),
-                  label: brand.name,
-                })),
-              ]}
+              endpoint="marcas"
+              queryKey={['catalog', 'marcas']}
+              entityLabel="marca"
+              canManage={can(PERMISSIONS.inventario.marcas.gestionar)}
             />
           </Field>
-          <Field label="Área de preparación">
-            <Select
-              value={form.preparationArea}
-              onChange={(e) => update('preparationArea', e.target.value as 'BARRA' | 'COCINA')}
-            >
-              <option value="BARRA">Barra</option>
-              <option value="COCINA">Cocina</option>
-            </Select>
+          <Field label="Área de preparación" htmlFor="prod-area">
+            <CatalogQuickSelect
+              id="prod-area"
+              value={form.areaId}
+              onChange={(next) => update('areaId', next)}
+              items={areasQuery.data ?? []}
+              emptyLabel="Selecciona un área…"
+              endpoint="areas"
+              queryKey={['catalog', 'areas']}
+              entityLabel="área de preparación"
+              fields={AREA_QUICK_FIELDS}
+              editValues={(item) => ({ color: item.color })}
+              canManage={can(PERMISSIONS.inventario.areas.gestionar)}
+            />
           </Field>
           <Field label="Unidad" htmlFor="prod-unit">
             <Input id="prod-unit" value={form.unit} onChange={(e) => update('unit', e.target.value)} />

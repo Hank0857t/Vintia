@@ -3,12 +3,6 @@
  * Deben mantenerse alineados con los enums de `apps/api/prisma/schema.prisma`.
  */
 
-export const PreparationArea = {
-  BARRA: 'BARRA',
-  COCINA: 'COCINA',
-} as const;
-export type PreparationArea = (typeof PreparationArea)[keyof typeof PreparationArea];
-
 export const AttendanceStatus = {
   OPEN: 'OPEN',
   CLOSED: 'CLOSED',

@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import type { OrderItemStatus, PreparationArea } from '@vintia/shared';
+import type { AreaRef, OrderItemStatus } from '@vintia/shared';
 import { formatMoney, formatRate } from '../common/money';
 
 /** Relaciones que se cargan siempre al devolver un ítem de pedido. */
@@ -10,7 +10,7 @@ export const orderItemInclude = {
       name: true,
       sku: true,
       unit: true,
-      preparationArea: true,
+      area: { select: { id: true, name: true, color: true } },
       isActive: true,
     },
   },
@@ -46,7 +46,7 @@ export interface OrderItemResponse {
     name: string;
     sku: string | null;
     unit: string;
-    preparationArea: PreparationArea;
+    area: AreaRef;
     isActive: boolean;
   };
   quantity: number;

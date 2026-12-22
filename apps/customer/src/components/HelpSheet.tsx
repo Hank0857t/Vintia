@@ -95,7 +95,7 @@ export function HelpSheet({
             <ul className="mt-2 space-y-1.5 text-[13px] leading-relaxed text-muted">
               <li><strong className="text-ink">Por confirmar / Pendiente:</strong> el personal aún debe confirmar o aceptar tu pedido.</li>
               <li><strong className="text-ink">Aceptado:</strong> el personal ya lo tomó.</li>
-              <li><strong className="text-ink">En preparación:</strong> lo están preparando en barra o cocina.</li>
+              <li><strong className="text-ink">En preparación:</strong> lo están preparando en su área correspondiente.</li>
               <li><strong className="text-ink">Listo:</strong> pronto lo llevan a tu mesa.</li>
               <li><strong className="text-ink">Entregado:</strong> ya lo tienes. ¡Buen provecho!</li>
               <li><strong className="text-ink">Anulado:</strong> muestra el motivo; consulta al personal si tienes dudas.</li>

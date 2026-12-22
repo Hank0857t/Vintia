@@ -1,10 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ImagePlus, Save, Trash2 } from 'lucide-react';
+import {
+  Clock3,
+  ImagePlus,
+  Info,
+  Palette,
+  QrCode,
+  Save,
+  Store,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import {
-  type ClockMethod,
-} from '@vintia/shared';
+import { type ClockMethod } from '@vintia/shared';
+import { SectionTabs } from '../components/SectionTabs';
 import {
   Button,
   Card,
@@ -16,6 +25,7 @@ import {
   Textarea,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey, refreshMe } from '../lib/api';
+import { cn } from '../lib/cn';
 import { formatDateTime } from '../lib/format';
 import type { LocalSettingsResponse } from '../lib/types';
 
@@ -63,6 +73,82 @@ function toForm(settings: LocalSettingsResponse): ConfigForm {
     activeClockMethods: settings.activeClockMethods,
     autoGuidesEnabled: settings.autoGuidesEnabled,
   };
+}
+
+function Toggle({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+}): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        'relative h-7 w-12 shrink-0 rounded-full border transition-colors duration-200',
+        checked ? 'border-transparent bg-accent' : 'border-line bg-panel',
+      )}
+    >
+      <span
+        className={cn(
+          'absolute top-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-line bg-surface transition-transform duration-200',
+          checked ? 'translate-x-[1.55rem]' : 'translate-x-0.5',
+        )}
+        aria-hidden="true"
+      />
+    </button>
+  );
+}
+
+function SettingRow({
+  title,
+  description,
+  checked,
+  onChange,
+}: {
+  title: string;
+  description: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}): React.JSX.Element {
+  return (
+    <div className="flex items-start justify-between gap-3 rounded-xl border border-line bg-canvas/40 px-3.5 py-3">
+      <div>
+        <p className="text-sm font-medium text-ink">{title}</p>
+        <p className="mt-0.5 text-xs leading-relaxed text-muted">{description}</p>
+      </div>
+      <Toggle checked={checked} onChange={onChange} label={title} />
+    </div>
+  );
+}
+
+function SectionHeading({
+  icon: Icon,
+  title,
+  description,
+}: {
+  icon: typeof Store;
+  title: string;
+  description?: string;
+}): React.JSX.Element {
+  return (
+    <div className="mb-4 flex items-start gap-2.5">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-panel text-accent">
+        <Icon className="h-4 w-4" aria-hidden="true" />
+      </span>
+      <div>
+        <h2 className="font-display text-base font-semibold text-ink">{title}</h2>
+        {description ? <p className="mt-0.5 text-xs text-muted">{description}</p> : null}
+      </div>
+    </div>
+  );
 }
 
 function ConfigForm({
@@ -181,77 +267,280 @@ function ConfigForm({
     onError: (error) => setFormError(errorMessage(error)),
   });
 
+  const displayName =
+    form.tradeName.trim() || form.businessName.trim() || 'Nombre de tu local';
+  const initialForDiscard = toForm(initial);
+  const dirty = JSON.stringify(form) !== JSON.stringify(initialForDiscard);
+
   return (
     <form
-      className="space-y-5"
+      className="space-y-4"
       data-tour="config-form"
       onSubmit={(event) => {
         event.preventDefault();
         saveMutation.mutate();
       }}
     >
-      <div className="grid gap-4 xl:grid-cols-2">
-        <Card>
-          <h2 className="mb-4 text-base font-semibold">Datos del negocio</h2>
-          <div className="mb-4 rounded-xl border border-line bg-canvas/60 p-4">
-            <p className="mb-3 text-xs font-medium text-muted">Marca visible para tus clientes</p>
-            <div className="flex flex-wrap items-center gap-4">
-              <div
-                className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-xl font-bold"
-                style={{
-                  backgroundColor: form.primaryColor,
-                  color: '#111111',
-                }}
-              >
-                {form.logoUrl ? (
-                  <img
-                    src={form.logoUrl}
-                    alt="Logo del local"
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  (form.tradeName.trim() || form.businessName.trim() || 'L').slice(0, 1).toUpperCase()
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-base font-semibold">
-                  {form.tradeName.trim() || form.businessName.trim() || 'Nombre de tu local'}
-                </p>
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px] xl:items-start">
+        <div className="space-y-4">
+          <Card>
+            <SectionHeading
+              icon={Store}
+              title="Datos del negocio"
+              description="Datos fiscales y nombre que aparecen en el panel y comprobantes."
+            />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Nombre del local" htmlFor="cfg-business" className="sm:col-span-2">
+                <Input
+                  id="cfg-business"
+                  value={form.businessName}
+                  maxLength={120}
+                  onChange={(event) => update('businessName', event.target.value)}
+                />
+              </Field>
+              <Field label="Nombre comercial" htmlFor="cfg-trade">
+                <Input
+                  id="cfg-trade"
+                  value={form.tradeName}
+                  maxLength={120}
+                  onChange={(event) => update('tradeName', event.target.value)}
+                />
+              </Field>
+              <Field label="RUC (opcional)" htmlFor="cfg-taxid">
+                <Input
+                  id="cfg-taxid"
+                  value={form.taxId}
+                  maxLength={20}
+                  onChange={(event) => update('taxId', event.target.value)}
+                />
+              </Field>
+              <Field label="IGV por defecto (%)" htmlFor="cfg-taxrate">
+                <Input
+                  id="cfg-taxrate"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="100"
+                  value={form.taxRate}
+                  onChange={(event) => update('taxRate', event.target.value)}
+                />
                 <p className="text-xs text-muted">
-                  Se muestra en la carta del cliente por QR y en la tarjeta imprimible de cada mesa.
+                  Se usa en productos nuevos que no indiquen otra tasa.
                 </p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line px-2.5 text-xs font-medium text-ink hover:bg-panel">
-                    <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                    {uploadLogoMutation.isPending ? 'Subiendo…' : 'Subir logo'}
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      className="sr-only"
-                      disabled={uploadLogoMutation.isPending}
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        event.target.value = '';
-                        if (file) uploadLogoMutation.mutate(file);
-                      }}
-                    />
-                  </label>
-                  {form.logoUrl ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => update('logoUrl', null)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      Quitar logo
-                    </Button>
-                  ) : null}
-                </div>
-                <p className="mt-1.5 text-[11px] text-muted">PNG, JPG o WebP, máximo 2 MB.</p>
+              </Field>
+              <Field
+                label="Dirección fiscal (opcional)"
+                htmlFor="cfg-address"
+                className="sm:col-span-2"
+              >
+                <Textarea
+                  id="cfg-address"
+                  value={form.fiscalAddress}
+                  maxLength={250}
+                  onChange={(event) => update('fiscalAddress', event.target.value)}
+                />
+              </Field>
+            </div>
+          </Card>
+
+          <Card>
+            <SectionHeading
+              icon={QrCode}
+              title="Pedidos de clientes por QR"
+              description="Controla cómo se reciben, confirman y vencen los pedidos de las mesas."
+            />
+            <div className="space-y-3">
+              <SettingRow
+                title="Exigir confirmación del personal"
+                description="El pedido QR nace «Por confirmar» y no notifica hasta que el personal lo confirma."
+                checked={form.requireOrderConfirmation}
+                onChange={(next) => update('requireOrderConfirmation', next)}
+              />
+              <SettingRow
+                title="Bloquear pedidos QR sin personal de turno"
+                description="El cliente ve «Pronto te atenderemos» si no hay personal disponible."
+                checked={form.blockQrOrdersWithoutStaff}
+                onChange={(next) => update('blockQrOrdersWithoutStaff', next)}
+              />
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Cancelación del cliente (min)" htmlFor="cfg-cancel-window">
+                  <Input
+                    id="cfg-cancel-window"
+                    type="number"
+                    min="0"
+                    max="60"
+                    step="1"
+                    value={form.customerCancelWindowMinutes}
+                    onChange={(event) =>
+                      update('customerCancelWindowMinutes', event.target.value)
+                    }
+                  />
+                  <p className="text-[11px] text-muted">0 desactiva la cancelación.</p>
+                </Field>
+                <Field label="Escalamiento (min)" htmlFor="cfg-escalation">
+                  <Input
+                    id="cfg-escalation"
+                    type="number"
+                    min="0"
+                    max="1440"
+                    step="1"
+                    value={form.pendingEscalationMinutes}
+                    onChange={(event) => update('pendingEscalationMinutes', event.target.value)}
+                  />
+                  <p className="text-[11px] text-muted">0 desactiva el aviso.</p>
+                </Field>
+                <Field label="Vencimiento de pedidos (min)" htmlFor="cfg-order-ttl">
+                  <Input
+                    id="cfg-order-ttl"
+                    type="number"
+                    min="0"
+                    max="1440"
+                    step="1"
+                    value={form.pendingOrderTtlMinutes}
+                    onChange={(event) => update('pendingOrderTtlMinutes', event.target.value)}
+                  />
+                  <p className="text-[11px] text-muted">0 desactiva la anulación automática.</p>
+                </Field>
               </div>
             </div>
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          </Card>
+
+          <Card>
+            <SectionHeading
+              icon={Clock3}
+              title="Asistencia y guías"
+              description="Métodos de marcación, cierre automático y guías del personal."
+            />
+            <div className="space-y-3">
+              <div>
+                <p className="mb-2 text-xs font-medium text-muted">
+                  Métodos de marcación activos
+                </p>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {CLOCK_METHODS.map((method) => {
+                    const active = form.activeClockMethods.includes(method.value);
+                    return (
+                      <label
+                        key={method.value}
+                        className={cn(
+                          'flex cursor-pointer items-start gap-2.5 rounded-xl border px-3 py-2.5 text-sm transition-colors',
+                          active
+                            ? 'border-accent/50 bg-accent/10'
+                            : 'border-line bg-canvas/40 hover:border-line',
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 h-4 w-4 accent-[var(--color-accent)]"
+                          checked={active}
+                          onChange={() => toggleMethod(method.value)}
+                        />
+                        <span>
+                          <span className="block font-medium text-ink">{method.label}</span>
+                          <span className="block text-[11px] text-muted">{method.hint}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Tolerancia de cierre automático (min)" htmlFor="cfg-tolerance">
+                  <Input
+                    id="cfg-tolerance"
+                    type="number"
+                    min="0"
+                    max="240"
+                    step="1"
+                    value={form.autoCloseToleranceMinutes}
+                    onChange={(event) => update('autoCloseToleranceMinutes', event.target.value)}
+                  />
+                </Field>
+                <Field label="Rotación del QR (segundos)" htmlFor="cfg-rotation">
+                  <Input
+                    id="cfg-rotation"
+                    type="number"
+                    min="5"
+                    max="300"
+                    step="1"
+                    value={form.attendanceQrRotationSeconds}
+                    onChange={(event) => update('attendanceQrRotationSeconds', event.target.value)}
+                  />
+                </Field>
+              </div>
+              <SettingRow
+                title="Guías automáticas del local"
+                description="Ofrece recorridos guiados al personal al visitar una pantalla por primera vez."
+                checked={form.autoGuidesEnabled}
+                onChange={(next) => update('autoGuidesEnabled', next)}
+              />
+            </div>
+          </Card>
+        </div>
+
+        <aside className="space-y-4 xl:sticky xl:top-4">
+          <Card>
+            <SectionHeading
+              icon={Palette}
+              title="Marca del local"
+              description="Visible en la carta del cliente por QR y en las tarjetas de mesa."
+            />
+            <div className="rounded-xl border border-line bg-canvas/60 p-4">
+              <div className="flex items-center gap-3">
+                <div
+                  className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-lg font-bold"
+                  style={{
+                    backgroundColor: form.primaryColor,
+                    color: '#111111',
+                  }}
+                >
+                  {form.logoUrl ? (
+                    <img
+                      src={form.logoUrl}
+                      alt="Logo del local"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    displayName.slice(0, 1).toUpperCase()
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-ink">{displayName}</p>
+                  <p className="text-[11px] text-muted">Vista previa de marca</p>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 text-xs font-medium text-ink transition-colors hover:bg-line/70">
+                  <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {uploadLogoMutation.isPending ? 'Subiendo…' : 'Subir logo'}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="sr-only"
+                    disabled={uploadLogoMutation.isPending}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = '';
+                      if (file) uploadLogoMutation.mutate(file);
+                    }}
+                  />
+                </label>
+                {form.logoUrl ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => update('logoUrl', null)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Quitar
+                  </Button>
+                ) : null}
+              </div>
+              <p className="mt-2 text-[11px] text-muted">PNG, JPG o WebP, máximo 2 MB.</p>
+            </div>
+
+            <div className="mt-4">
               <Field label="Color de marca" htmlFor="cfg-color">
                 <div className="flex items-center gap-2">
                   <input
@@ -269,256 +558,81 @@ function ConfigForm({
                   />
                 </div>
               </Field>
-              <div className="flex items-end">
-                <div
-                  className="w-full rounded-lg px-3 py-2.5 text-center text-sm font-semibold"
-                  style={{
-                    backgroundColor: form.primaryColor,
-                    color: '#111111',
-                  }}
-                >
-                  Botón de ejemplo
-                </div>
+              <div
+                className="mt-3 w-full rounded-lg px-3 py-2.5 text-center text-sm font-semibold"
+                style={{
+                  backgroundColor: form.primaryColor,
+                  color: '#111111',
+                }}
+              >
+                Botón de ejemplo
               </div>
             </div>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Nombre del local" htmlFor="cfg-business" className="sm:col-span-2">
-              <Input
-                id="cfg-business"
-                value={form.businessName}
-                maxLength={120}
-                onChange={(event) => update('businessName', event.target.value)}
-              />
-            </Field>
-            <Field label="Nombre comercial" htmlFor="cfg-trade">
-              <Input
-                id="cfg-trade"
-                value={form.tradeName}
-                maxLength={120}
-                onChange={(event) => update('tradeName', event.target.value)}
-              />
-            </Field>
-            <Field label="RUC (opcional)" htmlFor="cfg-taxid">
-              <Input
-                id="cfg-taxid"
-                value={form.taxId}
-                maxLength={20}
-                onChange={(event) => update('taxId', event.target.value)}
-              />
-            </Field>
-            <Field label="IGV por defecto (%)" htmlFor="cfg-taxrate" className="sm:col-span-2">
-              <Input
-                id="cfg-taxrate"
-                type="number"
-                step="0.01"
-                min="0"
-                max="100"
-                value={form.taxRate}
-                onChange={(event) => update('taxRate', event.target.value)}
-              />
-              <p className="text-xs text-muted">
-                Se usa al crear productos nuevos cuyos formularios no indiquen otra tasa.
-              </p>
-            </Field>
-            <Field label="Dirección fiscal (opcional)" htmlFor="cfg-address" className="sm:col-span-2">
-              <Textarea
-                id="cfg-address"
-                value={form.fiscalAddress}
-                maxLength={250}
-                onChange={(event) => update('fiscalAddress', event.target.value)}
-              />
-            </Field>
-          </div>
-        </Card>
+          </Card>
 
-        <Card>
-          <h2 className="mb-4 text-base font-semibold">Pedidos de clientes por QR</h2>
-          <div className="space-y-3">
-            <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-sm">
-              <span>
-                <span className="font-medium">Exigir confirmación del personal</span>
-                <span className="block text-xs text-muted">
-                  El pedido QR nace «Por confirmar» y no notifica hasta que el personal lo confirma.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                className="mt-1 h-4 w-4 accent-amber-500"
-                checked={form.requireOrderConfirmation}
-                onChange={(event) => update('requireOrderConfirmation', event.target.checked)}
-              />
-            </label>
-            <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-sm">
-              <span>
-                <span className="font-medium">Bloquear pedidos QR sin personal de turno</span>
-                <span className="block text-xs text-muted">
-                  El cliente ve «Pronto te atenderemos» si no hay personal disponible.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                className="mt-1 h-4 w-4 accent-amber-500"
-                checked={form.blockQrOrdersWithoutStaff}
-                onChange={(event) => update('blockQrOrdersWithoutStaff', event.target.checked)}
-              />
-            </label>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Ventana de cancelación (min)" htmlFor="cfg-cancel-window">
-                <Input
-                  id="cfg-cancel-window"
-                  type="number"
-                  min="0"
-                  max="60"
-                  step="1"
-                  value={form.customerCancelWindowMinutes}
-                  onChange={(event) => update('customerCancelWindowMinutes', event.target.value)}
-                />
-                <p className="text-xs text-muted">0 desactiva la cancelación del cliente.</p>
-              </Field>
-              <Field label="Escalamiento de pendientes (min)" htmlFor="cfg-escalation">
-                <Input
-                  id="cfg-escalation"
-                  type="number"
-                  min="0"
-                  max="1440"
-                  step="1"
-                  value={form.pendingEscalationMinutes}
-                  onChange={(event) => update('pendingEscalationMinutes', event.target.value)}
-                />
-                <p className="text-xs text-muted">0 desactiva el aviso de escalamiento.</p>
-              </Field>
-              <Field label="Vencimiento de pedidos (min)" htmlFor="cfg-order-ttl">
-                <Input
-                  id="cfg-order-ttl"
-                  type="number"
-                  min="0"
-                  max="1440"
-                  step="1"
-                  value={form.pendingOrderTtlMinutes}
-                  onChange={(event) => update('pendingOrderTtlMinutes', event.target.value)}
-                />
-                <p className="text-xs text-muted">
-                  0 desactiva la anulación automática de pedidos pendientes.
-                </p>
-              </Field>
-            </div>
-          </div>
-        </Card>
-
-        <Card>
-          <h2 className="mb-4 text-base font-semibold">Asistencia y turnos</h2>
-          <div className="space-y-3">
-            <div>
-              <p className="mb-1.5 text-xs font-medium text-muted">Métodos de marcación activos</p>
-              <div className="grid gap-2 sm:grid-cols-3">
-                {CLOCK_METHODS.map((method) => (
-                  <label
-                    key={method.value}
-                    className="flex cursor-pointer items-start gap-2 rounded-lg border border-line px-3 py-2 text-sm"
-                  >
-                    <input
-                      type="checkbox"
-                      className="mt-0.5 h-4 w-4 accent-amber-500"
-                      checked={form.activeClockMethods.includes(method.value)}
-                      onChange={() => toggleMethod(method.value)}
-                    />
-                    <span>
-                      <span className="block font-medium">{method.label}</span>
-                      <span className="block text-[11px] text-muted">{method.hint}</span>
-                    </span>
-                  </label>
-                ))}
+          <Card>
+            <SectionHeading icon={Info} title="Datos fijos del local" />
+            <dl className="space-y-2.5 text-sm">
+              <div className="flex justify-between gap-3 border-b border-line pb-2.5">
+                <dt className="text-muted">Moneda</dt>
+                <dd className="font-mono text-xs text-ink">{initial.currency}</dd>
               </div>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Tolerancia de cierre automático (min)" htmlFor="cfg-tolerance">
-                <Input
-                  id="cfg-tolerance"
-                  type="number"
-                  min="0"
-                  max="240"
-                  step="1"
-                  value={form.autoCloseToleranceMinutes}
-                  onChange={(event) => update('autoCloseToleranceMinutes', event.target.value)}
-                />
-              </Field>
-              <Field label="Rotación del QR (segundos)" htmlFor="cfg-rotation">
-                <Input
-                  id="cfg-rotation"
-                  type="number"
-                  min="5"
-                  max="300"
-                  step="1"
-                  value={form.attendanceQrRotationSeconds}
-                  onChange={(event) => update('attendanceQrRotationSeconds', event.target.value)}
-                />
-              </Field>
-            </div>
-            <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-line px-3 py-2.5 text-sm">
-              <span>
-                <span className="font-medium">Guías automáticas del local</span>
-                <span className="block text-xs text-muted">
-                  Permite ofrecer recorridos guiados al personal (cuando se habiliten las guías).
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                className="mt-1 h-4 w-4 accent-amber-500"
-                checked={form.autoGuidesEnabled}
-                onChange={(event) => update('autoGuidesEnabled', event.target.checked)}
-              />
-            </label>
-          </div>
-        </Card>
-
-        <Card>
-          <h2 className="mb-4 text-base font-semibold">Datos fijos del local</h2>
-          <dl className="space-y-2 text-sm">
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted">Moneda</dt>
-              <dd>{initial.currency}</dd>
-            </div>
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted">Zona horaria</dt>
-              <dd>America/Lima</dd>
-            </div>
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted">Última actualización</dt>
-              <dd>{formatDateTime(initial.updatedAt)}</dd>
-            </div>
-            <div className="flex justify-between gap-3">
-              <dt className="text-muted">Local ID</dt>
-              <dd>#{initial.branchId}</dd>
-            </div>
-          </dl>
-          <p className="mt-3 text-xs text-muted">
-            Los cambios de configuración quedan registrados en el historial (`config.local.updated`).
-          </p>
-        </Card>
+              <div className="flex justify-between gap-3 border-b border-line pb-2.5">
+                <dt className="text-muted">Zona horaria</dt>
+                <dd className="font-mono text-xs text-ink">America/Lima</dd>
+              </div>
+              <div className="flex justify-between gap-3 border-b border-line pb-2.5">
+                <dt className="text-muted">Local ID</dt>
+                <dd className="font-mono text-xs text-ink">N.° {initial.branchId}</dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-muted">Última actualización</dt>
+                <dd className="text-right text-xs text-ink">
+                  {formatDateTime(initial.updatedAt)}
+                </dd>
+              </div>
+            </dl>
+            <p className="mt-3 text-[11px] leading-relaxed text-muted">
+              Cada cambio queda registrado en el historial como «config.local.updated».
+            </p>
+          </Card>
+        </aside>
       </div>
 
       {formError ? (
-        <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+        <p
+          role="alert"
+          className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+        >
           {formError}
         </p>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2" data-tour="config-save">
-        <Button type="submit" loading={saveMutation.isPending}>
-          <Save className="h-4 w-4" aria-hidden="true" />
-          Guardar configuración
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => {
-            setForm(toForm(initial));
-            setFormError(null);
-          }}
-        >
-          Descartar cambios
-        </Button>
+      <div
+        className="sticky bottom-2 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3"
+        data-tour="config-save"
+      >
+        <p className={cn('text-xs', dirty ? 'text-accent' : 'text-muted')}>
+          {dirty ? 'Tienes cambios sin guardar.' : 'Sin cambios pendientes.'}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={!dirty || saveMutation.isPending}
+            onClick={() => {
+              setForm(toForm(initial));
+              setFormError(null);
+            }}
+          >
+            <Undo2 className="h-4 w-4" aria-hidden="true" />
+            Descartar cambios
+          </Button>
+          <Button type="submit" loading={saveMutation.isPending} disabled={!dirty}>
+            <Save className="h-4 w-4" aria-hidden="true" />
+            Guardar configuración
+          </Button>
+        </div>
       </div>
     </form>
   );
@@ -535,8 +649,9 @@ export function ConfigPage(): React.JSX.Element {
     <div>
       <PageHeader
         title="Configuración del local"
-        subtitle="Pedidos QR, ventana de cancelación, escalamiento, asistencia, IGV por defecto y guías."
+        subtitle="Marca, pedidos QR, asistencia y guías del local."
       />
+      <SectionTabs section="/sistema" />
       {query.isLoading ? <LoadingBlock /> : null}
       {query.isError ? (
         <ErrorState message={errorMessage(query.error)} onRetry={() => void query.refetch()} />

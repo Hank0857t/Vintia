@@ -7,9 +7,10 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type {
+  WorkAreaRef,
+  CreateRecurringShiftsInput,
   CreateShiftInput,
   ListShiftsQuery,
-  PreparationArea,
   UpdateShiftInput,
 } from '@vintia/shared';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
@@ -28,7 +29,7 @@ export interface ShiftUserSummary {
   id: number;
   name: string;
   email: string;
-  preparationArea: PreparationArea | null;
+  workArea: WorkAreaRef | null;
 }
 
 export interface ShiftResponse {
@@ -40,7 +41,7 @@ export interface ShiftResponse {
   workDate: string;
   startTime: string;
   endTime: string;
-  area: PreparationArea | null;
+  workArea: WorkAreaRef | null;
   /** `true` si el turno termina al día siguiente (por ejemplo 18:00 a 02:00). */
   crossesMidnight: boolean;
   attendanceCount: number;
@@ -48,8 +49,35 @@ export interface ShiftResponse {
   updatedAt: Date;
 }
 
+export interface RecurringShiftsResponse {
+  created: number;
+  skipped: Array<{ workDate: string; reason: string }>;
+}
+
+const MAX_RECURRING_DAYS = 366;
+const MAX_RECURRING_SHIFTS = 180;
+
+function isoWeekday(workDate: string): number {
+  const day = dateOnlyToDbDate(workDate).getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+function diffDays(from: string, to: string): number {
+  return Math.round(
+    (dateOnlyToDbDate(to).getTime() - dateOnlyToDbDate(from).getTime()) / 86_400_000,
+  );
+}
+
 const shiftInclude = {
-  user: { select: { id: true, name: true, email: true, preparationArea: true } },
+  user: {
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      workArea: { select: { id: true, name: true } },
+    },
+  },
+  workArea: { select: { id: true, name: true } },
   _count: { select: { attendances: true } },
 } satisfies Prisma.WorkShiftInclude;
 
@@ -60,7 +88,7 @@ interface ShiftValues {
   workDate: string;
   startTime: string;
   endTime: string;
-  area: PreparationArea | null;
+  workAreaId: number | null;
 }
 
 /**
@@ -121,12 +149,13 @@ export class ShiftsService {
       workDate: input.workDate,
       startTime: input.startTime,
       endTime: input.endTime,
-      area: input.area ?? null,
+      workAreaId: input.workAreaId ?? null,
     };
 
     const created = await this.prisma.$transaction(async (tx) => {
       await lockShiftUser(tx, values.userId);
       const timezone = await this.assertAssignableUser(tx, actor.branchId, values.userId);
+      if (values.workAreaId !== null) await this.assertWorkAreaUsable(tx, values.workAreaId);
       await this.assertNoOverlap(tx, actor.branchId, timezone, values);
 
       const shift = await tx.workShift.create({
@@ -136,7 +165,7 @@ export class ShiftsService {
           workDate: dateOnlyToDbDate(values.workDate),
           startTime: values.startTime,
           endTime: values.endTime,
-          area: values.area,
+          workAreaId: values.workAreaId,
         },
         include: shiftInclude,
       });
@@ -160,6 +189,114 @@ export class ShiftsService {
     });
 
     return this.toShiftResponse(created);
+  }
+
+  /**
+   * Crea varios turnos concretos repitiendo un mismo horario en los días de la
+   * semana elegidos dentro de un rango. Si una fecha se superpone con un turno
+   * existente del empleado, se omite y se informa; las demás sí se crean.
+   */
+  async createRecurring(
+    input: CreateRecurringShiftsInput,
+    actor: AuthUser,
+    meta: RequestMeta,
+  ): Promise<RecurringShiftsResponse> {
+    const rangeDays = diffDays(input.from, input.to);
+    if (rangeDays < 0) {
+      throw new BadRequestException(
+        'La fecha de inicio no puede ser posterior a la fecha límite.',
+      );
+    }
+    if (rangeDays > MAX_RECURRING_DAYS) {
+      throw new BadRequestException(
+        'El rango máximo para repetir turnos es de 366 días (1 año).',
+      );
+    }
+    const selectedWeekdays = new Set(input.daysOfWeek);
+    const candidateDates: string[] = [];
+    for (let offset = 0; offset <= rangeDays; offset += 1) {
+      const date = addDaysDateOnly(input.from, offset);
+      if (selectedWeekdays.has(isoWeekday(date))) candidateDates.push(date);
+    }
+    if (candidateDates.length === 0) {
+      throw new BadRequestException(
+        'Ninguno de los días seleccionados cae dentro del rango de fechas.',
+      );
+    }
+    if (candidateDates.length > MAX_RECURRING_SHIFTS) {
+      throw new BadRequestException(
+        `Puedes crear hasta ${MAX_RECURRING_SHIFTS} turnos por vez. Reduce el rango o los días seleccionados.`,
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      await lockShiftUser(tx, input.userId);
+      const timezone = await this.assertAssignableUser(tx, actor.branchId, input.userId);
+      if (input.workAreaId !== undefined && input.workAreaId !== null) {
+        await this.assertWorkAreaUsable(tx, input.workAreaId);
+      }
+      const existing = await tx.workShift.findMany({
+        where: {
+          branchId: actor.branchId,
+          userId: input.userId,
+          workDate: {
+            gte: dateOnlyToDbDate(subtractDaysDateOnly(input.from, 1)),
+            lte: dateOnlyToDbDate(addDaysDateOnly(input.to, 1)),
+          },
+        },
+        select: { id: true, workDate: true, startTime: true, endTime: true },
+      });
+      const occupiedWindows = existing.map((shift) => {
+        const workDate = dbDateToDateOnly(shift.workDate);
+        return shiftWindow(workDate, shift.startTime, shift.endTime, timezone);
+      });
+      const skipped: RecurringShiftsResponse['skipped'] = [];
+      let created = 0;
+      const workAreaId = input.workAreaId ?? null;
+      const crossesMidnight = this.crossesMidnight(input.startTime, input.endTime);
+
+      for (const workDate of candidateDates) {
+        const nextWindow = shiftWindow(workDate, input.startTime, input.endTime, timezone);
+        const overlaps = occupiedWindows.some(
+          (other) => nextWindow.start < other.end && other.start < nextWindow.end,
+        );
+        if (overlaps) {
+          skipped.push({
+            workDate,
+            reason: 'Ya existe un turno que se superpone.',
+          });
+          continue;
+        }
+        const shift = await tx.workShift.create({
+          data: {
+            branchId: actor.branchId,
+            userId: input.userId,
+            workDate: dateOnlyToDbDate(workDate),
+            startTime: input.startTime,
+            endTime: input.endTime,
+            workAreaId,
+          },
+          include: shiftInclude,
+        });
+        occupiedWindows.push(nextWindow);
+        created += 1;
+        await this.activity.record(
+          this.buildActivity('shift.created', shift, actor, meta, {
+            userId: input.userId,
+            userName: shift.user.name,
+            workDate,
+            startTime: input.startTime,
+            endTime: input.endTime,
+            workAreaId,
+            crossesMidnight,
+            recurring: true,
+          }),
+          tx,
+        );
+      }
+
+      return { created, skipped };
+    });
   }
 
   async update(
@@ -186,14 +323,14 @@ export class ShiftsService {
         workDate: dbDateToDateOnly(current.workDate),
         startTime: current.startTime,
         endTime: current.endTime,
-        area: current.area,
+        workAreaId: current.workAreaId,
       };
       const next: ShiftValues = {
         userId: input.userId ?? previous.userId,
         workDate: input.workDate ?? previous.workDate,
         startTime: input.startTime ?? previous.startTime,
         endTime: input.endTime ?? previous.endTime,
-        area: input.area !== undefined ? input.area : previous.area,
+        workAreaId: input.workAreaId !== undefined ? input.workAreaId : previous.workAreaId,
       };
 
       if (next.startTime === next.endTime) {
@@ -207,20 +344,20 @@ export class ShiftsService {
       if (next.workDate !== previous.workDate) changedFields.push('workDate');
       if (next.startTime !== previous.startTime) changedFields.push('startTime');
       if (next.endTime !== previous.endTime) changedFields.push('endTime');
-      if (next.area !== previous.area) changedFields.push('area');
+      if (next.workAreaId !== previous.workAreaId) changedFields.push('workAreaId');
 
       if (changedFields.length === 0) {
         return { changed: false as const, shift: current };
       }
 
-      const scheduleChanged = changedFields.some((field) => field !== 'area');
+      const scheduleChanged = changedFields.some((field) => field !== 'workAreaId');
       const fresh = await tx.workShift.findUniqueOrThrow({
         where: { id: current.id },
         include: shiftInclude,
       });
       if (scheduleChanged && fresh._count.attendances > 0) {
         throw new ConflictException(
-          'El turno ya tiene asistencias ligadas; no se puede cambiar su horario ni su empleado. Solo puedes ajustar el área.',
+          'El turno ya tiene asistencias ligadas; no se puede cambiar su horario ni su empleado. Solo puedes ajustar el área de trabajo.',
         );
       }
 
@@ -233,6 +370,9 @@ export class ShiftsService {
         }
         await this.assertNoOverlap(tx, actor.branchId, timezone, next, id);
       }
+      if (next.workAreaId !== previous.workAreaId && next.workAreaId !== null) {
+        await this.assertWorkAreaUsable(tx, next.workAreaId);
+      }
 
       const shift = await tx.workShift.update({
         where: { id: current.id },
@@ -241,7 +381,7 @@ export class ShiftsService {
           workDate: dateOnlyToDbDate(next.workDate),
           startTime: next.startTime,
           endTime: next.endTime,
-          area: next.area,
+          workAreaId: next.workAreaId,
         },
         include: shiftInclude,
       });
@@ -294,7 +434,7 @@ export class ShiftsService {
           workDate: dbDateToDateOnly(current.workDate),
           startTime: current.startTime,
           endTime: current.endTime,
-          area: current.area,
+          workAreaId: current.workAreaId,
         }),
         tx,
       );
@@ -347,6 +487,17 @@ export class ShiftsService {
       throw new UnprocessableEntityException('El local está inactivo.');
     }
     return membership.branch.timezone;
+  }
+
+  private async assertWorkAreaUsable(
+    tx: Prisma.TransactionClient,
+    workAreaId: number,
+  ): Promise<void> {
+    const area = await tx.workArea.findUnique({ where: { id: workAreaId } });
+    if (!area) throw new BadRequestException('El área de trabajo indicada no existe.');
+    if (!area.isActive) {
+      throw new BadRequestException('El área de trabajo indicada está inactiva.');
+    }
   }
 
   private async getBranchTimezone(
@@ -427,7 +578,10 @@ export class ShiftsService {
       action,
       entityType: 'WorkShift',
       entityId: String(shift.id),
-      metadata,
+      metadata:
+        metadata.workAreaId !== undefined
+          ? { ...metadata, workAreaName: shift.workArea?.name ?? null }
+          : metadata,
       ip: meta.ip,
       deviceInfo: meta.deviceInfo,
     };
@@ -442,7 +596,7 @@ export class ShiftsService {
       workDate: dbDateToDateOnly(shift.workDate),
       startTime: shift.startTime,
       endTime: shift.endTime,
-      area: shift.area,
+      workArea: shift.workArea,
       crossesMidnight: this.crossesMidnight(shift.startTime, shift.endTime),
       attendanceCount: shift._count.attendances,
       createdAt: shift.createdAt,

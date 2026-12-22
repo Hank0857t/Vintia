@@ -9,7 +9,7 @@ import { useThemeStore } from './lib/theme';
 import { ForbiddenPage } from './pages/ForbiddenPage';
 import { LoginPage } from './pages/LoginPage';
 import {
-  appRoutes,
+  allAppRoutes,
   firstAccessibleRoute,
   routeAllowed,
   type AppRoute,
@@ -53,7 +53,7 @@ export function App(): React.JSX.Element {
             <Route element={<Layout />}>
               <Route index element={<HomeRedirect />} />
               <Route path="/403" element={<ForbiddenPage />} />
-              {appRoutes.map((route) => (
+              {allAppRoutes.map((route) => (
                 <Route
                   key={route.path}
                   path={route.path}

@@ -16,23 +16,34 @@ export function GuideHost(): React.JSX.Element | null {
   const location = useLocation();
   const navigate = useNavigate();
   const progress = useGuidesStore((state) => state.progress);
-  const loaded = useGuidesStore((state) => state.loaded);
+  const loadedFor = useGuidesStore((state) => state.loadedFor);
   const pendingGuideId = useGuidesStore((state) => state.pendingGuideId);
   const loadProgress = useGuidesStore((state) => state.loadProgress);
   const markGuide = useGuidesStore((state) => state.markGuide);
   const consumePendingGuide = useGuidesStore((state) => state.consumePendingGuide);
   const activeDriver = useRef<Driver | null>(null);
+  const activeGuideRef = useRef<{ id: string; route: string } | null>(null);
   const startedInSession = useRef<Set<string>>(new Set());
   const timerRef = useRef<number | null>(null);
+  const loaded = user !== null && loadedFor === user.id;
 
   useEffect(() => {
-    if (user && !loaded) void loadProgress();
-  }, [user, loaded, loadProgress]);
+    if (user && loadedFor !== user.id) void loadProgress(user.id);
+  }, [user, loadedFor, loadProgress]);
 
   useEffect(() => {
     if (!user) {
       startedInSession.current.clear();
       return undefined;
+    }
+    // Si había una guía activa de otra ruta, se cierra para no dejarla
+    // montada sobre la nueva pantalla.
+    if (
+      activeDriver.current?.isActive() &&
+      activeGuideRef.current &&
+      activeGuideRef.current.route !== location.pathname
+    ) {
+      activeDriver.current.destroy();
     }
     const currentGuide = guides.find((item) => item.route === location.pathname) ?? null;
     const allowedGuides = guidesForUser({
@@ -59,10 +70,13 @@ export function GuideHost(): React.JSX.Element | null {
         progressText: 'Paso {{current}} de {{total}}',
         nextBtnText: 'Siguiente',
         prevBtnText: 'Anterior',
-        doneBtnText: 'Listo',
+        doneBtnText: 'Finalizar',
         skipMissingElement: true,
         popoverClass: 'vintia-tour',
         stagePadding: 6,
+        stageRadius: 12,
+        popoverOffset: 12,
+        smoothScroll: true,
         steps: steps.map((step) => ({
           element: step.element,
           popover: {
@@ -70,20 +84,26 @@ export function GuideHost(): React.JSX.Element | null {
             description: step.body,
             nextBtnText: 'Siguiente',
             prevBtnText: 'Anterior',
-            doneBtnText: 'Listo',
+            doneBtnText: 'Finalizar',
             progressText: 'Paso {{current}} de {{total}}',
           },
         })),
         onDestroyed: (_element, _step, opts) => {
           activeDriver.current = null;
-          void markGuide(
-            guide.id,
-            guide.version,
-            opts.reason === 'done' ? 'COMPLETED' : 'SKIPPED',
-          );
+          if (activeGuideRef.current?.id === guide.id) activeGuideRef.current = null;
+          if (opts.reason === 'done') {
+            void markGuide(guide.id, guide.version, 'COMPLETED');
+          }
         },
       });
       activeDriver.current = instance;
+      activeGuideRef.current = { id: guide.id, route: guide.route };
+      // Se registra como vista al abrirse: si cierras sesión o cambias de ruta
+      // antes de terminarla, no debe volver a aparecer automáticamente.
+      const known = useGuidesStore.getState().progress[guide.id];
+      if (!known || known.version < guide.version || known.status !== 'COMPLETED') {
+        void markGuide(guide.id, guide.version, 'SKIPPED');
+      }
       instance.drive();
     };
 

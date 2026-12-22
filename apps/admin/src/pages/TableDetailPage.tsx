@@ -28,6 +28,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { PERMISSIONS, type PaymentMethod } from '@vintia/shared';
 import { OrderActions } from '../components/OrderActions';
+import { RouteHelpButton } from '../components/RouteHelpButton';
 import {
   Badge,
   Button,
@@ -87,7 +88,7 @@ function checkTone(status: CheckResponse['status']): 'success' | 'info' | 'neutr
 }
 
 function checkLabel(check: CheckResponse): string {
-  return check.label ?? `Cuenta #${check.id}`;
+  return check.label ?? `Cuenta N.° ${check.id}`;
 }
 
 function tableStatusBadge(table: TableResponse): {
@@ -679,7 +680,7 @@ export function TableDetailPage(): React.JSX.Element {
               </div>
               <p className="mt-1 text-xs text-muted">
                 {formatTime(item.createdAt)} ·{' '}
-                {itemCheck ? checkLabel(itemCheck) : `Cuenta #${item.checkId}`} ·{' '}
+                {itemCheck ? checkLabel(itemCheck) : `Cuenta N.° ${item.checkId}`} ·{' '}
                 <span className="font-semibold text-slate-300">S/ {item.lineTotal}</span>
                 {item.createdByGuest ? (
                   <span className="ml-2 rounded bg-panel px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
@@ -722,7 +723,7 @@ export function TableDetailPage(): React.JSX.Element {
             </h1>
             <Badge tone={statusBadge.tone}>{statusBadge.label}</Badge>
             {session ? (
-              <span className="text-xs text-muted">Sesión #{session.id}</span>
+              <span className="text-xs text-muted">Sesión N.° {session.id}</span>
             ) : null}
           </div>
           <p className="mt-1 text-sm text-muted">
@@ -762,6 +763,7 @@ export function TableDetailPage(): React.JSX.Element {
               Cerrar mesa
             </Button>
           ) : null}
+          <RouteHelpButton fallbackTitle={`Mesa ${table.number}`} />
         </div>
       </div>
 
@@ -886,7 +888,7 @@ export function TableDetailPage(): React.JSX.Element {
             <StatCard
               icon={<Users className="h-4 w-4" aria-hidden="true" />}
               label="Sesión"
-              value={`#${session.id}`}
+              value={`N.° ${session.id}`}
               hint={`${session.guests.length} invitado${session.guests.length === 1 ? '' : 's'}`}
               tone="bg-emerald-500/10 text-emerald-300"
             />

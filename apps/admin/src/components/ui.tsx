@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { cn } from '../lib/cn';
+import { RouteHelpButton } from './RouteHelpButton';
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 type ButtonSize = 'sm' | 'md';
@@ -295,11 +296,14 @@ export function PageHeader({
         </h1>
         {subtitle ? <p className="mt-1 max-w-2xl text-sm text-muted">{subtitle}</p> : null}
       </div>
-      {actions ? (
-        <div data-tour="page-actions" className="flex flex-wrap items-center gap-2">
-          {actions}
-        </div>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        {actions ? (
+          <div data-tour="page-actions" className="flex flex-wrap items-center gap-2">
+            {actions}
+          </div>
+        ) : null}
+        <RouteHelpButton fallbackTitle={title} />
+      </div>
     </header>
   );
 }

@@ -1,32 +1,48 @@
 import {
   BarChart3,
   Bell,
+  Bookmark,
   Boxes,
+  Briefcase,
   CalendarDays,
   ClipboardList,
   Clock3,
+  Cog,
   CreditCard,
   History,
   LayoutDashboard,
   LayoutGrid,
   Package,
+  Palette,
   Settings,
   ShieldCheck,
   ShoppingCart,
   SlidersHorizontal,
+  Tags,
+  Truck,
+  UserRound,
   Users,
   UtensilsCrossed,
   Wallet,
   type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { Navigate } from 'react-router-dom';
 import type { PermissionKey } from '@vintia/shared';
 import { PERMISSIONS } from '@vintia/shared';
+import { useAuthStore } from './lib/auth-store';
 import type { MeResponse } from './lib/types';
 import { AdjustmentsPage } from './pages/AdjustmentsPage';
 import { AttendancePage } from './pages/AttendancePage';
 import { CashPage } from './pages/CashPage';
-import { CatalogPage } from './pages/CatalogPage';
+import {
+  AreasPage,
+  BrandsPage,
+  CatalogRedirect,
+  CategoriesPage,
+  SuppliersPage,
+  WorkAreasPage,
+} from './pages/CatalogPage';
 import { ConfigPage } from './pages/ConfigPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { HistoryPage } from './pages/HistoryPage';
@@ -52,6 +68,15 @@ export interface AppRoute {
   element: ReactNode;
   /** No aparece en el menú lateral (p. ej. detalle). */
   hidden?: boolean;
+  /** Subrutas que se despliegan bajo esta entrada del menú. */
+  children?: readonly AppRoute[];
+}
+
+function FirstChildRedirect({ parent }: { parent: string }): React.JSX.Element {
+  const user = useAuthStore((state) => state.user);
+  const group = appRoutes.find((route) => route.path === parent);
+  const child = group?.children?.find((route) => routeAllowed(route, user));
+  return <Navigate to={child?.path ?? '/403'} replace />;
 }
 
 export const appRoutes: readonly AppRoute[] = [
@@ -64,28 +89,52 @@ export const appRoutes: readonly AppRoute[] = [
     element: <DashboardPage />,
   },
   {
-    path: '/asistencia/mi',
-    label: 'Mi asistencia',
+    path: '/personal',
+    label: 'Personal',
     group: 'Operación',
-    icon: Clock3,
-    permissions: [PERMISSIONS.asistencia.verPropia, PERMISSIONS.asistencia.marcar],
-    element: <MyAttendancePage />,
-  },
-  {
-    path: '/asistencia',
-    label: 'Personal en turno',
-    group: 'Operación',
-    icon: ClipboardList,
-    permissions: [PERMISSIONS.asistencia.verTodos],
-    element: <AttendancePage />,
-  },
-  {
-    path: '/turnos',
-    label: 'Turnos',
-    group: 'Operación',
-    icon: CalendarDays,
-    permissions: [PERMISSIONS.turnos.gestionar],
-    element: <ShiftsPage />,
+    icon: UserRound,
+    permissions: [
+      PERMISSIONS.asistencia.verPropia,
+      PERMISSIONS.asistencia.marcar,
+      PERMISSIONS.asistencia.verTodos,
+      PERMISSIONS.turnos.gestionar,
+      PERMISSIONS.usuarios.areasTrabajo.ver,
+    ],
+    element: <FirstChildRedirect parent="/personal" />,
+    children: [
+      {
+        path: '/personal/mi-asistencia',
+        label: 'Mi asistencia',
+        group: 'Operación',
+        icon: Clock3,
+        permissions: [PERMISSIONS.asistencia.verPropia, PERMISSIONS.asistencia.marcar],
+        element: <MyAttendancePage />,
+      },
+      {
+        path: '/personal/en-turno',
+        label: 'Personal en turno',
+        group: 'Operación',
+        icon: ClipboardList,
+        permissions: [PERMISSIONS.asistencia.verTodos],
+        element: <AttendancePage />,
+      },
+      {
+        path: '/personal/turnos',
+        label: 'Turnos',
+        group: 'Operación',
+        icon: CalendarDays,
+        permissions: [PERMISSIONS.turnos.gestionar],
+        element: <ShiftsPage />,
+      },
+      {
+        path: '/personal/areas-trabajo',
+        label: 'Áreas de trabajo',
+        group: 'Operación',
+        icon: Briefcase,
+        permissions: [PERMISSIONS.usuarios.areasTrabajo.ver],
+        element: <WorkAreasPage />,
+      },
+    ],
   },
   {
     path: '/caja',
@@ -118,14 +167,6 @@ export const appRoutes: readonly AppRoute[] = [
       PERMISSIONS.notificaciones.pedidos.recibir,
     ],
     element: <OrdersPage />,
-  },
-  {
-    path: '/avisos',
-    label: 'Avisos',
-    group: 'Operación',
-    icon: Bell,
-    permissions: [PERMISSIONS.notificaciones.pedidos.recibir],
-    element: <NotificationsPage />,
   },
   {
     path: '/inventario/productos',
@@ -168,8 +209,43 @@ export const appRoutes: readonly AppRoute[] = [
       PERMISSIONS.inventario.categorias.ver,
       PERMISSIONS.inventario.marcas.ver,
       PERMISSIONS.inventario.proveedores.ver,
+      PERMISSIONS.inventario.areas.ver,
     ],
-    element: <CatalogPage />,
+    element: <CatalogRedirect />,
+    children: [
+      {
+        path: '/inventario/catalogo/categorias',
+        label: 'Categorías',
+        group: 'Inventario',
+        icon: Tags,
+        permissions: [PERMISSIONS.inventario.categorias.ver],
+        element: <CategoriesPage />,
+      },
+      {
+        path: '/inventario/catalogo/marcas',
+        label: 'Marcas',
+        group: 'Inventario',
+        icon: Bookmark,
+        permissions: [PERMISSIONS.inventario.marcas.ver],
+        element: <BrandsPage />,
+      },
+      {
+        path: '/inventario/catalogo/proveedores',
+        label: 'Proveedores',
+        group: 'Inventario',
+        icon: Truck,
+        permissions: [PERMISSIONS.inventario.proveedores.ver],
+        element: <SuppliersPage />,
+      },
+      {
+        path: '/inventario/catalogo/areas',
+        label: 'Áreas de preparación',
+        group: 'Inventario',
+        icon: Palette,
+        permissions: [PERMISSIONS.inventario.areas.ver],
+        element: <AreasPage />,
+      },
+    ],
   },
   {
     path: '/usuarios',
@@ -180,12 +256,104 @@ export const appRoutes: readonly AppRoute[] = [
     element: <UsersPage />,
   },
   {
-    path: '/roles',
-    label: 'Roles y permisos',
+    path: '/sistema',
+    label: 'Sistema',
     group: 'Administración',
-    icon: ShieldCheck,
-    permissions: [PERMISSIONS.roles.ver],
-    element: <RolesPage />,
+    icon: Cog,
+    permissions: [
+      PERMISSIONS.notificaciones.pedidos.recibir,
+      PERMISSIONS.configuracion.local.editar,
+      PERMISSIONS.roles.ver,
+    ],
+    element: <FirstChildRedirect parent="/sistema" />,
+    children: [
+      {
+        path: '/sistema/avisos',
+        label: 'Avisos',
+        group: 'Administración',
+        icon: Bell,
+        permissions: [PERMISSIONS.notificaciones.pedidos.recibir],
+        element: <NotificationsPage />,
+      },
+      {
+        path: '/sistema/configuracion',
+        label: 'Configuración',
+        group: 'Administración',
+        icon: Settings,
+        permissions: [PERMISSIONS.configuracion.local.editar],
+        element: <ConfigPage />,
+      },
+      {
+        path: '/sistema/roles',
+        label: 'Roles y permisos',
+        group: 'Administración',
+        icon: ShieldCheck,
+        permissions: [PERMISSIONS.roles.ver],
+        element: <RolesPage />,
+      },
+    ],
+  },
+  {
+    path: '/historial',
+    label: 'Historial',
+    group: 'Auditoría',
+    icon: History,
+    permissions: [PERMISSIONS.historial.ver, PERMISSIONS.historial.verPropio],
+    element: <FirstChildRedirect parent="/historial" />,
+    children: [
+      {
+        path: '/historial/general',
+        label: 'Historial',
+        group: 'Auditoría',
+        icon: History,
+        permissions: [PERMISSIONS.historial.ver],
+        element: <HistoryPage />,
+      },
+      {
+        path: '/historial/mio',
+        label: 'Mi historial',
+        group: 'Auditoría',
+        icon: History,
+        permissions: [PERMISSIONS.historial.verPropio],
+        element: <HistoryPage mine />,
+      },
+    ],
+  },
+  {
+    path: '/asistencia/mi',
+    label: 'Mi asistencia',
+    group: 'Operación',
+    icon: Clock3,
+    permissions: [PERMISSIONS.asistencia.verPropia, PERMISSIONS.asistencia.marcar],
+    element: <Navigate to="/personal/mi-asistencia" replace />,
+    hidden: true,
+  },
+  {
+    path: '/asistencia',
+    label: 'Personal en turno',
+    group: 'Operación',
+    icon: ClipboardList,
+    permissions: [PERMISSIONS.asistencia.verTodos],
+    element: <Navigate to="/personal/en-turno" replace />,
+    hidden: true,
+  },
+  {
+    path: '/turnos',
+    label: 'Turnos',
+    group: 'Operación',
+    icon: CalendarDays,
+    permissions: [PERMISSIONS.turnos.gestionar],
+    element: <Navigate to="/personal/turnos" replace />,
+    hidden: true,
+  },
+  {
+    path: '/avisos',
+    label: 'Avisos',
+    group: 'Administración',
+    icon: Bell,
+    permissions: [PERMISSIONS.notificaciones.pedidos.recibir],
+    element: <Navigate to="/sistema/avisos" replace />,
+    hidden: true,
   },
   {
     path: '/configuracion',
@@ -193,23 +361,17 @@ export const appRoutes: readonly AppRoute[] = [
     group: 'Administración',
     icon: Settings,
     permissions: [PERMISSIONS.configuracion.local.editar],
-    element: <ConfigPage />,
+    element: <Navigate to="/sistema/configuracion" replace />,
+    hidden: true,
   },
   {
-    path: '/historial',
-    label: 'Historial',
-    group: 'Auditoría',
-    icon: History,
-    permissions: [PERMISSIONS.historial.ver],
-    element: <HistoryPage />,
-  },
-  {
-    path: '/historial/mio',
-    label: 'Mi historial',
-    group: 'Auditoría',
-    icon: History,
-    permissions: [PERMISSIONS.historial.verPropio],
-    element: <HistoryPage mine />,
+    path: '/roles',
+    label: 'Roles y permisos',
+    group: 'Administración',
+    icon: ShieldCheck,
+    permissions: [PERMISSIONS.roles.ver],
+    element: <Navigate to="/sistema/roles" replace />,
+    hidden: true,
   },
   {
     path: '/mesas/:id',
@@ -221,6 +383,12 @@ export const appRoutes: readonly AppRoute[] = [
     hidden: true,
   },
 ];
+
+/** Rutas planas (padres + subrutas) para registrar en el router. */
+export const allAppRoutes: readonly AppRoute[] = appRoutes.flatMap((route) => [
+  route,
+  ...(route.children ?? []),
+]);
 
 export function routeAllowed(route: AppRoute, user: MeResponse | null): boolean {
   if (!user) return false;

@@ -26,9 +26,10 @@ fuente de verdad tanto para el seed como para el backend y el frontend.
 |---|---|---|
 | `/dashboard` | Dashboard | `dashboard.estadisticas.ver` |
 | `/inventario/productos` | Productos | `inventario.productos.ver` |
-| `/inventario/categorias` | Categorías | `inventario.categorias.ver` |
-| `/inventario/marcas` | Marcas | `inventario.marcas.ver` |
-| `/inventario/proveedores` | Proveedores | `inventario.proveedores.ver` |
+| `/inventario/catalogo/categorias` | Catálogo · Categorías | `inventario.categorias.ver` |
+| `/inventario/catalogo/marcas` | Catálogo · Marcas | `inventario.marcas.ver` |
+| `/inventario/catalogo/proveedores` | Catálogo · Proveedores | `inventario.proveedores.ver` |
+| `/inventario/catalogo/areas` | Catálogo · Áreas de preparación | `inventario.areas.ver` |
 | `/inventario/compras` | Compras | `inventario.compras.ver` |
 | `/inventario/stock` | Stock | `inventario.stock.ver` |
 | `/inventario/ajustes` | Ajustes de stock | `inventario.ajustes.ver` |
@@ -39,6 +40,7 @@ fuente de verdad tanto para el seed como para el backend y el frontend.
 | `/asistencia/mi` | Mi asistencia | `asistencia.ver_propia` |
 | `/asistencia` | Asistencia del personal / en turno | `asistencia.ver_todos` |
 | `/turnos` | Programación de turnos | `turnos.gestionar` |
+| `/personal/areas-trabajo` | Personal · Áreas de trabajo | `usuarios.areas_trabajo.ver` |
 | `/historial` | Historial general | `historial.ver` |
 | `/historial/mio` | Mi historial | `historial.ver_propio` |
 | `/usuarios` | Usuarios | `usuarios.ver` |
@@ -65,12 +67,14 @@ ocultan cada botón con `<Can permission="...">` / `usePermissions().can(...)`.
 | `inventario.productos.crear` | Botón «Nuevo producto» en `/inventario/productos` | `POST /api/productos` |
 | `inventario.productos.editar` | Botón «Editar» en `/inventario/productos` | `PATCH /api/productos/:id` |
 | `inventario.productos.eliminar` | Botón «Eliminar/desactivar» en `/inventario/productos` | `DELETE /api/productos/:id` |
-| `inventario.categorias.ver` | Ruta `/inventario/categorias` | `GET /api/categorias` |
-| `inventario.categorias.gestionar` | Crear/editar/desactivar en `/inventario/categorias` | `POST /api/categorias`, `PATCH /api/categorias/:id`, `DELETE /api/categorias/:id` |
-| `inventario.marcas.ver` | Ruta `/inventario/marcas` y selector de marca en productos | `GET /api/marcas` |
-| `inventario.marcas.gestionar` | Crear/editar/desactivar en `/inventario/marcas` | `POST /api/marcas`, `PATCH /api/marcas/:id`, `DELETE /api/marcas/:id` |
-| `inventario.proveedores.ver` | Ruta `/inventario/proveedores` | `GET /api/proveedores` |
-| `inventario.proveedores.gestionar` | Crear/editar/desactivar en `/inventario/proveedores` | `POST /api/proveedores`, `PATCH /api/proveedores/:id`, `DELETE /api/proveedores/:id` |
+| `inventario.categorias.ver` | Ruta `/inventario/catalogo/categorias` | `GET /api/categorias` |
+| `inventario.categorias.gestionar` | Crear/editar/desactivar en `/inventario/catalogo/categorias` | `POST /api/categorias`, `PATCH /api/categorias/:id`, `DELETE /api/categorias/:id` |
+| `inventario.marcas.ver` | Ruta `/inventario/catalogo/marcas` y selector de marca en productos | `GET /api/marcas` |
+| `inventario.marcas.gestionar` | Crear/editar/desactivar en `/inventario/catalogo/marcas` | `POST /api/marcas`, `PATCH /api/marcas/:id`, `DELETE /api/marcas/:id` |
+| `inventario.proveedores.ver` | Ruta `/inventario/catalogo/proveedores` | `GET /api/proveedores` |
+| `inventario.proveedores.gestionar` | Crear/editar/desactivar en `/inventario/catalogo/proveedores` | `POST /api/proveedores`, `PATCH /api/proveedores/:id`, `DELETE /api/proveedores/:id` |
+| `inventario.areas.ver` | Ruta `/inventario/catalogo/areas`, filtros de productos/stock y selector de área de preparación en productos | `GET /api/areas` (también permitido con `inventario.productos.ver` porque alimenta su selector) |
+| `inventario.areas.gestionar` | Crear, editar, desactivar y reactivar áreas de preparación en `/inventario/catalogo/areas` | `POST /api/areas`, `PATCH /api/areas/:id`, `DELETE /api/areas/:id` |
 | `inventario.compras.ver` | Ruta `/inventario/compras` | `GET /api/compras`, `GET /api/compras/:id` |
 | `inventario.compras.crear` | Botón «Registrar compra» en `/inventario/compras` | `POST /api/compras` |
 | `inventario.compras.anular` | Botón «Anular» en `/inventario/compras` | `POST /api/compras/:id/anular` |
@@ -127,7 +131,7 @@ ocultan cada botón con `<Can permission="...">` / `usePermissions().can(...)`.
 | `asistencia.qr_pantalla` | Tarjeta «QR del local» en `/asistencia` (monitor fijo) | `GET /api/asistencia/qr` |
 | `asistencia.corregir` | Acción «Corregir» (con motivo) en `/asistencia` y marcación manual por un supervisor | `PATCH /api/asistencia/:id/corregir`; `POST /api/asistencia/{entrada,salida}` con `method: "MANUAL"` + `userId` + `note` |
 | `asistencia.exportar` | Botón «Exportar» en `/asistencia` | `GET /api/asistencia/exportar` (CSV UTF-8 con BOM) |
-| `turnos.gestionar` | Ruta `/turnos` (calendario semanal) | `GET /api/turnos`, `GET /api/turnos/:id`, `POST /api/turnos`, `PATCH /api/turnos/:id`, `DELETE /api/turnos/:id` |
+| `turnos.gestionar` | Rutas `/personal/turnos` (calendario semanal) | `GET /api/turnos`, `GET /api/turnos/:id`, `POST /api/turnos`, `POST /api/turnos/recurrentes`, `PATCH /api/turnos/:id`, `DELETE /api/turnos/:id` |
 
 ### Historial
 
@@ -145,6 +149,8 @@ ocultan cada botón con `<Can permission="...">` / `usePermissions().can(...)`.
 | `usuarios.crear` | Botón «Nuevo usuario» en `/usuarios` | `POST /api/usuarios` |
 | `usuarios.editar` | Botón «Editar» en `/usuarios` | `PATCH /api/usuarios/:id` |
 | `usuarios.desactivar` | Acción «Desactivar» en `/usuarios` | `PATCH /api/usuarios/:id/desactivar` |
+| `usuarios.areas_trabajo.ver` | Ruta `/personal/areas-trabajo`, selector de área de trabajo en usuarios y turnos | `GET /api/areas-trabajo` (también permitido con `usuarios.ver`, `turnos.gestionar` o `asistencia.verTodos` porque alimenta sus selectores) |
+| `usuarios.areas_trabajo.gestionar` | Crear, editar, desactivar y reactivar áreas de trabajo en `/personal/areas-trabajo` | `POST /api/areas-trabajo`, `PATCH /api/areas-trabajo/:id`, `DELETE /api/areas-trabajo/:id` |
 | `roles.ver` | Ruta `/roles` y árbol de permisos | `GET /api/roles`, `GET /api/permisos` |
 | `roles.crear` | Botón «Nuevo rol» en `/roles` | `POST /api/roles` |
 | `roles.editar` | Edición del rol y su árbol en `/roles` | `PATCH /api/roles/:id` |
@@ -196,7 +202,7 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
 - **Autenticación:** `Authorization: Bearer <accessToken>` (JWT de 15 min por defecto).
   `JwtAuthGuard` global verifica el token y recarga usuario y rol desde la base en cada
   petición: una desactivación o cambio de rol surte efecto inmediato. `refreshToken`
-  (7 días por defecto) se guarda hasheado (SHA-256) en `RefreshToken` y rota en cada uso.
+  (3 días por defecto, ADR-023) se guarda hasheado (SHA-256) en `RefreshToken` y rota en cada uso.
 - **Local de la petición:** cabecera opcional `X-Branch-Id`; si no se envía se usa el local
   por defecto del usuario. Un local no asignado responde `403`.
 - **Permisos:** `PermissionsGuard` global compara `@RequirePermissions(...)` con los permisos
@@ -264,8 +270,8 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   API los devuelve como texto: dinero y precios con 2 decimales (`"118.00"`), tasas con 2
   (`"18.00"`) y cantidades de stock con 3 (`"10.000"`). Entradas aceptan números con hasta 2
   decimales (dinero) o 3 (stock).
-- **Catálogo e inventario:** categorías, marcas y proveedores desactivan con `DELETE` (no se
-  borran) y su nombre es único sin distinguir mayúsculas/minúsculas. Productos: `POST` acepta
+- **Catálogo e inventario:** categorías, marcas, proveedores y áreas desactivan con `DELETE`
+  (no se borran) y su nombre es único sin distinguir mayúsculas/minúsculas. Productos: `POST` acepta
   `minStock`, `initialStock` e `initialStockReason` para el local de la petición; `PATCH` acepta
   `minStock` y `priceChangeReason`. Cambios de `salePrice` o `cost` se registran en
   `ProductPriceHistory` (anterior/nuevo); el stock se actualiza siempre junto a un
@@ -335,7 +341,7 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   `Payment` tienen triggers `BEFORE UPDATE OR DELETE` (migraciones
   `20261221000004_db_immutability` y `20261221000005_payment_immutable`, ADR-017) que rechazan
   cualquier modificación o borrado. Todas las operaciones de la Fase 4 escriben en `ActivityLog` dentro de la misma
-  transacción (`category.*`, `brand.*`, `supplier.*`, `product.*`, `purchase.created`,
+  transacción (`area.*`, `work_area.*`, `category.*`, `brand.*`, `supplier.*`, `product.*`, `purchase.created`,
   `purchase.annulled`, `stock.adjusted`, `cash.register.opened`, `cash.register.closed`,
   `cash.movement.created`, `table.created`, `table.updated`, `table.deactivated`,
   `table.qr.regenerated`, `table.session.opened`, `table.session.mode_changed`,
@@ -360,16 +366,42 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   invitado (`Check.guestId`, etiqueta = alias) al unirse/pedir. El cliente nunca envía precios ni
   totales; se copian del producto en el servidor con el mismo snapshot fiscal.
 - **Notificaciones y escalamiento:** destinatarios = personal con asistencia abierta, sin
-  descanso, activo, permiso `notificaciones.pedidos.recibir`, área efectiva
-  (`shift.area ?? preparationArea`) coincidente y mesero asignado si existe; fallback a
-  responsables de turno con `mesas.pedidos.aceptar`. WebSocket (bandeja/contador/sonido) + Web
-  Push VAPID si hay claves. `NotificationsScheduler` escala una vez los pedidos `PENDIENTE` que
-  superan `pendingEscalationMinutes` (`OrderItem.escalatedAt`). Ver ADR-010.
+  descanso, activo, permiso `notificaciones.pedidos.recibir`, área de trabajo efectiva
+  (`shift.workArea.name ?? user.workArea.name`) cuyo nombre coincida con el área de preparación
+  del producto y mesero asignado si existe; fallback a responsables de turno con
+  `mesas.pedidos.aceptar`. WebSocket (bandeja/contador/sonido)
+  + Web Push VAPID si hay claves. `NotificationsScheduler` escala una vez los pedidos `PENDIENTE`
+  que superan `pendingEscalationMinutes` (`OrderItem.escalatedAt`). Ver ADR-010, ADR-024 y ADR-025.
 - **Rate limiting público:** throttle global 120/min por IP; ingreso por QR/PIN 20/min por IP y
   bloqueo de 5 fallos por dispositivo+QR durante 10 min (memoria, una instancia).
 - **Migraciones del Hito 2:** `20261221000000_hito2_qr_notificaciones` (`POR_CONFIRMAR`,
   `confirmedById/At`, `IdempotencyKey.guestId` y `userId` nullable) y
   `20261221000001_order_escalation` (`OrderItem.escalatedAt`).
+
+## Áreas de preparación y áreas de trabajo (implementado 2026-12-22)
+
+- **Dos catálogos independientes:** `Area` es el **área de preparación** de productos (Barra,
+  Cocina, Parrilla, Postres…; `name` único, `color` hexadecimal, `isActive`); `WorkArea` es el
+  **área de trabajo** del personal (Salón, Barra, Cocina, Caja…; `name` único, `isActive`).
+- La migración `20261222000000_dynamic_areas` crea `Area`, siembra Barra/Cocina y migra
+  `Product.areaId` (obligatorio) desde el enum `PreparationArea`. La migración
+  `20261222000001_work_areas` crea `WorkArea`, siembra Salón/Barra/Cocina/Caja, agrega
+  `User.workAreaId` y `WorkShift.workAreaId` (opcionales), migra las coincidencias por nombre
+  (Barra/Cocina) y elimina `User.areaId`/`WorkShift.areaId`.
+- `GET /api/areas` responde `{ id, name, color, isActive, productCount, createdAt, updatedAt }`;
+  `GET /api/areas-trabajo` responde `{ id, name, isActive, userCount, shiftCount, createdAt,
+  updatedAt }`. Ambos aceptan `isActive`/`search`. Las escrituras usan
+  `inventario.areas.gestionar` / `usuarios.areas_trabajo.gestionar`, `@Idempotent()` y auditoría
+  `area.*` / `work_area.*` (`PATCH` permite reactivar con `isActive: true`).
+- Un área inactiva no se puede asignar en productos nuevos, usuarios ni turnos, pero los registros
+  existentes la conservan y siguen operando. Productos responden `area: { id, name, color }` y
+  `areaId`; usuarios, turnos, asistencia y `/auth/me` exponen `workArea: { id, name }` (o `null`) y
+  aceptan `workAreaId`. La carta pública y la app del cliente siguen usando el área de preparación.
+- Los eventos de pedido llevan `area` (preparación) y las salas WebSocket son
+  `branch:{branchId}:area:{areaId}`; el personal entra a las salas cuyo nombre de área de
+  preparación coincide con su área de trabajo. La resolución de destinatarios compara nombres
+  (`normalize`: sin distinguir mayúsculas/minúsculas) entre `workArea` efectiva del empleado/turno
+  y `Area.name` del producto. Ver ADR-024 y ADR-025.
 
 ## Convenciones de la Fase 8 (backend, implementado 2026-12-21)
 

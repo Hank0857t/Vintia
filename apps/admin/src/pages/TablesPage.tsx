@@ -11,6 +11,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
+import { ZoneSelect } from '../components/ZoneSelect';
 import {
   Button,
   Dialog,
@@ -232,6 +233,25 @@ export function TablesPage(): React.JSX.Element {
     }
     return Array.from(unique.values()).sort((a, b) => a.localeCompare(b, 'es'));
   }, [tables]);
+
+  const renameZone = async (from: string, to: string): Promise<number> => {
+    const matching = tables.filter((table) => (table.zone?.trim() ?? '') === from);
+    try {
+      for (const table of matching) {
+        await api(`/mesas/${table.id}`, {
+          method: 'PATCH',
+          body: { zone: to },
+          idem: newIdempotencyKey(),
+        });
+      }
+      setZoneFilter((current) => (current === from ? to : current));
+      return matching.length;
+    } finally {
+      if (matching.length > 0) {
+        void queryClient.invalidateQueries({ queryKey: ['tables'] });
+      }
+    }
+  };
 
   const zoneTables = useMemo(
     () =>
@@ -594,7 +614,17 @@ export function TablesPage(): React.JSX.Element {
             <Input id="table-name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
           </Field>
           <Field label="Zona (opcional)" htmlFor="table-zone">
-            <Input id="table-zone" value={zone} maxLength={60} onChange={(e) => setZone(e.target.value)} />
+            <ZoneSelect
+              id="table-zone"
+              value={zone}
+              onChange={setZone}
+              zones={zones}
+              usageCount={
+                zone ? tables.filter((table) => (table.zone?.trim() ?? '') === zone).length : 0
+              }
+              canManage={canManage}
+              onRenameZone={renameZone}
+            />
           </Field>
           {formError ? (
             <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200 sm:col-span-2">
@@ -770,7 +800,7 @@ export function TablesPage(): React.JSX.Element {
               ) : null}
               {actionTable.activeSession ? (
                 <div className="rounded-lg border border-line bg-canvas/50 px-3 py-2.5 text-xs text-muted">
-                  Sesión #{actionTable.activeSession.id} · {actionTable.activeSession.checks.length}{' '}
+                  Sesión N.° {actionTable.activeSession.id} · {actionTable.activeSession.checks.length}{' '}
                   cuenta(s) · total S/ {tableTotal(actionTable).toFixed(2)}
                 </div>
               ) : null}

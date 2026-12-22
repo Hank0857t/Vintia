@@ -141,8 +141,9 @@ usuario). Las Skills no reemplazan `CONSTRAINTS.md`, los ADRs ni `docs/permisos.
   **endurecimiento de auditoría Ponytail** aplicado (migración `20261220000001_audit_hardening`).
 - **Hito 1 (Fase 5 reducida) completado:** panel mínimo usable en `apps/admin` con login, layout,
   menú filtrado por permisos, roles, usuarios, asistencia/turnos, inventario, caja y
-  mesas/sesiones/cuentas/pedidos/cobro; tokens en memoria + refresh single-flight e
-  `Idempotency-Key` por escritura. Pospuestos: dashboard, historial, configuración, guías avanzadas.
+  mesas/sesiones/cuentas/pedidos/cobro; sesión persistente en el dispositivo con cierre por
+  inactividad a los 3 días (ADR-023) + refresh single-flight e `Idempotency-Key` por escritura.
+  Pospuestos: dashboard, historial, configuración, guías avanzadas.
 - **Hito 2 (Fases 6 y 7) completado:** gateway WebSocket autenticado con salas,
   `NotificationService` con canales intercambiables (WebSocket + Web Push VAPID), destinatarios
   por turno/permiso/área/mesero, escalamiento (`OrderItem.escalatedAt`), `/avisos` con PWA propia,
@@ -186,7 +187,7 @@ usuario). Las Skills no reemplazan `CONSTRAINTS.md`, los ADRs ni `docs/permisos.
   `LocalSettings.pendingOrderTtlMinutes` (ADR-019);
   pagos parciales permiten agregar/anular/mover mientras el total cubra lo pagado (ADR-020);
   prueba e2e API del flujo completo; CI en `.github/workflows/ci.yml`; runbook y plantillas de
-  despliegue VPS en `deploy/` (systemd, Caddy, respaldo/restauración y rollback). Suite: 45/45.
+  despliegue VPS en `deploy/` (systemd, Caddy, respaldo/restauración y rollback). Suite: 48/48.
   Dashboard rediseñado con gráficos SVG propios y exportación a Excel `.xlsx` (dependencia aprobada
   `exceljs` en la API) + PDF por impresión del navegador.
   Se añadieron: cierre de caja bloqueado con mesas abiertas (ADR-021) y guías paso a paso por ruta
@@ -197,5 +198,17 @@ usuario). Las Skills no reemplazan `CONSTRAINTS.md`, los ADRs ni `docs/permisos.
   Hito 1, Hito 2, Fase 8 y Hito 3 están sin commitear salvo que el usuario indique lo contrario.
 - **Ayuda mínima del cliente (2026-12-21):** botón «?» en la carta del cliente con hoja «¿Cómo
   funciona?» (pasos, estados, cancelación, cuentas compartidas/separadas y avisos).
+- **Áreas de preparación y áreas de trabajo separadas (2026-12-22):** migraciones
+  `20261222000000_dynamic_areas` y `20261222000001_work_areas`. `Area` es el catálogo global de
+  **áreas de preparación** (`name` único, `color`, `isActive`; productos, carta, pedidos y avisos)
+  y `WorkArea` el de **áreas de trabajo** del personal (`Salón`, `Barra`, `Cocina`, `Caja`; campos
+  `workAreaId` en `User`/`WorkShift` migrados por coincidencia de nombre). API `/api/areas` y
+  `/api/areas-trabajo` (permisos `inventario.areas.*` y `usuarios.areas_trabajo.*`,
+  `@Idempotent`, auditoría `area.*`/`work_area.*`); usuarios, turnos, asistencia y `/auth/me`
+  exponen `workArea`; productos y carta exponen `area`. Los avisos coinciden por nombre entre el
+  área de preparación del producto y el área de trabajo efectiva (`shift.workArea ?? user.workArea`).
+  Panel: Catálogo → Áreas de preparación (`/inventario/catalogo/areas`) y Personal → Áreas de
+  trabajo (`/personal/areas-trabajo`), con filtros/selectores actualizados. ADR-024 y ADR-025;
+  pruebas de integración de ambos catálogos y de coincidencia de avisos.
 - **Siguiente tarea:** fotos de producto (`Product.imageUrl`) si se aprueba, o despliegue real en
   VPS cuando proporcione dominio/accesos; afinar guías del panel con feedback del usuario.

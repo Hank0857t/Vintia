@@ -158,7 +158,7 @@ export function OrdersPage(): React.JSX.Element {
                         {item.product.name}
                       </h2>
                       <p className="mt-0.5 text-xs text-muted">
-                        {item.product.preparationArea} · {item.quantity} × S/ {item.unitPrice}
+                        {item.product.area.name} · {item.quantity} × S/ {item.unitPrice}
                       </p>
                     </div>
                   </div>

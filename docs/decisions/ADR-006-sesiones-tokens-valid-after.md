@@ -22,7 +22,7 @@ escalar privilegios al asignar roles o gestionar usuarios de mayor alcance.
 - **Contraseñas:** argon2id.
 - **Access token:** JWT firmado con `JWT_ACCESS_SECRET`, corta duración, payload con `sub`,
   `email`, `type: 'staff'` e `issuedAtMs` (ms). No se guarda en base de datos.
-- **Refresh token:** JWT de 7 días con `jti`; en base se guarda solo su hash SHA-256 en
+- **Refresh token:** JWT de 3 días con `jti` (ADR-023; antes 7 días); en base se guarda solo su hash SHA-256 en
   `RefreshToken` (`tokenHash`, `expiresAt`, `revokedAt`, `replacedByTokenHash`). En cada uso rota:
   el anterior se marca revocado y `replacedByTokenHash` apunta al nuevo.
 - **Reuso de refresh:** presentar un refresh ya revocado revoca únicamente su cadena descendiente

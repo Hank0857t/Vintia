@@ -194,6 +194,8 @@ interface SuiteState {
     nobody: string;
   };
   categoryId: number;
+  barraAreaId: number;
+  cocinaAreaId: number;
   brandId: number;
   supplierId: number;
   product1Id: number;
@@ -322,10 +324,12 @@ async function cleanup(): Promise<void> {
   await prisma.category.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
   await prisma.brand.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
   await prisma.supplier.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
+  await prisma.area.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
 
   if (userIds.length > 0) {
     await prisma.user.deleteMany({ where: { id: { in: userIds } } });
   }
+  await prisma.workArea.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
   if (roleIds.length > 0) {
     await prisma.rolePermission.deleteMany({ where: { roleId: { in: roleIds } } });
     await prisma.role.deleteMany({ where: { id: { in: roleIds } } });
@@ -345,6 +349,8 @@ before(async () => {
   const admin = await prisma.user.findUniqueOrThrow({ where: { email: ADMIN_EMAIL } });
   state.branchMainId = mainBranch.id;
   state.adminId = admin.id;
+  state.barraAreaId = (await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } })).id;
+  state.cocinaAreaId = (await prisma.area.findFirstOrThrow({ where: { name: 'Cocina' } })).id;
 
   const branch = await prisma.branch.create({
     data: {
@@ -560,7 +566,7 @@ test('inventario: catálogo, producto, stock, compra y ajustes con auditoría', 
       sku: 'BIZ-WHISKY',
       barcode: '750000000001',
       description: 'Whisky de prueba',
-      preparationArea: 'BARRA',
+      areaId: state.barraAreaId,
       salePrice: 118,
       priceIncludesIgv: true,
       taxRate: 18,
@@ -598,7 +604,7 @@ test('inventario: catálogo, producto, stock, compra y ajustes con auditoría', 
       categoryId: state.categoryId,
       name: 'Biz Whisky Duplicado',
       sku: 'BIZ-WHISKY',
-      preparationArea: 'BARRA',
+      areaId: state.barraAreaId,
       salePrice: 10,
     },
   });
@@ -614,7 +620,7 @@ test('inventario: catálogo, producto, stock, compra y ajustes con auditoría', 
     body: {
       categoryId: state.categoryId,
       name: 'Biz Agua',
-      preparationArea: 'COCINA',
+      areaId: state.cocinaAreaId,
       salePrice: 5,
       priceIncludesIgv: true,
       taxRate: 0,
@@ -638,7 +644,7 @@ test('inventario: catálogo, producto, stock, compra y ajustes con auditoría', 
     body: {
       categoryId: state.categoryId,
       name: 'Biz Cerveza',
-      preparationArea: 'BARRA',
+      areaId: state.barraAreaId,
       salePrice: 10,
       priceIncludesIgv: true,
       taxRate: 18,
@@ -2551,4 +2557,196 @@ test('auditoría: las operaciones sensibles de la Fase 4 quedaron en ActivityLog
   const present = new Set(rows.map((row) => row.action));
   const missing = actions.filter((action) => !present.has(action));
   assert.deepEqual(missing, [], `Acciones sin registro en ActivityLog: ${missing.join(', ')}`);
+});
+
+// =====================================================================
+// 9. Áreas de preparación dinámicas
+// =====================================================================
+
+test('áreas: CRUD, validación, auditoría y bloqueo de área inactiva', async () => {
+  const token = state.tokens.admin;
+  const forbidden = await api('/areas', {
+    method: 'POST',
+    token: state.tokens.nobody,
+    ip: IP.nobody,
+    idem: idem('area-403'),
+    body: { name: 'Biz Prohibida' },
+  });
+  expectStatus(forbidden, 403);
+
+  const created = await api('/areas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('area-create'),
+    body: { name: 'Biz Parrilla', color: '#22c55e' },
+  });
+  expectStatus(created, 201);
+  assert.equal(created.body.color, '#22c55e');
+  assert.equal(created.body.isActive, true);
+  const areaId = created.body.id as number;
+  assert.equal(await auditCount('area.created', areaId), 1);
+
+  const duplicate = await api('/areas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('area-dup'),
+    body: { name: 'biz parrilla' },
+  });
+  expectStatus(duplicate, 409);
+
+  const invalidColor = await api('/areas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('area-color'),
+    body: { name: 'Biz Color Malo', color: 'verde' },
+  });
+  expectStatus(invalidColor, 400);
+
+  const updated = await api(`/areas/${areaId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('area-update'),
+    body: { name: 'Biz Parrilla Fuerte', color: '#ef4444' },
+  });
+  expectStatus(updated, 200);
+  assert.equal(updated.body.name, 'Biz Parrilla Fuerte');
+  assert.equal(updated.body.color, '#ef4444');
+
+  const category = await api('/categorias', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('area-category'),
+    body: { name: 'Biz Áreas Categoría' },
+  });
+  expectStatus(category, 201);
+
+  const deactivated = await api(`/areas/${areaId}`, {
+    method: 'DELETE',
+    token,
+    ip: IP.admin,
+    idem: idem('area-delete'),
+  });
+  expectStatus(deactivated, 200);
+  assert.equal(await auditCount('area.deactivated', areaId), 1);
+
+  const productInactive = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('area-product-inactive'),
+    body: {
+      categoryId: category.body.id,
+      name: 'Biz Producto Área Inactiva',
+      areaId,
+      salePrice: 10,
+    },
+  });
+  expectStatus(productInactive, 400);
+  expectMessage(productInactive, 'área indicada está inactiva');
+
+  const reactivated = await api(`/areas/${areaId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('area-reactivate'),
+    body: { isActive: true },
+  });
+  expectStatus(reactivated, 200);
+  assert.equal(reactivated.body.isActive, true);
+  assert.equal(await auditCount('area.reactivated', areaId), 1);
+});
+
+test('áreas de trabajo: CRUD, validación, auditoría y bloqueo de área inactiva', async () => {
+  const token = state.tokens.admin;
+  const forbidden = await api('/areas-trabajo', {
+    method: 'POST',
+    token: state.tokens.nobody,
+    ip: IP.nobody,
+    idem: idem('work-area-403'),
+    body: { name: 'Biz Prohibida' },
+  });
+  expectStatus(forbidden, 403);
+
+  const created = await api('/areas-trabajo', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('work-area-create'),
+    body: { name: 'Biz Salón' },
+  });
+  expectStatus(created, 201);
+  assert.equal(created.body.isActive, true);
+  const workAreaId = created.body.id as number;
+  assert.equal(await auditCount('work_area.created', workAreaId), 1);
+
+  const duplicate = await api('/areas-trabajo', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('work-area-dup'),
+    body: { name: 'biz salón' },
+  });
+  expectStatus(duplicate, 409);
+
+  const updated = await api(`/areas-trabajo/${workAreaId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('work-area-update'),
+    body: { name: 'Biz Salón Principal' },
+  });
+  expectStatus(updated, 200);
+  assert.equal(updated.body.name, 'Biz Salón Principal');
+
+  const deactivated = await api(`/areas-trabajo/${workAreaId}`, {
+    method: 'DELETE',
+    token,
+    ip: IP.admin,
+    idem: idem('work-area-delete'),
+  });
+  expectStatus(deactivated, 200);
+  assert.equal(await auditCount('work_area.deactivated', workAreaId), 1);
+
+  const userBase = {
+    email: 'areatrabajo@biz.test',
+    name: 'Biz Usuario Área',
+    password: 'PasswordSegura2026!',
+    roleId: state.roleEmptyId,
+    branchIds: [state.branchId],
+  };
+  const userInactive = await api('/usuarios', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('work-area-user-inactive'),
+    body: { ...userBase, workAreaId },
+  });
+  expectStatus(userInactive, 400);
+  expectMessage(userInactive, 'área de trabajo indicada está inactiva');
+
+  const reactivated = await api(`/areas-trabajo/${workAreaId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('work-area-reactivate'),
+    body: { isActive: true },
+  });
+  expectStatus(reactivated, 200);
+  assert.equal(reactivated.body.isActive, true);
+  assert.equal(await auditCount('work_area.reactivated', workAreaId), 1);
+
+  const userActive = await api('/usuarios', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('work-area-user-active'),
+    body: { ...userBase, workAreaId },
+  });
+  expectStatus(userActive, 201);
+  assert.equal(userActive.body.workArea.name, 'Biz Salón Principal');
 });

@@ -211,7 +211,10 @@ export class OrdersService {
       }
 
       const productIds = Array.from(new Set(input.items.map((item) => item.productId)));
-      const products = await tx.product.findMany({ where: { id: { in: productIds } } });
+      const products = await tx.product.findMany({
+        where: { id: { in: productIds } },
+        include: { area: { select: { id: true, name: true, color: true } } },
+      });
       const productById = new Map(products.map((product) => [product.id, product]));
       for (const line of input.items) {
         const product = productById.get(line.productId);
@@ -287,7 +290,8 @@ export class OrdersService {
             productName: created.product.name,
             quantity: created.quantity,
             notes: created.notes,
-            preparationArea: created.product.preparationArea,
+            areaId: created.product.area.id,
+            areaName: created.product.area.name,
             unitPrice: created.unitPrice.toFixed(2),
             lineTotal: created.lineTotal.toFixed(2),
             checkId,
@@ -417,7 +421,10 @@ export class OrdersService {
       }
 
       const productIds = Array.from(new Set(input.items.map((item) => item.productId)));
-      const products = await tx.product.findMany({ where: { id: { in: productIds } } });
+      const products = await tx.product.findMany({
+        where: { id: { in: productIds } },
+        include: { area: { select: { id: true, name: true, color: true } } },
+      });
       const productById = new Map(products.map((product) => [product.id, product]));
       for (const line of input.items) {
         const product = productById.get(line.productId);
@@ -429,20 +436,20 @@ export class OrdersService {
         }
       }
 
-      const areas = Array.from(
+      const areaNames = Array.from(
         new Set(
           input.items.map((line) => {
             const product = productById.get(line.productId);
             if (!product) throw new BadRequestException('Producto inválido.');
-            return product.preparationArea;
+            return product.area.name;
           }),
         ),
       );
       if (blockWithoutStaff) {
-        for (const area of areas) {
+        for (const areaName of areaNames) {
           const hasStaff = await this.recipients.hasEligibleStaff(
             session.branchId,
-            area,
+            areaName,
             session.table.assignedWaiterId,
             tx,
           );
@@ -517,7 +524,8 @@ export class OrdersService {
           productName: created.product.name,
           quantity: created.quantity,
           notes: created.notes,
-          preparationArea: created.product.preparationArea,
+          areaId: created.product.area.id,
+          areaName: created.product.area.name,
           unitPrice: created.unitPrice.toFixed(2),
           lineTotal: created.lineTotal.toFixed(2),
           checkId,
@@ -1608,7 +1616,7 @@ export class OrdersService {
       productId: item.productId,
       productName: item.product.name,
       quantity: item.quantity,
-      preparationArea: item.product.preparationArea,
+      area: item.product.area,
       status: item.status,
       occurredAt: new Date().toISOString(),
       ...extra,

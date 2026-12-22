@@ -6,13 +6,14 @@ import {
 import { Prisma } from '@prisma/client';
 import type {
   AdjustStockInput,
+  AreaRef,
   InventoryMovementType,
   ListAdjustmentsQuery,
   ListStockQuery,
-  PreparationArea,
 } from '@vintia/shared';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
+import { resolveDateRange } from '../common/date-range';
 import { dec, formatMoney, formatQuantity } from '../common/money';
 import { lockStockProduct } from '../common/prisma-locks';
 import { PrismaService } from '../prisma/prisma.service';
@@ -24,7 +25,7 @@ export interface StockItemResponse {
     name: string;
     sku: string | null;
     unit: string;
-    preparationArea: PreparationArea;
+    area: AreaRef;
     isActive: boolean;
     category: { id: number; name: string };
   };
@@ -62,6 +63,7 @@ export interface AdjustStockResponse {
 
 const stockProductInclude = {
   category: { select: { id: true, name: true } },
+  area: { select: { id: true, name: true, color: true } },
   stockLevels: {
     select: { branchId: true, quantity: true, minStock: true, updatedAt: true },
   },
@@ -89,7 +91,7 @@ function toStockItem(product: StockProduct, branchId: number): StockItemResponse
       name: product.name,
       sku: product.sku,
       unit: product.unit,
-      preparationArea: product.preparationArea,
+      area: product.area,
       isActive: product.isActive,
       category: product.category,
     },
@@ -169,6 +171,19 @@ export class StockService {
       type: { in: ['AJUSTE', 'MERMA'] },
     };
     if (query.productId !== undefined) where.productId = query.productId;
+    if (query.type !== undefined) where.type = query.type;
+    if (query.from !== undefined || query.to !== undefined) {
+      const branch = await this.prisma.branch.findUnique({
+        where: { id: actor.branchId },
+        select: { timezone: true },
+      });
+      const range = resolveDateRange(
+        branch?.timezone ?? 'America/Lima',
+        query.from,
+        query.to,
+      );
+      where.createdAt = { gte: range.startUtc, lt: range.endUtc };
+    }
 
     const [total, movements] = await this.prisma.$transaction([
       this.prisma.inventoryMovement.count({ where }),
@@ -262,7 +277,7 @@ export class StockService {
           name: product.name,
           sku: product.sku,
           unit: product.unit,
-          preparationArea: product.preparationArea,
+          area: product.area,
           isActive: product.isActive,
           category: product.category,
         },

@@ -115,7 +115,8 @@ Incluido:
   - `PERMISSIONS`: claves hoja tipadas (`PermissionKey`) agrupadas por módulo.
   - `PERMISSION_TREE`: árbol completo con módulos, submódulos y acciones.
   - Helpers `flattenPermissionTree()`, `PERMISSION_LEAF_KEYS` e `isPermissionKey()`.
-- Permisos de **Marcas** (`inventario.marcas.ver`, `inventario.marcas.gestionar`) sumados al árbol.
+- Permisos de **Marcas** (`inventario.marcas.ver`, `inventario.marcas.gestionar`) y **Áreas**
+  (`inventario.areas.ver`, `inventario.areas.gestionar`) sumados al árbol.
 - Correspondencia permiso ↔ ruta del frontend ↔ endpoint del backend en `docs/permisos.md`.
 - Seed idempotente en `apps/api/prisma/seed.ts` (`pnpm db:seed`):
   - Local principal (`Branch`) y `LocalSettings` por defecto (IGV 18%, PEN, `America/Lima`).
@@ -131,7 +132,7 @@ Incluido:
 Incluido:
 
 - **Autenticación (`/api/auth`)**: login con correo/contraseña (argon2id), JWT de acceso de
-  corta duración (15 min por defecto) y refresh token de 7 días con **rotación y revocación**
+  corta duración (15 min por defecto) y refresh token de 3 días con **rotación y revocación**
   (se guarda su hash SHA-256 en `RefreshToken`). Reutilizar un refresh ya rotado revoca solo su
   cadena descendiente (no las sesiones nuevas e independientes del usuario). `POST /logout`
   revoca el refresh indicado (o todos si no se envía), actualiza `User.tokensValidAfter` e
@@ -165,7 +166,7 @@ Incluido:
 - **ActivityLog**: se escribe en la misma transacción que el cambio en asistencia,
   autenticación (login, fallos, logout), roles, usuarios y turnos. `ActivityLog` es solo de
   inserción; su consulta y exportación llegan con el módulo de Historial.
-- **Turnos (`/api/turnos`)**: CRUD con validación de empleado activo del local, turnos que
+- **Turnos (`/api/turnos`)**: CRUD y creación recurrente (`POST /api/turnos/recurrentes`, hasta 180 turnos por vez, omite fechas superpuestas) con validación de empleado activo del local, turnos que
   cruzan medianoche sin solaparse, bloqueo de cambios/eliminación si hay asistencias ligadas.
 - **Asistencia (`/api/asistencia`)**: entrada, salida, descanso y vuelta idempotentes;
   `workDate` como día de negocio en la zona horaria del local. Métodos: `APP`, `QR` (código
@@ -200,10 +201,10 @@ Cada módulo nació escribiendo `ActivityLog` dentro de la misma transacción qu
 idempotencia (`Idempotency-Key`) en todas las escrituras del personal. No hubo cambios en
 `schema.prisma` ni migraciones nuevas: las tablas ya existían desde la Fase 1.
 
-- **Inventario (`/api/categorias`, `/api/marcas`, `/api/proveedores`, `/api/productos`,
+- **Inventario (`/api/categorias`, `/api/marcas`, `/api/proveedores`, `/api/areas`, `/api/productos`,
   `/api/compras`, `/api/stock`, `/api/stock/alertas`, `/api/ajustes-stock`)**: catálogo global con
   desactivación lógica y nombres únicos sin distinguir mayúsculas/minúsculas; productos con IGV,
-  área de preparación, stock y stock mínimo por local; compras que suman stock con movimientos
+  área de preparación (catálogo dinámico de áreas), stock y stock mínimo por local; compras que suman stock con movimientos
   `COMPRA` y se anulan con `REVERSA` (solo si el stock alcanza); ajustes y mermas con motivo;
   `ProductPriceHistory` ante cambios de precio/costo; alertas `quantity <= minStock`.
 - **Caja (`/api/caja/apertura`, `/cierre`, `/actual`, `/movimientos`)**: abrir exige asistencia
@@ -330,6 +331,20 @@ a ADR-020.
 (auto en la primera visita según permisos/rutas, botón «?» con Centro de ayuda y progreso
 `/api/guias/progreso` solo con JWT del personal; ADR-022) y cierre de caja bloqueado mientras haya
 mesas abiertas (ADR-021). Ver también `docs/estado-proyecto.md`.
+
+**Áreas de preparación y áreas de trabajo (2026-12-22):** la migración
+`20261222000000_dynamic_areas` crea el catálogo global `Area` de **áreas de preparación**
+(`name` único, `color`, `isActive`), siembra `Barra` y `Cocina` y migra `Product.areaId` del enum
+`PreparationArea`. La migración `20261222000001_work_areas` crea el catálogo separado `WorkArea`
+de **áreas de trabajo** del personal (`Salón`, `Barra`, `Cocina`, `Caja`), agrega
+`User.workAreaId` y `WorkShift.workAreaId` migrando las coincidencias por nombre y elimina
+`User.areaId`/`WorkShift.areaId`. La API expone `/api/areas` y `/api/areas-trabajo` con sus CRUD
+protegidos (`inventario.areas.*` y `usuarios.areas_trabajo.*`, `@Idempotent()`, auditoría `area.*`
+y `work_area.*`). Productos, pedidos, notificaciones y carta pública usan el área de preparación;
+usuarios, turnos, asistencia y `/auth/me` usan `workArea`; los avisos coinciden por nombre entre
+área de preparación y área de trabajo efectiva (`shift.workArea ?? user.workArea`). En el panel,
+Catálogo → Áreas de preparación (`/inventario/catalogo/areas`) y Personal → Áreas de trabajo
+(`/personal/areas-trabajo`). Ver ADR-024, ADR-025 y `docs/permisos.md`.
 
 **Ayuda en la app del cliente (2026-12-21):** botón «?» en la carta con hoja «¿Cómo funciona?»
 (pasos para pedir, estados del pedido, cancelación, cuentas compartidas/separadas y avisos).

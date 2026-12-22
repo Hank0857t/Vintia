@@ -6,9 +6,9 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type {
+  AreaRef,
   CreateProductInput,
   ListProductsQuery,
-  PreparationArea,
   UpdateProductInput,
 } from '@vintia/shared';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
@@ -30,6 +30,7 @@ import { PrismaService } from '../prisma/prisma.service';
 const productInclude = {
   category: { select: { id: true, name: true, isActive: true } },
   brand: { select: { id: true, name: true, isActive: true } },
+  area: { select: { id: true, name: true, color: true } },
   stockLevels: {
     select: { branchId: true, quantity: true, minStock: true, updatedAt: true },
   },
@@ -54,7 +55,7 @@ export interface ProductResponse {
   sku: string | null;
   barcode: string | null;
   description: string | null;
-  preparationArea: PreparationArea;
+  area: AreaRef;
   salePrice: string;
   priceIncludesIgv: boolean;
   taxRate: string;
@@ -87,7 +88,7 @@ export function toProductResponse(product: ProductWithRelations, branchId: numbe
     sku: product.sku,
     barcode: product.barcode,
     description: product.description,
-    preparationArea: product.preparationArea,
+    area: product.area,
     salePrice: formatMoney(product.salePrice),
     priceIncludesIgv: product.priceIncludesIgv,
     taxRate: formatRate(product.taxRate),
@@ -144,7 +145,7 @@ export class ProductsService {
     const where: Prisma.ProductWhereInput = {};
     if (query.categoryId !== undefined) where.categoryId = query.categoryId;
     if (query.brandId !== undefined) where.brandId = query.brandId;
-    if (query.preparationArea !== undefined) where.preparationArea = query.preparationArea;
+    if (query.areaId !== undefined) where.areaId = query.areaId;
     if (query.isActive !== undefined) where.isActive = query.isActive;
     if (query.search) {
       where.OR = [
@@ -188,6 +189,7 @@ export class ProductsService {
   ): Promise<ProductResponse> {
     const created = await this.prisma.$transaction(async (tx) => {
       await this.assertCategoryUsable(tx, input.categoryId);
+      await this.assertAreaUsable(tx, input.areaId);
       if (input.brandId !== null && input.brandId !== undefined) {
         await this.assertBrandUsable(tx, input.brandId);
       }
@@ -215,7 +217,7 @@ export class ProductsService {
             sku: input.sku ?? null,
             barcode: input.barcode ?? null,
             description: input.description ?? null,
-            preparationArea: input.preparationArea,
+            areaId: input.areaId,
             salePrice: dec(input.salePrice),
             priceIncludesIgv: input.priceIncludesIgv,
             taxRate,
@@ -250,7 +252,8 @@ export class ProductsService {
           name: product.name,
           categoryId: product.categoryId,
           brandId: product.brandId,
-          preparationArea: product.preparationArea,
+          areaId: product.areaId,
+          areaName: product.area.name,
           salePrice: formatMoney(product.salePrice),
           priceIncludesIgv: product.priceIncludesIgv,
           taxRate: formatRate(product.taxRate),
@@ -316,6 +319,9 @@ export class ProductsService {
       ) {
         await this.assertBrandUsable(tx, input.brandId);
       }
+      if (input.areaId !== undefined && input.areaId !== existing.areaId) {
+        await this.assertAreaUsable(tx, input.areaId);
+      }
 
       const nextSku = input.sku !== undefined ? input.sku : existing.sku;
       if (nextSku !== existing.sku && nextSku !== null) {
@@ -334,7 +340,7 @@ export class ProductsService {
         sku: nextSku,
         barcode: input.barcode !== undefined ? input.barcode : existing.barcode,
         description: input.description !== undefined ? input.description : existing.description,
-        preparationArea: input.preparationArea ?? existing.preparationArea,
+        areaId: input.areaId ?? existing.areaId,
         salePrice: input.salePrice !== undefined ? dec(input.salePrice) : existing.salePrice,
         priceIncludesIgv: input.priceIncludesIgv ?? existing.priceIncludesIgv,
         taxRate: input.taxRate !== undefined ? dec(input.taxRate) : existing.taxRate,
@@ -350,7 +356,7 @@ export class ProductsService {
       if (next.sku !== existing.sku) changedFields.push('sku');
       if (next.barcode !== existing.barcode) changedFields.push('barcode');
       if (next.description !== existing.description) changedFields.push('description');
-      if (next.preparationArea !== existing.preparationArea) changedFields.push('preparationArea');
+      if (next.areaId !== existing.areaId) changedFields.push('areaId');
       if (!next.salePrice.equals(existing.salePrice)) changedFields.push('salePrice');
       if (next.priceIncludesIgv !== existing.priceIncludesIgv) changedFields.push('priceIncludesIgv');
       if (!next.taxRate.equals(existing.taxRate)) changedFields.push('taxRate');
@@ -378,7 +384,7 @@ export class ProductsService {
             sku: next.sku,
             barcode: next.barcode,
             description: next.description,
-            preparationArea: next.preparationArea,
+            areaId: next.areaId,
             salePrice: next.salePrice,
             priceIncludesIgv: next.priceIncludesIgv,
             taxRate: next.taxRate,
@@ -441,6 +447,7 @@ export class ProductsService {
             cost: formatMoney(existing.cost),
             taxRate: formatRate(existing.taxRate),
             isActive: existing.isActive,
+            areaId: existing.areaId,
             minStock: formatQuantity(currentMinStock),
           },
           name: product.name,
@@ -448,7 +455,8 @@ export class ProductsService {
           cost: formatMoney(next.cost),
           taxRate: formatRate(next.taxRate),
           priceIncludesIgv: next.priceIncludesIgv,
-          preparationArea: next.preparationArea,
+          areaId: next.areaId,
+          areaName: changedFields.includes('areaId') ? product.area.name : undefined,
           isActive: next.isActive,
           minStock: formatQuantity(nextMinStock),
         }),
@@ -489,6 +497,15 @@ export class ProductsService {
     const category = await tx.category.findUnique({ where: { id: categoryId } });
     if (!category) throw new BadRequestException('La categoría indicada no existe.');
     if (!category.isActive) throw new BadRequestException('La categoría indicada está inactiva.');
+  }
+
+  private async assertAreaUsable(
+    tx: Prisma.TransactionClient,
+    areaId: number,
+  ): Promise<void> {
+    const area = await tx.area.findUnique({ where: { id: areaId } });
+    if (!area) throw new BadRequestException('El área indicada no existe.');
+    if (!area.isActive) throw new BadRequestException('El área indicada está inactiva.');
   }
 
   private async assertBrandUsable(

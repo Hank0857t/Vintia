@@ -22,11 +22,6 @@ import { usePermissions } from '../lib/permissions';
 import { normalizeSearch } from '../lib/search';
 import type { StockItemResponse } from '../lib/types';
 
-const AREA_LABEL: Record<string, string> = {
-  BARRA: 'Barra',
-  COCINA: 'Cocina',
-};
-
 function numericQuantity(value: string): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
@@ -93,11 +88,14 @@ export function StockPage(): React.JSX.Element {
       items.map((item) => [item.product.category.id, item.product.category.name] as const),
     ).entries(),
   );
+  const areas = Array.from(
+    new Map(items.map((item) => [item.product.area.id, item.product.area.name] as const)).entries(),
+  );
 
   const term = normalizeSearch(search.trim());
   const filtered = items.filter((item) => {
     if (categoryFilter && String(item.product.category.id) !== categoryFilter) return false;
-    if (areaFilter && item.product.preparationArea !== areaFilter) return false;
+    if (areaFilter && String(item.product.area.id) !== areaFilter) return false;
     if (statusFilter === 'LOW' && !item.lowStock) return false;
     if (statusFilter === 'OK' && item.lowStock) return false;
     if (!term) return true;
@@ -150,7 +148,7 @@ export function StockPage(): React.JSX.Element {
                   value: String(item.productId),
                   label: item.product.name,
                   description: `${item.quantity} ${item.product.unit} · ${item.product.category.name}`,
-                  keywords: `${item.product.sku ?? ''} ${AREA_LABEL[item.product.preparationArea] ?? ''}`,
+                  keywords: `${item.product.sku ?? ''} ${item.product.area.name}`,
                 }))}
               />
             </Field>
@@ -284,8 +282,11 @@ export function StockPage(): React.JSX.Element {
               }}
             >
               <option value="">Todas las áreas</option>
-              <option value="BARRA">Barra</option>
-              <option value="COCINA">Cocina</option>
+              {areas.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
             </Select>
           </div>
           <div className="w-36">
@@ -372,9 +373,7 @@ export function StockPage(): React.JSX.Element {
                   </div>
                   <div className="text-right text-xs text-muted">
                     <p>Mínimo {item.minStock}</p>
-                    <p className="mt-0.5">
-                      {AREA_LABEL[item.product.preparationArea] ?? item.product.preparationArea}
-                    </p>
+                    <p className="mt-0.5">{item.product.area.name}</p>
                   </div>
                 </div>
 

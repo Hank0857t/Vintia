@@ -1,5 +1,6 @@
 import type {
   AccountMode,
+  AreaRef,
   AttendanceStatus,
   CashMovementType,
   ClockMethod,
@@ -9,9 +10,9 @@ import type {
   OrderItemStatus,
   PaymentMethod,
   PermissionKey,
-  PreparationArea,
   PurchaseStatus,
   TableStatus,
+  WorkAreaRef,
 } from '@vintia/shared';
 
 export interface AuthTokens {
@@ -27,7 +28,7 @@ export interface MeResponse {
   name: string;
   roleId: number;
   role: { id: number; name: string; isSystem: boolean };
-  preparationArea: PreparationArea | null;
+  workArea: WorkAreaRef | null;
   isActive: boolean;
   autoGuidesEnabled: boolean;
   branchId: number;
@@ -77,13 +78,33 @@ export interface RoleResponse {
   updatedAt: string;
 }
 
+export interface AreaResponse {
+  id: number;
+  name: string;
+  color: string;
+  isActive: boolean;
+  productCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkAreaResponse {
+  id: number;
+  name: string;
+  isActive: boolean;
+  userCount: number;
+  shiftCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface UserResponse {
   id: number;
   email: string;
   name: string;
   roleId: number;
   role: { id: number; name: string; isSystem: boolean };
-  preparationArea: PreparationArea | null;
+  workArea: WorkAreaRef | null;
   isActive: boolean;
   autoGuidesEnabled: boolean;
   lastLoginAt: string | null;
@@ -104,15 +125,25 @@ export interface ShiftResponse {
   id: number;
   branchId: number;
   userId: number;
-  user: { id: number; name: string; email: string; preparationArea: PreparationArea | null };
+  user: {
+    id: number;
+    name: string;
+    email: string;
+    workArea: WorkAreaRef | null;
+  };
   workDate: string;
   startTime: string;
   endTime: string;
-  area: PreparationArea | null;
+  workArea: WorkAreaRef | null;
   crossesMidnight: boolean;
   attendanceCount: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface RecurringShiftsResponse {
+  created: number;
+  skipped: Array<{ workDate: string; reason: string }>;
 }
 
 export interface AttendanceBreakResponse {
@@ -135,7 +166,7 @@ export interface AttendanceResponse {
   inMethod: 'APP' | 'QR' | 'MANUAL' | 'AUTO';
   outMethod: 'APP' | 'QR' | 'MANUAL' | 'AUTO' | null;
   shiftId: number | null;
-  shift: { id: number; startTime: string; endTime: string; area: PreparationArea | null } | null;
+  shift: { id: number; startTime: string; endTime: string; workArea: WorkAreaRef | null } | null;
   breaks: AttendanceBreakResponse[];
   workedMinutes: number;
   correctedById: number | null;
@@ -157,9 +188,9 @@ export interface OnDutyItem {
   userId: number;
   name: string;
   email: string;
-  preparationArea: PreparationArea | null;
+  workArea: WorkAreaRef | null;
   clockInAt: string;
-  shift: { id: number; startTime: string; endTime: string; area: PreparationArea | null } | null;
+  shift: { id: number; startTime: string; endTime: string; workArea: WorkAreaRef | null } | null;
   onDuty: boolean;
   onBreak: boolean;
   breakStartedAt: string | null;
@@ -224,7 +255,7 @@ export interface ProductResponse {
   sku: string | null;
   barcode: string | null;
   description: string | null;
-  preparationArea: PreparationArea;
+  area: AreaRef;
   salePrice: string;
   priceIncludesIgv: boolean;
   taxRate: string;
@@ -250,7 +281,7 @@ export interface StockItemResponse {
     name: string;
     sku: string | null;
     unit: string;
-    preparationArea: PreparationArea;
+    area: AreaRef;
     isActive: boolean;
     category: { id: number; name: string };
   };
@@ -473,7 +504,7 @@ export interface OrderItemResponse {
     name: string;
     sku: string | null;
     unit: string;
-    preparationArea: PreparationArea;
+    area: AreaRef;
     isActive: boolean;
   };
   quantity: number;

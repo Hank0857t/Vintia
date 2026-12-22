@@ -16,7 +16,7 @@ import {
   type AttendanceReportQuery,
   type CorrectAttendanceInput,
 } from '@vintia/shared';
-import type { AttendanceStatus } from '@vintia/shared';
+import type { AttendanceStatus, WorkAreaRef } from '@vintia/shared';
 import { can, type AuthUser, type RequestMeta } from '../common/auth/auth-user';
 import {
   DOMAIN_EVENTS,
@@ -77,7 +77,7 @@ export interface AttendanceResponse {
   inMethod: 'APP' | 'QR' | 'MANUAL' | 'AUTO';
   outMethod: 'APP' | 'QR' | 'MANUAL' | 'AUTO' | null;
   shiftId: number | null;
-  shift: { id: number; startTime: string; endTime: string; area: 'BARRA' | 'COCINA' | null } | null;
+  shift: { id: number; startTime: string; endTime: string; workArea: WorkAreaRef | null } | null;
   breaks: AttendanceBreakResponse[];
   workedMinutes: number;
   correctedById: number | null;
@@ -99,9 +99,9 @@ export interface OnDutyItem {
   userId: number;
   name: string;
   email: string;
-  preparationArea: 'BARRA' | 'COCINA' | null;
+  workArea: WorkAreaRef | null;
   clockInAt: Date;
-  shift: { id: number; startTime: string; endTime: string; area: 'BARRA' | 'COCINA' | null } | null;
+  shift: { id: number; startTime: string; endTime: string; workArea: WorkAreaRef | null } | null;
   /** `true` si tiene asistencia abierta y ningún descanso en curso. */
   onDuty: boolean;
   /** `true` si está en descanso (sigue con asistencia abierta, pero no recibe avisos). */
@@ -157,7 +157,14 @@ export interface AttendanceCsvResponse {
 
 const attendanceInclude = {
   user: { select: { id: true, name: true, email: true } },
-  shift: { select: { id: true, startTime: true, endTime: true, area: true } },
+  shift: {
+    select: {
+      id: true,
+      startTime: true,
+      endTime: true,
+      workArea: { select: { id: true, name: true } },
+    },
+  },
   breaks: {
     select: { id: true, startAt: true, endAt: true },
     orderBy: { startAt: 'asc' },
@@ -833,8 +840,22 @@ export class AttendanceService {
     const rows = await this.prisma.attendance.findMany({
       where: { branchId: branch.id, status: 'OPEN' },
       include: {
-        user: { select: { id: true, name: true, email: true, preparationArea: true } },
-        shift: { select: { id: true, startTime: true, endTime: true, area: true } },
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            workArea: { select: { id: true, name: true } },
+          },
+        },
+        shift: {
+          select: {
+            id: true,
+            startTime: true,
+            endTime: true,
+            workArea: { select: { id: true, name: true } },
+          },
+        },
         breaks: {
           select: { id: true, startAt: true, endAt: true },
           orderBy: { startAt: 'asc' },
@@ -850,14 +871,14 @@ export class AttendanceService {
         userId: row.user.id,
         name: row.user.name,
         email: row.user.email,
-        preparationArea: row.user.preparationArea,
+        workArea: row.user.workArea,
         clockInAt: row.clockInAt,
         shift: row.shift
           ? {
               id: row.shift.id,
               startTime: row.shift.startTime,
               endTime: row.shift.endTime,
-              area: row.shift.area,
+              workArea: row.shift.workArea,
             }
           : null,
         onDuty: openBreak === undefined,

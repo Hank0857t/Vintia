@@ -193,11 +193,12 @@ before(async () => {
   });
 
   const category = await prisma.category.create({ data: { name: 'E2E Bebidas' } });
+  const barra = await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } });
   const product = await prisma.product.create({
     data: {
       categoryId: category.id,
       name: 'E2E Pilsen',
-      preparationArea: 'BARRA',
+      areaId: barra.id,
       salePrice: '10.00',
       priceIncludesIgv: true,
       taxRate: '18.00',

@@ -14,7 +14,6 @@ import {
   branchStaffRoom,
   tableSessionRoom,
   userRoom,
-  type PreparationArea,
 } from '@vintia/shared';
 import type {
   AccessTokenPayload,
@@ -66,7 +65,7 @@ function readAuthBranchId(client: Socket): number | null {
  *
  * Salas:
  * - `user:{userId}` y `branch:{branchId}:staff` (y `staff:all`) para personal.
- * - `branch:{branchId}:area:{BARRA|COCINA}` para monitores por área.
+ * - `branch:{branchId}:area:{areaId}` para monitores por área.
  * - `table-session:{sessionId}` para los comensales de una mesa.
  */
 @Injectable()
@@ -98,21 +97,30 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
         await client.join(userRoom(identity.userId));
         await client.join(branchStaffRoom(identity.branchId));
         await client.join(STAFF_ALL_ROOM);
-        // Salas de área: un socket puede cubrir el área de su usuario y/o turno.
+        // Salas por área de preparación: un socket cubre las que coinciden por
+        // nombre con el área de trabajo de su usuario y/o turno abierto.
         const user = await this.prisma.user.findUnique({
           where: { id: identity.userId },
-          select: { preparationArea: true },
+          select: { workArea: { select: { name: true } } },
         });
         const openAttendance = await this.prisma.attendance.findFirst({
           where: { userId: identity.userId, status: 'OPEN' },
           orderBy: { clockInAt: 'desc' },
-          select: { shift: { select: { area: true } } },
+          select: { shift: { select: { workArea: { select: { name: true } } } } },
         });
-        const areas = new Set<PreparationArea>();
-        if (user?.preparationArea) areas.add(user.preparationArea);
-        if (openAttendance?.shift?.area) areas.add(openAttendance.shift.area);
-        for (const area of areas) {
-          await client.join(branchAreaRoom(identity.branchId, area));
+        const workAreaNames = new Set<string>();
+        if (user?.workArea?.name) workAreaNames.add(user.workArea.name);
+        if (openAttendance?.shift?.workArea?.name) {
+          workAreaNames.add(openAttendance.shift.workArea.name);
+        }
+        if (workAreaNames.size > 0) {
+          const areas = await this.prisma.area.findMany({
+            where: { name: { in: [...workAreaNames], mode: 'insensitive' } },
+            select: { id: true },
+          });
+          for (const area of areas) {
+            await client.join(branchAreaRoom(identity.branchId, area.id));
+          }
         }
       } else if (identity.sessionId !== undefined) {
         await client.join(tableSessionRoom(identity.sessionId));
