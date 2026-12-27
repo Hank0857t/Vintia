@@ -186,17 +186,13 @@ async function seedAdminRole(permissionIdsByKey: Map<string, number>): Promise<{
  * accidentalmente al volver a correr el seed).
  */
 /**
- * Rol de demo "Cajero": si ya existe, asegura los permisos operativos nuevos
- * (mostrador y descuentos) sin tocar los demas permisos configurados.
+ * Rol de demo "Cajero": en una base nueva lo crea con los permisos operativos
+ * de mostrador, descuentos y facturacion; si ya existe, solo agrega los que
+ * falten sin tocar los demas permisos configurados.
  */
 async function seedCajeroDemoPermissions(
   permissionIdsByKey: Map<string, number>,
-): Promise<number> {
-  const role = await prisma.role.findFirst({
-    where: { name: { equals: 'Cajero', mode: 'insensitive' }, isSystem: false },
-    select: { id: true },
-  });
-  if (!role) return 0;
+): Promise<{ created: boolean; assigned: number }> {
   const keys = [
     PERMISSIONS.mostrador.vender,
     PERMISSIONS.mostrador.anular,
@@ -204,20 +200,38 @@ async function seedCajeroDemoPermissions(
     PERMISSIONS.facturacion.ver,
     PERMISSIONS.facturacion.emitir,
   ];
+  const permissionIds = keys
+    .map((key) => permissionIdsByKey.get(key))
+    .filter((id): id is number => id !== undefined);
+  const existingRole = await prisma.role.findFirst({
+    where: { name: { equals: 'Cajero', mode: 'insensitive' }, isSystem: false },
+    select: { id: true },
+  });
+  if (!existingRole) {
+    await prisma.role.create({
+      data: {
+        name: 'Cajero',
+        description: 'Rol demo de caja: mostrador, descuentos y facturacion.',
+        isSystem: false,
+        permissions: {
+          create: permissionIds.map((permissionId) => ({ permissionId })),
+        },
+      },
+    });
+    return { created: true, assigned: permissionIds.length };
+  }
   const existing = await prisma.rolePermission.findMany({
-    where: { roleId: role.id },
+    where: { roleId: existingRole.id },
     select: { permissionId: true },
   });
   const held = new Set(existing.map((row) => row.permissionId));
-  const missing = keys
-    .map((key) => permissionIdsByKey.get(key))
-    .filter((id): id is number => id !== undefined && !held.has(id));
-  if (missing.length === 0) return 0;
+  const missing = permissionIds.filter((id) => !held.has(id));
+  if (missing.length === 0) return { created: false, assigned: 0 };
   await prisma.rolePermission.createMany({
-    data: missing.map((permissionId) => ({ roleId: role.id, permissionId })),
+    data: missing.map((permissionId) => ({ roleId: existingRole.id, permissionId })),
     skipDuplicates: true,
   });
-  return missing.length;
+  return { created: false, assigned: missing.length };
 }
 
 async function seedAdminUser(branchId: number, adminRoleId: number): Promise<string> {
@@ -283,9 +297,11 @@ async function main(): Promise<void> {
   const adminEmail = await seedAdminUser(branch.id, adminRole.id);
   console.log(`  · Usuario administrador: ${adminEmail}`);
 
-  const cajeroPermissions = await seedCajeroDemoPermissions(idByKey);
-  if (cajeroPermissions > 0) {
-    console.log(`  · Rol demo "Cajero": ${cajeroPermissions} permisos nuevos asignados`);
+  const cajero = await seedCajeroDemoPermissions(idByKey);
+  if (cajero.created) {
+    console.log(`  · Rol demo "Cajero" creado con ${cajero.assigned} permisos`);
+  } else if (cajero.assigned > 0) {
+    console.log(`  · Rol demo "Cajero": ${cajero.assigned} permisos nuevos asignados`);
   }
 
   console.log('Seed completado correctamente.');

@@ -55,10 +55,11 @@ Pack o Docena.
   unidades base. Un descuento manual en la linea suprime el automatico. Panel: campos en el
   administrador de presentaciones; API y carta publica exponen los campos; se aplica en
   pedidos, Mostrador y pedidos por QR.
-- **Permisos demo del rol `Cajero`:** el seed (`seedCajeroDemoPermissions`) asigna de forma
-  idempotente `mostrador.vender`, `mostrador.anular` y `descuentos.aplicar` al rol no
-  sistema llamado `Cajero` si existe, sin crear roles ni usuarios nuevos ni tocar sus demas
-  permisos. En la base local se ejecuto `pnpm db:seed` (3 permisos nuevos asignados).
+- **Permisos demo del rol `Cajero`:** el seed (`seedCajeroDemoPermissions`) crea el rol no
+  sistema `Cajero` en bases nuevas con `mostrador.vender`, `mostrador.anular`,
+  `descuentos.aplicar`, `facturacion.ver` y `facturacion.emitir`; si ya existe, solo agrega
+  los que falten sin tocar sus demas permisos ni crear usuarios nuevos. En la base local se
+  ejecuto `pnpm db:seed` (3 permisos nuevos asignados).
 - **Pruebas:** `test/business.test.ts` cubre descuento por volumen propio de presentacion
   vs fallback, devolucion parcial/anulacion/conciliacion por efectivo, devolucion parcial
   por Yape sin mover el efectivo y permisos del rol demo `Cajero`. Suite completa **66/66
