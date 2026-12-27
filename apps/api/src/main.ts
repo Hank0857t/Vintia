@@ -2,7 +2,6 @@ import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { json, urlencoded } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { CorsIoAdapter } from './common/adapters/cors-io.adapter';
@@ -21,8 +20,10 @@ async function bootstrap(): Promise<void> {
   const config = app.get(ConfigService);
   const logger = new Logger('Bootstrap');
 
-  app.use(json({ limit: JSON_BODY_LIMIT }));
-  app.use(urlencoded({ extended: true, limit: JSON_BODY_LIMIT }));
+  // `useBodyParser` usa el parser de @nestjs/platform-express sin importar
+  // `express` directamente (no es dependencia directa de la API en pnpm).
+  app.useBodyParser('json', { limit: JSON_BODY_LIMIT });
+  app.useBodyParser('urlencoded', { limit: JSON_BODY_LIMIT, extended: true });
   app.setGlobalPrefix('api');
 
   // Detrás de un proxy inverso, confiar en X-Forwarded-For permite que el rate
