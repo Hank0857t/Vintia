@@ -1,0 +1,42 @@
+# Caddy para Northflank (TLS lo termina el ingress de Northflank).
+# Puerto 8080 -> panel del personal (apps/admin)
+# Puerto 8081 -> carta del cliente (apps/customer)
+# Ambos reenvían /api y /socket.io a la API interna del proyecto.
+# API_UPSTREAM permite cambiar el nombre del servicio de la API si no es
+# "vintia-api" (ej. http://mi-api:3000).
+
+:8080 {
+	encode zstd gzip
+	request_body {
+		max_size 8MB
+	}
+	@backend path /api/* /socket.io/*
+	handle @backend {
+		reverse_proxy {$API_UPSTREAM:http://vintia-api:3000}
+	}
+	handle {
+		root * /srv/admin
+		try_files {path} /index.html
+		file_server
+		@sw path /sw.js /manifest.webmanifest
+		header @sw Cache-Control "no-cache"
+	}
+}
+
+:8081 {
+	encode zstd gzip
+	request_body {
+		max_size 8MB
+	}
+	@backend path /api/* /socket.io/*
+	handle @backend {
+		reverse_proxy {$API_UPSTREAM:http://vintia-api:3000}
+	}
+	handle {
+		root * /srv/customer
+		try_files {path} /index.html
+		file_server
+		@sw path /sw.js /manifest.webmanifest
+		header @sw Cache-Control "no-cache"
+	}
+}

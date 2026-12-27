@@ -1,0 +1,29 @@
+# Dependencias y builds locales (se instalan/compilan dentro de la imagen)
+node_modules
+**/node_modules
+**/dist
+**/dist-seed
+**/build
+**/coverage
+**/.vite
+**/*.tsbuildinfo
+
+# Secretos y archivos locales
+.env
+.env.*
+!.env.example
+apps/api/storage
+apps/api/test
+apps/api/src/generated
+
+# Herramientas y artefactos locales
+.git
+.github
+.playwright-mcp
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.vscode
+.idea
+.DS_Store
+Thumbs.db
