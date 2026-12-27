@@ -86,6 +86,9 @@ jobs:
       - name: Checks rápidos
         run: pnpm check:fast
 
+      - name: Lint
+        run: pnpm lint
+
       - name: Build de todos los paquetes
         run: pnpm -r build
 

@@ -9,12 +9,15 @@ import {
   Plus,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { CatalogQuickSelect } from '../components/CatalogQuickSelect';
 import { Combobox } from '../components/Combobox';
+import { MultiCombobox } from '../components/MultiCombobox';
 import { DatePicker } from '../components/DatePicker';
+import { TimePicker } from '../components/TimePicker';
 import { SectionTabs } from '../components/SectionTabs';
 import {
   Badge,
@@ -40,6 +43,15 @@ import type {
 } from '../lib/types';
 
 type RepeatMode = 'NONE' | 'DAILY' | 'WEEKDAYS' | 'WEEKENDS' | 'CUSTOM';
+
+type ShiftSaveResult =
+  | {
+      kind: 'recurring';
+      created: number;
+      skipped: Array<{ userName: string; workDate: string; reason: string }>;
+      failures: string[];
+    }
+  | { kind: 'single'; created: number; errors: string[]; updated: boolean };
 
 const REPEAT_OPTIONS: Array<{ value: RepeatMode; label: string }> = [
   { value: 'NONE', label: 'No repetir (solo este día)' },
@@ -162,7 +174,7 @@ export function ShiftsPage(): React.JSX.Element {
   const [areaFilter, setAreaFilter] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<ShiftResponse | null>(null);
-  const [userId, setUserId] = useState('');
+  const [userIds, setUserIds] = useState<string[]>([]);
   const [workDate, setWorkDate] = useState(today);
   const [startTime, setStartTime] = useState('18:00');
   const [endTime, setEndTime] = useState('02:00');
@@ -192,7 +204,7 @@ export function ShiftsPage(): React.JSX.Element {
   const openCreate = (): void => {
     const initialDate = today >= weekStart && today <= weekEnd ? today : weekStart;
     setEditing(null);
-    setUserId('');
+    setUserIds([]);
     setWorkDate(initialDate);
     setStartTime('18:00');
     setEndTime('02:00');
@@ -206,7 +218,7 @@ export function ShiftsPage(): React.JSX.Element {
 
   const openEdit = (shift: ShiftResponse): void => {
     setEditing(shift);
-    setUserId(String(shift.userId));
+    setUserIds([String(shift.userId)]);
     setWorkDate(shift.workDate);
     setStartTime(shift.startTime);
     setEndTime(shift.endTime);
@@ -242,73 +254,121 @@ export function ShiftsPage(): React.JSX.Element {
                   : null;
 
   const saveMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<ShiftSaveResult> => {
       setFormError(null);
-      const numericUser = Number(userId);
-      if (!Number.isInteger(numericUser) || numericUser <= 0) {
-        throw new Error('Selecciona un empleado.');
+      const selectedIds = Array.from(new Set(userIds.map(Number))).filter(
+        (id) => Number.isInteger(id) && id > 0,
+      );
+      if (selectedIds.length === 0) {
+        throw new Error(editing ? 'Selecciona un empleado.' : 'Selecciona al menos un empleado.');
       }
-      const body = {
-        userId: numericUser,
-        workDate,
-        startTime,
-        endTime,
-        workAreaId: area === '' ? null : Number(area),
-      };
+      if (editing && selectedIds.length !== 1) {
+        throw new Error('Un turno existente solo puede pertenecer a un empleado.');
+      }
+      const staff = usersQuery.data?.items ?? [];
+      const nameFor = (id: number): string =>
+        staff.find((item) => item.id === id)?.name ?? `Usuario ${id}`;
+      const workAreaId = area === '' ? null : Number(area);
+      const schedule = { workDate, startTime, endTime, workAreaId };
+
       if (editing) {
-        const shift = await api<ShiftResponse>(`/turnos/${editing.id}`, {
+        await api<ShiftResponse>(`/turnos/${editing.id}`, {
           method: 'PATCH',
-          body,
+          body: { ...schedule, userId: selectedIds[0] },
           idem: newIdempotencyKey(),
         });
-        return { kind: 'single' as const, shift };
+        return { kind: 'single', created: 1, errors: [], updated: true };
       }
+
       if (repeatMode !== 'NONE') {
         if (repeatError) throw new Error(repeatError);
-        const result = await api<RecurringShiftsResponse>('/turnos/recurrentes', {
-          method: 'POST',
-          body: {
-            userId: numericUser,
-            from: workDate,
-            to: repeatUntil,
-            daysOfWeek: [...repeatWeekdays].sort((a, b) => a - b),
-            startTime,
-            endTime,
-            workAreaId: area === '' ? null : Number(area),
-          },
-          idem: newIdempotencyKey(),
-        });
-        return { kind: 'recurring' as const, result };
+        let created = 0;
+        const skipped: Array<{ userName: string; workDate: string; reason: string }> = [];
+        const failures: string[] = [];
+        for (const id of selectedIds) {
+          try {
+            const result = await api<RecurringShiftsResponse>('/turnos/recurrentes', {
+              method: 'POST',
+              body: {
+                userId: id,
+                from: workDate,
+                to: repeatUntil,
+                daysOfWeek: [...repeatWeekdays].sort((a, b) => a - b),
+                startTime,
+                endTime,
+                workAreaId,
+              },
+              idem: newIdempotencyKey(),
+            });
+            created += result.created;
+            skipped.push(
+              ...result.skipped.map((item) => ({
+                ...item,
+                userName: nameFor(id),
+              })),
+            );
+          } catch (error) {
+            failures.push(`${nameFor(id)}: ${errorMessage(error)}`);
+          }
+        }
+        if (created === 0 && skipped.length === 0 && failures.length > 0) {
+          throw new Error(failures.join(' · '));
+        }
+        return { kind: 'recurring', created, skipped, failures };
       }
-      const shift = await api<ShiftResponse>('/turnos', {
-        method: 'POST',
-        body,
-        idem: newIdempotencyKey(),
-      });
-      return { kind: 'single' as const, shift };
+
+      let created = 0;
+      const errors: string[] = [];
+      for (const id of selectedIds) {
+        try {
+          await api<ShiftResponse>('/turnos', {
+            method: 'POST',
+            body: { ...schedule, userId: id },
+            idem: newIdempotencyKey(),
+          });
+          created += 1;
+        } catch (error) {
+          errors.push(`${nameFor(id)}: ${errorMessage(error)}`);
+        }
+      }
+      if (created === 0 && errors.length > 0) throw new Error(errors.join(' · '));
+      return { kind: 'single', created, errors, updated: false };
     },
     onSuccess: (result) => {
       if (result.kind === 'recurring') {
-        const { created, skipped } = result.result;
-        if (created > 0) {
+        if (result.created > 0) {
           toast.success(
-            `${created} turno${created === 1 ? '' : 's'} creado${created === 1 ? '' : 's'}`,
+            `${result.created} turno${result.created === 1 ? '' : 's'} creado${result.created === 1 ? '' : 's'}`,
           );
         }
-        if (skipped.length > 0) {
-          const preview = skipped
+        if (result.skipped.length > 0) {
+          const preview = result.skipped
             .slice(0, 4)
-            .map((item) => item.workDate)
+            .map((item) => `${item.userName}: ${item.workDate}`)
             .join(', ');
           toast.warning(
-            `${skipped.length} fecha${skipped.length === 1 ? '' : 's'} no creada${skipped.length === 1 ? '' : 's'} por superposición: ${preview}${skipped.length > 4 ? '…' : ''}`,
+            `${result.skipped.length} fecha${result.skipped.length === 1 ? '' : 's'} no creada${result.skipped.length === 1 ? '' : 's'} por superposición: ${preview}${result.skipped.length > 4 ? '…' : ''}`,
           );
         }
-        if (created === 0 && skipped.length === 0) {
+        if (result.failures.length > 0) {
+          toast.warning(`No se pudo crear para: ${result.failures.join(' · ')}`, {
+            duration: 8000,
+          });
+        }
+        if (result.created === 0 && result.skipped.length === 0 && result.failures.length === 0) {
           toast.message('No se crearon turnos en ese rango.');
         }
+      } else if (result.updated) {
+        toast.success('Turno actualizado');
+      } else if (result.errors.length > 0) {
+        toast.warning(
+          `${result.created} turno${result.created === 1 ? '' : 's'} creado${result.created === 1 ? '' : 's'}. No se pudo crear para: ${result.errors.join(' · ')}`,
+          { duration: 8000 },
+        );
       } else {
-        toast.success(editing ? 'Turno actualizado' : 'Turno creado');
+        toast.success(
+          result.created === 1 ? 'Turno creado' : `${result.created} turnos creados`,
+        );
       }
       setDialogOpen(false);
       void queryClient.invalidateQueries({ queryKey: ['shifts'] });
@@ -336,6 +396,7 @@ export function ShiftsPage(): React.JSX.Element {
   };
 
   const users = usersQuery.data?.items ?? [];
+  const selectedUsers = users.filter((user) => userIds.includes(String(user.id)));
   const allShifts = shiftsQuery.data ?? [];
   const shifts = allShifts.filter((shift) => {
     if (!areaFilter) return true;
@@ -636,30 +697,87 @@ export function ShiftsPage(): React.JSX.Element {
         }
       >
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Empleado" htmlFor="shift-user" className="sm:col-span-2">
+          <Field
+            label={editing ? 'Empleado' : 'Empleados'}
+            htmlFor="shift-user"
+            className="sm:col-span-2"
+          >
             {canListUsers && users.length > 0 ? (
-              <Combobox
-                id="shift-user"
-                aria-label="Empleado"
-                value={userId}
-                onChange={setUserId}
-                placeholder="Buscar y seleccionar empleado…"
-                searchPlaceholder="Buscar por nombre o correo…"
-                options={users.map((user) => ({
-                  value: String(user.id),
-                  label: user.name,
-                  description: user.email,
-                  keywords: user.email,
-                }))}
-              />
+              editing ? (
+                <Combobox
+                  id="shift-user"
+                  aria-label="Empleado"
+                  value={userIds[0] ?? ''}
+                  onChange={(next) => setUserIds(next ? [next] : [])}
+                  placeholder="Buscar y seleccionar empleado…"
+                  searchPlaceholder="Buscar por nombre o correo…"
+                  options={users.map((user) => ({
+                    value: String(user.id),
+                    label: user.name,
+                    description: user.email,
+                    keywords: user.email,
+                  }))}
+                />
+              ) : (
+                <>
+                  <MultiCombobox
+                    id="shift-user"
+                    aria-label="Empleados"
+                    values={userIds}
+                    onChange={setUserIds}
+                    placeholder="Buscar y seleccionar empleados…"
+                    searchPlaceholder="Buscar por nombre o correo…"
+                    emptyMessage="Sin empleados"
+                    options={users.map((user) => ({
+                      value: String(user.id),
+                      label: user.name,
+                      description: user.email,
+                      keywords: user.email,
+                    }))}
+                  />
+                  {selectedUsers.length > 0 ? (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {selectedUsers.map((user) => (
+                        <span
+                          key={user.id}
+                          className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 py-0.5 pl-2.5 pr-1 text-[11px] font-medium text-accent"
+                        >
+                          {user.name}
+                          <button
+                            type="button"
+                            aria-label={`Quitar a ${user.name}`}
+                            onClick={() =>
+                              setUserIds((current) =>
+                                current.filter((id) => id !== String(user.id)),
+                              )
+                            }
+                            className="flex h-5 w-5 items-center justify-center rounded-full transition-colors hover:bg-accent/20"
+                          >
+                            <X className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              )
             ) : (
               <Input
                 id="shift-user"
-                type="number"
-                min={1}
-                placeholder="ID del empleado"
-                value={userId}
-                onChange={(event) => setUserId(event.target.value)}
+                placeholder={editing ? 'ID del empleado' : 'IDs de empleados separados por coma'}
+                value={editing ? (userIds[0] ?? '') : userIds.join(', ')}
+                onChange={(event) =>
+                  setUserIds(
+                    editing
+                      ? event.target.value
+                        ? [event.target.value]
+                        : []
+                      : event.target.value
+                          .split(',')
+                          .map((value) => value.trim())
+                          .filter(Boolean),
+                  )
+                }
               />
             )}
           </Field>
@@ -684,17 +802,15 @@ export function ShiftsPage(): React.JSX.Element {
             />
           </Field>
           <Field label="Inicio" htmlFor="shift-start">
-            <Input
+            <TimePicker
               id="shift-start"
-              type="time"
               value={startTime}
               onChange={(event) => setStartTime(event.target.value)}
             />
           </Field>
           <Field label="Fin" htmlFor="shift-end" hint="Si es menor o igual al inicio, cruza medianoche.">
-            <Input
+            <TimePicker
               id="shift-end"
-              type="time"
               value={endTime}
               onChange={(event) => setEndTime(event.target.value)}
             />
@@ -790,9 +906,15 @@ export function ShiftsPage(): React.JSX.Element {
                   </p>
                 ) : (
                   <p className="text-xs text-muted">
-                    Se crearán <strong className="text-ink">{repeatCount}</strong> turno
-                    {repeatCount === 1 ? '' : 's'} del {formatDateLabel(workDate)} al{' '}
-                    {formatDateLabel(repeatUntil)} en el horario {startTime}–{endTime}.
+                    Se crearán{' '}
+                    <strong className="text-ink">
+                      {repeatCount * Math.max(1, userIds.length)}
+                    </strong>{' '}
+                    turno
+                    {repeatCount * Math.max(1, userIds.length) === 1 ? '' : 's'}
+                    {userIds.length > 1 ? ` (${repeatCount} por empleado)` : ''} del{' '}
+                    {formatDateLabel(workDate)} al {formatDateLabel(repeatUntil)} en el horario{' '}
+                    {startTime}–{endTime}.
                   </p>
                 )
               ) : null}

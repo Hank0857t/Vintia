@@ -1,8 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import type { OrderItemEvent } from '../common/events/domain-events';
+import { DOMAIN_EVENTS, type OrderItemEvent } from '../common/events/domain-events';
+import { OutboxService } from '../common/outbox/outbox.service';
+import { RedisService } from '../common/redis/redis.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { NotificationService } from './notifications.service';
 
 /**
  * Escalamiento de pedidos pendientes: cada minuto busca pedidos `PENDIENTE`
@@ -12,14 +13,21 @@ import { NotificationService } from './notifications.service';
 @Injectable()
 export class NotificationsScheduler {
   private readonly logger = new Logger(NotificationsScheduler.name);
+  private running = false;
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly notifications: NotificationService,
+    private readonly outbox: OutboxService,
+    private readonly redis: RedisService,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
   async escalatePendingOrders(): Promise<void> {
+    if (this.running) return;
+    const bucket = Math.floor(Date.now() / 60_000);
+    if (!(await this.redis.tryAcquireLock(`vintia:cron:notify-escalation:${bucket}`, 90_000))) return;
+    this.running = true;
+    try {
     const settings = await this.prisma.localSettings.findMany({
       where: { pendingEscalationMinutes: { gt: 0 } },
       select: { branchId: true, pendingEscalationMinutes: true },
@@ -40,6 +48,7 @@ export class NotificationsScheduler {
           sessionId: true,
           checkId: true,
           productId: true,
+          presentationName: true,
           quantity: true,
           product: {
             select: {
@@ -59,12 +68,7 @@ export class NotificationsScheduler {
       });
 
       for (const item of candidates) {
-        const claimed = await this.prisma.orderItem.updateMany({
-          where: { id: item.id, status: 'PENDIENTE', escalatedAt: null },
-          data: { escalatedAt: new Date() },
-        });
-        if (claimed.count === 0) continue;
-
+        const escalatedAt = new Date();
         const payload: OrderItemEvent = {
           branchId: setting.branchId,
           orderItemId: item.id,
@@ -74,21 +78,32 @@ export class NotificationsScheduler {
           checkId: item.checkId,
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          presentationName: item.presentationName,
+          quantity: Number(item.quantity),
           area: item.product.area,
           status: 'PENDIENTE',
-          occurredAt: new Date().toISOString(),
+          occurredAt: escalatedAt.toISOString(),
         };
         try {
-          await this.notifications.notifyPendingEscalation(payload);
+          await this.prisma.$transaction(async (tx) => {
+            const claimed = await tx.orderItem.updateMany({
+              where: { id: item.id, status: 'PENDIENTE', escalatedAt: null },
+              data: { escalatedAt },
+            });
+            if (claimed.count === 0) return;
+            await this.outbox.enqueueInTx(tx, DOMAIN_EVENTS.ORDER_ITEM_ESCALATED, payload);
+          });
         } catch (error: unknown) {
           this.logger.warn(
-            `No se pudo escalar el pedido #${item.id}: ${
+            `No se pudo encolar el escalamiento del pedido #${item.id}: ${
               error instanceof Error ? error.message : 'error desconocido'
             }`,
           );
         }
       }
+    }
+    } finally {
+      this.running = false;
     }
   }
 }

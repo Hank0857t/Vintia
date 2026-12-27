@@ -48,6 +48,7 @@ export function CatalogQuickSelect<T extends QuickCatalogItem>({
   entityLabel,
   fields = [],
   editValues,
+  optionLabel,
   canManage,
 }: {
   id?: string;
@@ -60,6 +61,7 @@ export function CatalogQuickSelect<T extends QuickCatalogItem>({
   endpoint: string;
   queryKey: readonly unknown[];
   entityLabel: string;
+  optionLabel?: (item: T) => string;
   fields?: readonly QuickCatalogField[];
   editValues?: (item: T) => Record<string, string>;
   canManage: boolean;
@@ -149,9 +151,11 @@ export function CatalogQuickSelect<T extends QuickCatalogItem>({
     onError: (error) => setFormError(errorMessage(error)),
   });
 
+  const labelFor = (item: T): string =>
+    `${optionLabel ? optionLabel(item) : item.name}${item.isActive ? '' : ' (inactivo)'}`;
   const options = items.map((item) => ({
     value: String(item.id),
-    label: `${item.name}${item.isActive ? '' : ' (inactivo)'}`,
+    label: labelFor(item),
   }));
 
   const control = searchable ? (
@@ -176,8 +180,7 @@ export function CatalogQuickSelect<T extends QuickCatalogItem>({
       <option value="">{emptyLabel}</option>
       {items.map((item) => (
         <option key={item.id} value={item.id}>
-          {item.name}
-          {item.isActive ? '' : ' (inactivo)'}
+          {labelFor(item)}
         </option>
       ))}
     </Select>

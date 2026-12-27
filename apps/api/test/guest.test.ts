@@ -8,11 +8,14 @@
 import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { withoutImmutableGuards } from './immutable-cleanup';
 import { PERMISSIONS } from '@vintia/shared';
 import { ActivityService } from '../src/activity/activity.service';
+import { OutboxService } from '../src/common/outbox/outbox.service';
+import { RedisService } from '../src/common/redis/redis.service';
 import { OrderRecipientsService } from '../src/notifications/order-recipients.service';
 import { PermissionsService } from '../src/roles/permissions.service';
 import { OrdersService } from '../src/orders/orders.service';
@@ -55,7 +58,7 @@ async function api(path: string, options: ApiOptions = {}): Promise<ApiResult> {
     body,
   });
   const text = await response.text();
-  let parsed: unknown = null;
+  let parsed: unknown;
   try {
     parsed = text.length > 0 ? JSON.parse(text) : null;
   } catch {
@@ -210,6 +213,7 @@ before(async () => {
       branchId: branch.id,
       businessName: BRANCH_NAME,
       taxRate: 18,
+      defaultTaxAffectation: 'GRAVADO',
       currency: 'PEN',
       requireOrderConfirmation: true,
       customerCancelWindowMinutes: 2,
@@ -246,16 +250,18 @@ before(async () => {
   const category = await prisma.category.create({ data: { name: 'Guest Bebidas' } });
   state.categoryId = category.id;
   const barra = await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } });
+  const unit = await prisma.unit.findUniqueOrThrow({ where: { abbreviation: 'UND' } });
   const product = await prisma.product.create({
     data: {
       categoryId: category.id,
       name: 'Guest Pilsen',
       areaId: barra.id,
+      taxAffectation: 'GRAVADO',
+      unitId: unit.id,
       salePrice: '10.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
       cost: '4.00',
-      unit: 'UNIDAD',
       stockLevels: {
         create: { branchId: branch.id, quantity: '20.000', minStock: '0.000' },
       },
@@ -839,16 +845,18 @@ test('solicitud de apertura: cliente pide desde mesa libre y el personal acepta'
 
 test('C-15: reserva blanda de stock, carta pública y vencimiento de pendientes', async () => {
   const barra = await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } });
+  const unit = await prisma.unit.findUniqueOrThrow({ where: { abbreviation: 'UND' } });
   const limited = await prisma.product.create({
     data: {
       categoryId: state.categoryId,
       name: 'Guest Única',
       areaId: barra.id,
+      taxAffectation: 'GRAVADO',
+      unitId: unit.id,
       salePrice: '15.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
       cost: '6.00',
-      unit: 'UNIDAD',
       stockLevels: {
         create: { branchId: state.branchId, quantity: '1.000', minStock: '0.000' },
       },
@@ -903,7 +911,7 @@ test('C-15: reserva blanda de stock, carta pública y vencimiento de pendientes'
   const service = new OrdersService(
     prisma as unknown as PrismaService,
     new ActivityService(prisma as unknown as PrismaService),
-    new EventEmitter2(),
+    new OutboxService(prisma as unknown as PrismaService, new EventEmitter2()),
     {} as OrderRecipientsService,
   );
   const expired = await service.expireStaleOrders(
@@ -987,7 +995,10 @@ test('avisos: coincidencia por nombre entre área de trabajo y área de preparac
 
   const recipients = new OrderRecipientsService(
     prisma as unknown as PrismaService,
-    new PermissionsService(prisma as unknown as PrismaService),
+    new PermissionsService(
+      prisma as unknown as PrismaService,
+      new RedisService(new ConfigService()),
+    ),
   );
   const barraIds = await recipients.resolveRecipients(state.branchId, 'Barra', null);
   assert.ok(barraIds.includes(barraUser.id), 'Debe avisar al personal de Barra');

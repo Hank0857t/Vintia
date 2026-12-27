@@ -17,8 +17,11 @@ coverage/
 # Prisma generado / local
 apps/api/src/generated/
 
-# Archivos subidos en local (logos de locales)
+# Archivos subidos en local (logos, fotos, comprobantes)
 apps/api/storage/
+
+# Artefactos de herramientas de navegador/pruebas locales
+.playwright-mcp/
 
 # Logs
 *.log

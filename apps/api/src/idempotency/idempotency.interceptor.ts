@@ -92,9 +92,9 @@ export class IdempotencyInterceptor implements NestInterceptor {
       throw error;
     }
 
-    // Si falla el guardado de la respuesta, la clave queda "en proceso" y se
-    // libera por vencimiento (STALE_PROCESSING_MS); no se borra para no
-    // permitir reejecutar una acción que ya se completó.
+    // Si falla el guardado de la respuesta, la clave queda "en proceso" y
+    // bloquea reintentos hasta que vence (24 h) para no reejecutar una acción
+    // que ya pudo completarse.
     await this.idempotency.complete({
       id: claim.id,
       statusCode: response.statusCode,

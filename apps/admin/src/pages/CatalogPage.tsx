@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Ruler,
   Search,
   Tags,
   Trash2,
@@ -42,6 +43,7 @@ import type {
   BrandResponse,
   CategoryResponse,
   SupplierResponse,
+  UnitResponse,
   WorkAreaResponse,
 } from '../lib/types';
 
@@ -60,6 +62,7 @@ interface CreateField {
   maxLength?: number;
   wide?: boolean;
   textarea?: boolean;
+  required?: boolean;
   type?: 'text' | 'email' | 'color';
 }
 
@@ -67,7 +70,7 @@ function CatalogShell({
   actions,
   children,
   title = 'Catálogo',
-  subtitle = 'Categorías, marcas, proveedores y áreas de preparación del catálogo global.',
+  subtitle = 'Categorías, marcas, proveedores, unidades de medida y áreas de preparación del catálogo global.',
   sectionPath = '/inventario/catalogo',
   tourId = 'catalog-content',
 }: {
@@ -109,7 +112,7 @@ function CatalogSection<T extends CatalogBase>({
   tourId,
   searchLabel,
 }: {
-  sectionKey: 'categorias' | 'marcas' | 'proveedores' | 'areas' | 'areas-trabajo';
+  sectionKey: 'categorias' | 'marcas' | 'proveedores' | 'areas' | 'unidades' | 'areas-trabajo';
   endpoint: string;
   addLabel: string;
   dialogTitle: string;
@@ -159,23 +162,40 @@ function CatalogSection<T extends CatalogBase>({
       setFormError(null);
       const name = (values.name ?? '').trim();
       if (name.length < 2) throw new Error('El nombre es obligatorio (mínimo 2 caracteres).');
-      const body: Record<string, unknown> = { name };
+    if (editing) {
+      const body: Record<string, unknown> = {};
       for (const field of createFields) {
         const value = (values[field.key] ?? '').trim();
-        if (value) body[field.key] = value;
+        if (field.required && value.length === 0) {
+          throw new Error(`Completa el campo "${field.label}".`);
+        }
+        if (field.type === 'color') {
+          if (value) body[field.key] = value;
+        } else if (value) {
+          body[field.key] = value;
+        } else {
+          body[field.key] = null;
+        }
       }
-      if (editing) {
-        return api<T>(`/${endpoint}/${editing.id}`, {
-          method: 'PATCH',
-          body,
-          idem: newIdempotencyKey(),
-        });
-      }
-      return api<T>(`/${endpoint}`, {
-        method: 'POST',
-        body,
+      return api<T>(`/${endpoint}/${editing.id}`, {
+        method: 'PATCH',
+        body: { name, ...body },
         idem: newIdempotencyKey(),
       });
+    }
+    const body: Record<string, unknown> = { name };
+    for (const field of createFields) {
+      const value = (values[field.key] ?? '').trim();
+      if (field.required && value.length === 0) {
+        throw new Error(`Completa el campo "${field.label}".`);
+      }
+      if (value) body[field.key] = value;
+    }
+    return api<T>(`/${endpoint}`, {
+      method: 'POST',
+      body,
+      idem: newIdempotencyKey(),
+    });
     },
     onSuccess: () => {
       toast.success(editing ? (messages.updated ?? 'Registro actualizado') : messages.created);
@@ -615,6 +635,16 @@ const CATEGORY_FIELDS: CreateField[] = [
   },
 ];
 
+const UNIT_FIELDS: CreateField[] = [
+  {
+    key: 'abbreviation',
+    label: 'Abreviatura',
+    placeholder: 'Ej. UND, BOT, CJA',
+    maxLength: 10,
+    required: true,
+  },
+];
+
 const AREA_FIELDS: CreateField[] = [
   { key: 'color', label: 'Color', type: 'color' },
 ];
@@ -646,6 +676,9 @@ export function CatalogRedirect(): React.JSX.Element {
   if (can(PERMISSIONS.inventario.areas.ver)) {
     return <Navigate to="/inventario/catalogo/areas" replace />;
   }
+  if (can(PERMISSIONS.inventario.unidades.ver)) {
+    return <Navigate to="/inventario/catalogo/unidades" replace />;
+  }
   return <Navigate to="/403" replace />;
 }
 
@@ -659,9 +692,12 @@ export function CategoriesPage(): React.JSX.Element {
       dialogDescription="Las categorías agrupan los productos de la carta."
       viewPermission={PERMISSIONS.inventario.categorias.ver}
       managePermission={PERMISSIONS.inventario.categorias.gestionar}
+      allowEdit
+      editValues={(item) => ({ description: item.description ?? '' })}
       createFields={CATEGORY_FIELDS}
       messages={{
         created: 'Categoría creada',
+        updated: 'Categoría actualizada',
         deactivated: 'Categoría desactivada',
         reactivated: 'Categoría reactivada',
       }}
@@ -691,9 +727,11 @@ export function BrandsPage(): React.JSX.Element {
       dialogDescription="Las marcas identifican tus productos en la carta."
       viewPermission={PERMISSIONS.inventario.marcas.ver}
       managePermission={PERMISSIONS.inventario.marcas.gestionar}
+      allowEdit
       createFields={[]}
       messages={{
         created: 'Marca creada',
+        updated: 'Marca actualizada',
         deactivated: 'Marca desactivada',
         reactivated: 'Marca reactivada',
       }}
@@ -753,6 +791,40 @@ export function AreasPage(): React.JSX.Element {
   );
 }
 
+export function UnitsPage(): React.JSX.Element {
+  return (
+    <CatalogSection<UnitResponse>
+      sectionKey="unidades"
+      endpoint="unidades"
+      addLabel="Nueva unidad de medida"
+      dialogTitle="Nueva unidad de medida"
+      dialogDescription="Las unidades de medida se asignan a los productos y definen cómo se muestra su stock (Unidad, Botella, Caja…)."
+      viewPermission={PERMISSIONS.inventario.unidades.ver}
+      managePermission={PERMISSIONS.inventario.unidades.gestionar}
+      allowEdit
+      editValues={(item) => ({ abbreviation: item.abbreviation })}
+      createFields={UNIT_FIELDS}
+      messages={{
+        created: 'Unidad de medida creada',
+        updated: 'Unidad de medida actualizada',
+        deactivated: 'Unidad de medida desactivada',
+        reactivated: 'Unidad de medida reactivada',
+      }}
+      itemIcon={Ruler}
+      searchLabel="unidades de medida"
+      searchText={(item) => `${item.name} ${item.abbreviation}`}
+      renderInfo={(item) => (
+        <p className="mt-1 flex items-center gap-1.5 text-[11px]">
+          <Ruler className="h-3 w-3" aria-hidden="true" />
+          <span className="font-mono font-semibold">{item.abbreviation}</span> · {item.productCount}{' '}
+          producto{item.productCount === 1 ? '' : 's'}
+        </p>
+      )}
+      emptyDescription="Crea la primera unidad de medida (por ejemplo Unidad o Botella)."
+    />
+  );
+}
+
 export function WorkAreasPage(): React.JSX.Element {
   return (
     <CatalogSection<WorkAreaResponse>
@@ -800,9 +872,18 @@ export function SuppliersPage(): React.JSX.Element {
       dialogDescription="Datos del proveedor para registrar compras."
       viewPermission={PERMISSIONS.inventario.proveedores.ver}
       managePermission={PERMISSIONS.inventario.proveedores.gestionar}
+      allowEdit
+      editValues={(item) => ({
+        taxId: item.taxId ?? '',
+        contactName: item.contactName ?? '',
+        phone: item.phone ?? '',
+        email: item.email ?? '',
+        address: item.address ?? '',
+      })}
       createFields={SUPPLIER_FIELDS}
       messages={{
         created: 'Proveedor creado',
+        updated: 'Proveedor actualizado',
         deactivated: 'Proveedor desactivado',
         reactivated: 'Proveedor reactivado',
       }}

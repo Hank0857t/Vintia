@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { RedisService } from '../common/redis/redis.service';
 import { OrdersService } from './orders.service';
 
 /**
@@ -12,11 +13,16 @@ export class OrdersScheduler {
   private readonly logger = new Logger(OrdersScheduler.name);
   private running = false;
 
-  constructor(private readonly orders: OrdersService) {}
+  constructor(
+    private readonly orders: OrdersService,
+    private readonly redis: RedisService,
+  ) {}
 
   @Cron(CronExpression.EVERY_MINUTE, { name: 'pending-order-expiry' })
   async handleExpiry(): Promise<void> {
     if (this.running) return;
+    const bucket = Math.floor(Date.now() / 60_000);
+    if (!(await this.redis.tryAcquireLock(`vintia:cron:pending-order-expiry:${bucket}`, 90_000))) return;
     this.running = true;
     try {
       const expired = await this.orders.expireStaleOrders();

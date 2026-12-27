@@ -51,7 +51,6 @@ export class PublicController {
 
   /** Carta pública por QR (sin login de invitado): marca del local, mesa y productos. */
   @Get('mesas/:qrToken/carta')
-  @Throttle({ default: { limit: 120, ttl: 60_000 } })
   getPublicCarta(
     @Param('qrToken') qrToken: string,
     @Query('deviceId') deviceId?: string,
@@ -60,7 +59,7 @@ export class PublicController {
   }
 
   @Post('mesas/:qrToken/solicitud-apertura')
-  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
   requestTableOpen(
     @Param('qrToken') qrToken: string,
     @Body(new ZodValidationPipe(tableOpenRequestSchema)) body: TableOpenRequestInput,
@@ -71,7 +70,7 @@ export class PublicController {
 
   @Post('mesas/:qrToken/unirse')
   @HttpCode(200)
-  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
   join(
     @Param('qrToken') qrToken: string,
     @Body(new ZodValidationPipe(guestJoinSchema)) body: GuestJoinInput,

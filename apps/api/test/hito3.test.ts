@@ -13,6 +13,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { PERMISSIONS } from '@vintia/shared';
 import { withoutImmutableGuards } from './immutable-cleanup';
 import { ActivityService } from '../src/activity/activity.service';
+import { OutboxService } from '../src/common/outbox/outbox.service';
 import type { AttendanceQrService } from '../src/attendance/attendance-qr.service';
 import { AttendanceService } from '../src/attendance/attendance.service';
 import type { PrismaService } from '../src/prisma/prisma.service';
@@ -53,7 +54,7 @@ async function api(path: string, options: ApiOptions = {}): Promise<ApiResult> {
     body,
   });
   const text = await response.text();
-  let parsed: unknown = null;
+  let parsed: unknown;
   try {
     parsed = text.length > 0 ? JSON.parse(text) : null;
   } catch {
@@ -210,6 +211,7 @@ before(async () => {
       branchId: branch.id,
       businessName: BRANCH_NAME,
       taxRate: 18,
+      defaultTaxAffectation: 'GRAVADO',
       currency: 'PEN',
       activeClockMethods: ['APP', 'QR'],
     },
@@ -435,7 +437,7 @@ test('C-13: el cierre de respaldo cierra asistencias sin turno en PENDING_REVIEW
     prisma as unknown as PrismaService,
     new ActivityService(prisma as unknown as PrismaService),
     {} as AttendanceQrService,
-    new EventEmitter2(),
+    new OutboxService(prisma as unknown as PrismaService, new EventEmitter2()),
   );
   const closed = await service.autoCloseExpiredAttendances(new Date(), state.branchId);
   assert.ok(closed >= 1);
@@ -526,9 +528,8 @@ const ORDER_DONE_ACTIONS = [
 ] as const;
 
 async function deliverNewOrder(itemId: number): Promise<void> {
-  let action = 'aceptar';
   for (const next of ORDER_DONE_ACTIONS) {
-    action = next;
+    const action = next;
     const res = await api(`/pedidos/${itemId}/${action}`, {
       method: 'POST',
       token: state.staffToken,
@@ -629,7 +630,11 @@ test('C-16: con pagos parciales se permite operar si el total no baja de lo paga
     token: state.staffToken,
     branchId: state.branchId,
     idem: idem('c16-move-too-low'),
-    body: { fromCheckId: state.checkId, toCheckId: otherCheckId, orderItemIds: [itemBId] },
+    body: {
+      fromCheckId: state.checkId,
+      toCheckId: otherCheckId,
+      items: [{ orderItemId: itemBId, quantity: 1 }],
+    },
   });
   expectStatus(moveTooLow, 409);
   expectMessage(moveTooLow, 'por debajo de lo ya pagado');
@@ -649,7 +654,11 @@ test('C-16: con pagos parciales se permite operar si el total no baja de lo paga
     token: state.staffToken,
     branchId: state.branchId,
     idem: idem('c16-move-allowed'),
-    body: { fromCheckId: state.checkId, toCheckId: otherCheckId, orderItemIds: [movableId] },
+    body: {
+      fromCheckId: state.checkId,
+      toCheckId: otherCheckId,
+      items: [{ orderItemId: movableId, quantity: 1 }],
+    },
   });
   expectStatus(moveAllowed, 200);
   assert.equal(moveAllowed.body.from.total, '50.00');

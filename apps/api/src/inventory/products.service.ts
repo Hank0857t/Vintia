@@ -1,18 +1,29 @@
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, TaxAffectation } from '@prisma/client';
 import type {
   AreaRef,
   CreateProductInput,
+  CreateProductPresentationInput,
   ListProductsQuery,
   UpdateProductInput,
+  UpdateProductPresentationInput,
+  UploadProductImageInput,
 } from '@vintia/shared';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
+import {
+  imageContentTypeForFilename,
+  parseImageDataUrl,
+} from '../common/image-data-url';
+import { normalizeImage } from '../common/image-processor';
 import {
   dec,
   formatMoney,
@@ -31,10 +42,25 @@ const productInclude = {
   category: { select: { id: true, name: true, isActive: true } },
   brand: { select: { id: true, name: true, isActive: true } },
   area: { select: { id: true, name: true, color: true } },
+  unit: { select: { id: true, name: true, abbreviation: true } },
+  presentations: { orderBy: [{ factor: 'asc' }, { id: 'asc' }] },
   stockLevels: {
     select: { branchId: true, quantity: true, minStock: true, updatedAt: true },
   },
 } satisfies Prisma.ProductInclude;
+
+export const PRODUCT_IMAGE_URL_PREFIX = '/api/uploads/products/';
+
+function productsImageDir(): string {
+  return join(process.cwd(), 'storage', 'products');
+}
+
+function imageFilenameFromUrl(url: string): string | null {
+  if (!url.startsWith(PRODUCT_IMAGE_URL_PREFIX)) return null;
+  const filename = url.slice(PRODUCT_IMAGE_URL_PREFIX.length);
+  if (!/^[A-Za-z0-9._-]+$/.test(filename) || filename.includes('..')) return null;
+  return filename;
+}
 
 type ProductWithRelations = Prisma.ProductGetPayload<{ include: typeof productInclude }>;
 
@@ -43,6 +69,20 @@ export interface ProductStockResponse {
   minStock: string;
   lowStock: boolean;
   updatedAt: Date | null;
+}
+
+export interface ProductPresentationResponse {
+  id: number;
+  productId: number;
+  name: string;
+  factor: string;
+  salePrice: string;
+  takeawayPrice: string;
+  volumeDiscountMinQuantity: string | null;
+  volumeDiscountPercent: string | null;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface ProductResponse {
@@ -55,16 +95,47 @@ export interface ProductResponse {
   sku: string | null;
   barcode: string | null;
   description: string | null;
+  imageUrl: string | null;
+  taxAffectation: TaxAffectation;
   area: AreaRef;
   salePrice: string;
+  takeawayPrice: string;
+  volumeDiscountMinQuantity: string | null;
+  volumeDiscountPercent: string | null;
   priceIncludesIgv: boolean;
   taxRate: string;
   cost: string;
+  unitId: number;
   unit: string;
+  presentations: ProductPresentationResponse[];
   isActive: boolean;
   stock: ProductStockResponse;
   createdAt: Date;
   updatedAt: Date;
+}
+
+function toPresentationResponse(
+  presentation: Prisma.ProductPresentationGetPayload<Record<string, never>>,
+): ProductPresentationResponse {
+  return {
+    id: presentation.id,
+    productId: presentation.productId,
+    name: presentation.name,
+    factor: formatQuantity(presentation.factor),
+    salePrice: formatMoney(presentation.salePrice),
+    takeawayPrice: formatMoney(presentation.takeawayPrice ?? presentation.salePrice),
+    volumeDiscountMinQuantity:
+      presentation.volumeDiscountMinQuantity === null
+        ? null
+        : formatQuantity(presentation.volumeDiscountMinQuantity),
+    volumeDiscountPercent:
+      presentation.volumeDiscountPercent === null
+        ? null
+        : formatRate(presentation.volumeDiscountPercent),
+    isActive: presentation.isActive,
+    createdAt: presentation.createdAt,
+    updatedAt: presentation.updatedAt,
+  };
 }
 
 export interface ProductListResponse {
@@ -88,12 +159,25 @@ export function toProductResponse(product: ProductWithRelations, branchId: numbe
     sku: product.sku,
     barcode: product.barcode,
     description: product.description,
+    imageUrl: product.imageUrl,
+    taxAffectation: product.taxAffectation,
     area: product.area,
     salePrice: formatMoney(product.salePrice),
+    takeawayPrice: formatMoney(product.takeawayPrice ?? product.salePrice),
+    volumeDiscountMinQuantity:
+      product.volumeDiscountMinQuantity === null
+        ? null
+        : formatQuantity(product.volumeDiscountMinQuantity),
+    volumeDiscountPercent:
+      product.volumeDiscountPercent === null
+        ? null
+        : formatRate(product.volumeDiscountPercent),
     priceIncludesIgv: product.priceIncludesIgv,
     taxRate: formatRate(product.taxRate),
     cost: formatMoney(product.cost),
-    unit: product.unit,
+    unitId: product.unitId,
+    unit: product.unit.abbreviation,
+    presentations: product.presentations.map(toPresentationResponse),
     isActive: product.isActive,
     stock: {
       quantity: formatQuantity(quantity),
@@ -152,6 +236,15 @@ export class ProductsService {
         { name: { contains: query.search, mode: 'insensitive' } },
         { sku: { contains: query.search, mode: 'insensitive' } },
         { barcode: { contains: query.search, mode: 'insensitive' } },
+        { description: { contains: query.search, mode: 'insensitive' } },
+        { category: { name: { contains: query.search, mode: 'insensitive' } } },
+        { brand: { name: { contains: query.search, mode: 'insensitive' } } },
+        { area: { name: { contains: query.search, mode: 'insensitive' } } },
+        {
+          presentations: {
+            some: { name: { contains: query.search, mode: 'insensitive' } },
+          },
+        },
       ];
     }
 
@@ -200,12 +293,37 @@ export class ProductsService {
       }
       const settings = await tx.localSettings.findUnique({
         where: { branchId: actor.branchId },
-        select: { taxRate: true },
+        select: { taxRate: true, defaultTaxAffectation: true },
       });
+      const taxAffectation =
+        input.taxAffectation ?? settings?.defaultTaxAffectation ?? TaxAffectation.EXONERADO;
       const taxRate =
-        input.taxRate !== undefined
-          ? dec(input.taxRate)
-          : (settings?.taxRate ?? new Prisma.Decimal(18));
+        taxAffectation === TaxAffectation.GRAVADO
+          ? input.taxRate !== undefined
+            ? dec(input.taxRate)
+            : (settings?.taxRate ?? new Prisma.Decimal(18))
+          : new Prisma.Decimal(0);
+      const priceIncludesIgv =
+        taxAffectation === TaxAffectation.GRAVADO ? input.priceIncludesIgv : false;
+      const salePrice =
+        taxAffectation === TaxAffectation.GRATUITO
+          ? new Prisma.Decimal(0)
+          : dec(input.salePrice);
+      const takeawayPrice =
+        taxAffectation === TaxAffectation.GRATUITO
+          ? new Prisma.Decimal(0)
+          : input.takeawayPrice !== undefined
+            ? dec(input.takeawayPrice)
+            : null;
+      const volumeDiscount = this.resolveVolumeDiscountInput(
+        input.volumeDiscountMinQuantity ?? null,
+        input.volumeDiscountPercent ?? null,
+        taxAffectation === TaxAffectation.GRATUITO,
+      );
+      const unitId =
+        input.unitId !== undefined
+          ? (await this.assertUnitUsable(tx, input.unitId)).id
+          : await this.defaultUnitId(tx);
 
       let product: ProductWithRelations;
       try {
@@ -218,11 +336,15 @@ export class ProductsService {
             barcode: input.barcode ?? null,
             description: input.description ?? null,
             areaId: input.areaId,
-            salePrice: dec(input.salePrice),
-            priceIncludesIgv: input.priceIncludesIgv,
+            taxAffectation,
+            salePrice,
+            takeawayPrice,
+            volumeDiscountMinQuantity: volumeDiscount.minQuantity,
+            volumeDiscountPercent: volumeDiscount.percent,
+            priceIncludesIgv,
             taxRate,
             cost: dec(input.cost),
-            unit: input.unit,
+            unitId,
             isActive: true,
           },
           include: productInclude,
@@ -235,6 +357,68 @@ export class ProductsService {
       }
 
       const initialStock = dec(input.initialStock);
+      // Presentaciones iniciales del producto en la misma transaccion.
+      for (const presentationInput of input.presentations ?? []) {
+        const presentationName = presentationInput.name.trim();
+        await lockCatalogName(tx, `product-presentation:${product.id}`, presentationName);
+        await this.assertPresentationNameAvailable(tx, product.id, presentationName);
+        const presentationSalePrice =
+          product.taxAffectation === TaxAffectation.GRATUITO
+            ? new Prisma.Decimal(0)
+            : dec(presentationInput.salePrice);
+        const presentationTakeawayPrice =
+          product.taxAffectation === TaxAffectation.GRATUITO
+            ? new Prisma.Decimal(0)
+            : presentationInput.takeawayPrice !== undefined
+              ? dec(presentationInput.takeawayPrice)
+              : null;
+        const presentationVolume = this.resolveVolumeDiscountInput(
+          presentationInput.volumeDiscountMinQuantity ?? null,
+          presentationInput.volumeDiscountPercent ?? null,
+          product.taxAffectation === TaxAffectation.GRATUITO,
+        );
+        const presentation = await tx.productPresentation.create({
+          data: {
+            productId: product.id,
+            name: presentationName,
+            factor: dec(presentationInput.factor),
+            salePrice: presentationSalePrice,
+            takeawayPrice: presentationTakeawayPrice,
+            volumeDiscountMinQuantity: presentationVolume.minQuantity,
+            volumeDiscountPercent: presentationVolume.percent,
+          },
+        });
+        await this.activity.record(
+          buildActivity(
+            actor,
+            meta,
+            'product.presentation_created',
+            'ProductPresentation',
+            presentation.id,
+            {
+              productId: product.id,
+              productName: product.name,
+              name: presentationName,
+              factor: formatQuantity(presentation.factor),
+              salePrice: formatMoney(presentation.salePrice),
+              takeawayPrice: formatMoney(
+                presentation.takeawayPrice ?? presentation.salePrice,
+              ),
+              volumeDiscountMinQuantity:
+                presentation.volumeDiscountMinQuantity === null
+                  ? null
+                  : formatQuantity(presentation.volumeDiscountMinQuantity),
+              volumeDiscountPercent:
+                presentation.volumeDiscountPercent === null
+                  ? null
+                  : formatRate(presentation.volumeDiscountPercent),
+              isActive: presentation.isActive,
+            },
+          ),
+          tx,
+        );
+      }
+
       await lockStockProduct(tx, actor.branchId, product.id);
       await tx.stockLevel.upsert({
         where: { productId_branchId: { productId: product.id, branchId: actor.branchId } },
@@ -254,11 +438,22 @@ export class ProductsService {
           brandId: product.brandId,
           areaId: product.areaId,
           areaName: product.area.name,
+          taxAffectation: product.taxAffectation,
           salePrice: formatMoney(product.salePrice),
+          takeawayPrice: formatMoney(product.takeawayPrice ?? product.salePrice),
+          volumeDiscountMinQuantity:
+            product.volumeDiscountMinQuantity === null
+              ? null
+              : formatQuantity(product.volumeDiscountMinQuantity),
+          volumeDiscountPercent:
+            product.volumeDiscountPercent === null
+              ? null
+              : formatRate(product.volumeDiscountPercent),
           priceIncludesIgv: product.priceIncludesIgv,
           taxRate: formatRate(product.taxRate),
           cost: formatMoney(product.cost),
-          unit: product.unit,
+          unitId: product.unitId,
+          unit: product.unit.abbreviation,
           minStock: formatQuantity(dec(input.minStock)),
           initialStock: formatQuantity(initialStock),
         }),
@@ -333,6 +528,47 @@ export class ProductsService {
         if (duplicate) throw new ConflictException('Ya existe un producto con ese SKU.');
       }
 
+      const settings = await tx.localSettings.findUnique({
+        where: { branchId: actor.branchId },
+        select: { taxRate: true },
+      });
+      const taxAffectation = input.taxAffectation ?? existing.taxAffectation;
+      const nextSalePrice =
+        taxAffectation === TaxAffectation.GRATUITO
+          ? new Prisma.Decimal(0)
+          : input.salePrice !== undefined
+            ? dec(input.salePrice)
+            : existing.salePrice;
+      const nextTakeawayPrice =
+        taxAffectation === TaxAffectation.GRATUITO
+          ? new Prisma.Decimal(0)
+          : input.takeawayPrice !== undefined
+            ? dec(input.takeawayPrice)
+            : existing.taxAffectation === TaxAffectation.GRATUITO
+              ? null
+              : existing.takeawayPrice;
+      const nextTaxRate =
+        taxAffectation === TaxAffectation.GRAVADO
+          ? input.taxRate !== undefined
+            ? dec(input.taxRate)
+            : existing.taxAffectation === TaxAffectation.GRAVADO
+              ? existing.taxRate
+              : (settings?.taxRate ?? new Prisma.Decimal(18))
+          : new Prisma.Decimal(0);
+      const nextPriceIncludesIgv =
+        taxAffectation === TaxAffectation.GRAVADO
+          ? (input.priceIncludesIgv ?? existing.priceIncludesIgv)
+          : false;
+      const nextVolumeDiscount = this.resolveVolumeDiscountUpdateInput(
+        input.volumeDiscountMinQuantity,
+        input.volumeDiscountPercent,
+        existing.volumeDiscountMinQuantity,
+        existing.volumeDiscountPercent,
+        taxAffectation === TaxAffectation.GRATUITO,
+      );
+      const nextUnitId =
+        input.unitId !== undefined ? (await this.assertUnitUsable(tx, input.unitId)).id : existing.unitId;
+
       const next = {
         categoryId: input.categoryId ?? existing.categoryId,
         brandId: input.brandId !== undefined ? input.brandId : existing.brandId,
@@ -341,11 +577,15 @@ export class ProductsService {
         barcode: input.barcode !== undefined ? input.barcode : existing.barcode,
         description: input.description !== undefined ? input.description : existing.description,
         areaId: input.areaId ?? existing.areaId,
-        salePrice: input.salePrice !== undefined ? dec(input.salePrice) : existing.salePrice,
-        priceIncludesIgv: input.priceIncludesIgv ?? existing.priceIncludesIgv,
-        taxRate: input.taxRate !== undefined ? dec(input.taxRate) : existing.taxRate,
+        taxAffectation,
+        salePrice: nextSalePrice,
+        takeawayPrice: nextTakeawayPrice,
+        volumeDiscountMinQuantity: nextVolumeDiscount.minQuantity,
+        volumeDiscountPercent: nextVolumeDiscount.percent,
+        priceIncludesIgv: nextPriceIncludesIgv,
+        taxRate: nextTaxRate,
         cost: input.cost !== undefined ? dec(input.cost) : existing.cost,
-        unit: input.unit ?? existing.unit,
+        unitId: nextUnitId,
         isActive: input.isActive ?? existing.isActive,
       };
 
@@ -357,11 +597,37 @@ export class ProductsService {
       if (next.barcode !== existing.barcode) changedFields.push('barcode');
       if (next.description !== existing.description) changedFields.push('description');
       if (next.areaId !== existing.areaId) changedFields.push('areaId');
+      if (next.taxAffectation !== existing.taxAffectation) {
+        changedFields.push('taxAffectation');
+      }
       if (!next.salePrice.equals(existing.salePrice)) changedFields.push('salePrice');
+      const existingTakeawayEffective = existing.takeawayPrice ?? existing.salePrice;
+      const nextTakeawayEffective = next.takeawayPrice ?? next.salePrice;
+      if (!nextTakeawayEffective.equals(existingTakeawayEffective)) {
+        changedFields.push('takeawayPrice');
+      }
       if (next.priceIncludesIgv !== existing.priceIncludesIgv) changedFields.push('priceIncludesIgv');
       if (!next.taxRate.equals(existing.taxRate)) changedFields.push('taxRate');
       if (!next.cost.equals(existing.cost)) changedFields.push('cost');
-      if (next.unit !== existing.unit) changedFields.push('unit');
+      const existingVolumeMin = existing.volumeDiscountMinQuantity;
+      const existingVolumePercent = existing.volumeDiscountPercent;
+      if (
+        (next.volumeDiscountMinQuantity === null) !== (existingVolumeMin === null) ||
+        (next.volumeDiscountMinQuantity !== null &&
+          existingVolumeMin !== null &&
+          !next.volumeDiscountMinQuantity.equals(existingVolumeMin))
+      ) {
+        changedFields.push('volumeDiscountMinQuantity');
+      }
+      if (
+        (next.volumeDiscountPercent === null) !== (existingVolumePercent === null) ||
+        (next.volumeDiscountPercent !== null &&
+          existingVolumePercent !== null &&
+          !next.volumeDiscountPercent.equals(existingVolumePercent))
+      ) {
+        changedFields.push('volumeDiscountPercent');
+      }
+      if (next.unitId !== existing.unitId) changedFields.push('unitId');
       if (next.isActive !== existing.isActive) changedFields.push('isActive');
 
       const currentLevel = existing.stockLevels.find((level) => level.branchId === actor.branchId);
@@ -385,11 +651,15 @@ export class ProductsService {
             barcode: next.barcode,
             description: next.description,
             areaId: next.areaId,
+            taxAffectation: next.taxAffectation,
             salePrice: next.salePrice,
+            takeawayPrice: next.takeawayPrice,
+            volumeDiscountMinQuantity: next.volumeDiscountMinQuantity,
+            volumeDiscountPercent: next.volumeDiscountPercent,
             priceIncludesIgv: next.priceIncludesIgv,
             taxRate: next.taxRate,
             cost: next.cost,
-            unit: next.unit,
+            unitId: next.unitId,
             isActive: next.isActive,
           },
           include: productInclude,
@@ -444,19 +714,43 @@ export class ProductsService {
           before: {
             name: existing.name,
             salePrice: formatMoney(existing.salePrice),
+            takeawayPrice: formatMoney(existing.takeawayPrice ?? existing.salePrice),
+            volumeDiscountMinQuantity:
+              existing.volumeDiscountMinQuantity === null
+                ? null
+                : formatQuantity(existing.volumeDiscountMinQuantity),
+            volumeDiscountPercent:
+              existing.volumeDiscountPercent === null
+                ? null
+                : formatRate(existing.volumeDiscountPercent),
             cost: formatMoney(existing.cost),
             taxRate: formatRate(existing.taxRate),
             isActive: existing.isActive,
             areaId: existing.areaId,
+            taxAffectation: existing.taxAffectation,
+            unitId: existing.unitId,
+            unit: existing.unit.abbreviation,
             minStock: formatQuantity(currentMinStock),
           },
           name: product.name,
+          taxAffectation: next.taxAffectation,
           salePrice: formatMoney(next.salePrice),
+          takeawayPrice: formatMoney(next.takeawayPrice ?? next.salePrice),
+          volumeDiscountMinQuantity:
+            next.volumeDiscountMinQuantity === null
+              ? null
+              : formatQuantity(next.volumeDiscountMinQuantity),
+          volumeDiscountPercent:
+            next.volumeDiscountPercent === null
+              ? null
+              : formatRate(next.volumeDiscountPercent),
           cost: formatMoney(next.cost),
           taxRate: formatRate(next.taxRate),
           priceIncludesIgv: next.priceIncludesIgv,
           areaId: next.areaId,
           areaName: changedFields.includes('areaId') ? product.area.name : undefined,
+          unitId: next.unitId,
+          unit: product.unit.abbreviation,
           isActive: next.isActive,
           minStock: formatQuantity(nextMinStock),
         }),
@@ -490,6 +784,419 @@ export class ProductsService {
     return { success: true, id };
   }
 
+  async uploadImage(
+    id: number,
+    input: UploadProductImageInput,
+    actor: AuthUser,
+    meta: RequestMeta,
+  ): Promise<ProductResponse> {
+    const parsed = parseImageDataUrl(input.dataUrl, 'imagen');
+    const { extension } = parsed;
+    const bytes = await normalizeImage(parsed.bytes, parsed.format, 'product', input.crop ?? null);
+    const dir = productsImageDir();
+    await mkdir(dir, { recursive: true });
+    const filename = `${id}-${randomBytes(8).toString('hex')}.${extension}`;
+    const target = join(dir, filename);
+    await writeFile(target, bytes);
+    let previousUrl: string | null = null;
+    try {
+      const product = await this.prisma.$transaction(async (tx) => {
+        const locked = await lockProductRow(tx, id);
+        if (!locked) throw new NotFoundException('El producto no existe.');
+        const existing = await tx.product.findUnique({
+          where: { id },
+          select: { id: true, name: true, imageUrl: true },
+        });
+        if (!existing) throw new NotFoundException('El producto no existe.');
+        previousUrl = existing.imageUrl;
+        const imageUrl = `${PRODUCT_IMAGE_URL_PREFIX}${filename}`;
+        await tx.product.update({ where: { id }, data: { imageUrl } });
+        await this.activity.record(
+          buildActivity(actor, meta, 'product.image_updated', 'Product', id, {
+            productId: id,
+            name: existing.name,
+            imageUrl,
+          }),
+          tx,
+        );
+        return tx.product.findUniqueOrThrow({ where: { id }, include: productInclude });
+      });
+      if (previousUrl) await this.deleteImageFile(previousUrl);
+      return toProductResponse(product, actor.branchId);
+    } catch (error: unknown) {
+      await unlink(target).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async removeImage(
+    id: number,
+    actor: AuthUser,
+    meta: RequestMeta,
+  ): Promise<ProductResponse> {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const locked = await lockProductRow(tx, id);
+      if (!locked) throw new NotFoundException('El producto no existe.');
+      const existing = await tx.product.findUnique({
+        where: { id },
+        select: { id: true, name: true, imageUrl: true },
+      });
+      if (!existing) throw new NotFoundException('El producto no existe.');
+      if (existing.imageUrl) {
+        await tx.product.update({ where: { id }, data: { imageUrl: null } });
+        await this.activity.record(
+          buildActivity(actor, meta, 'product.image_removed', 'Product', id, {
+            productId: id,
+            name: existing.name,
+          }),
+          tx,
+        );
+      }
+      const product = await tx.product.findUniqueOrThrow({
+        where: { id },
+        include: productInclude,
+      });
+      return { product, previousUrl: existing.imageUrl };
+    });
+    if (result.previousUrl) await this.deleteImageFile(result.previousUrl);
+    return toProductResponse(result.product, actor.branchId);
+  }
+
+  async createPresentation(
+    productId: number,
+    input: CreateProductPresentationInput,
+    actor: AuthUser,
+    meta: RequestMeta,
+  ): Promise<ProductPresentationResponse> {
+    const created = await this.prisma.$transaction(async (tx) => {
+      const product = await tx.product.findUnique({
+        where: { id: productId },
+        select: { id: true, name: true, isActive: true, taxAffectation: true },
+      });
+      if (!product) throw new NotFoundException('El producto no existe.');
+      if (!product.isActive) throw new BadRequestException('El producto esta inactivo.');
+      const name = input.name.trim();
+      await lockCatalogName(tx, `product-presentation:${productId}`, name);
+      await this.assertPresentationNameAvailable(tx, productId, name);
+      const salePrice =
+        product.taxAffectation === TaxAffectation.GRATUITO
+          ? new Prisma.Decimal(0)
+          : dec(input.salePrice);
+      const takeawayPrice =
+        product.taxAffectation === TaxAffectation.GRATUITO
+          ? new Prisma.Decimal(0)
+          : input.takeawayPrice !== undefined
+            ? dec(input.takeawayPrice)
+            : null;
+      const volumeDiscount = this.resolveVolumeDiscountInput(
+        input.volumeDiscountMinQuantity ?? null,
+        input.volumeDiscountPercent ?? null,
+        product.taxAffectation === TaxAffectation.GRATUITO,
+      );
+      const presentation = await tx.productPresentation.create({
+        data: {
+          productId,
+          name,
+          factor: dec(input.factor),
+          salePrice,
+          takeawayPrice,
+          volumeDiscountMinQuantity: volumeDiscount.minQuantity,
+          volumeDiscountPercent: volumeDiscount.percent,
+        },
+      });
+      await this.activity.record(
+        buildActivity(actor, meta, 'product.presentation_created', 'ProductPresentation', presentation.id, {
+          productId,
+          productName: product.name,
+          name,
+          factor: formatQuantity(presentation.factor),
+          salePrice: formatMoney(presentation.salePrice),
+          takeawayPrice: formatMoney(presentation.takeawayPrice ?? presentation.salePrice),
+          volumeDiscountMinQuantity:
+            presentation.volumeDiscountMinQuantity === null
+              ? null
+              : formatQuantity(presentation.volumeDiscountMinQuantity),
+          volumeDiscountPercent:
+            presentation.volumeDiscountPercent === null
+              ? null
+              : formatRate(presentation.volumeDiscountPercent),
+          isActive: presentation.isActive,
+        }),
+        tx,
+      );
+      return presentation;
+    });
+    return toPresentationResponse(created);
+  }
+
+  async updatePresentation(
+    productId: number,
+    presentationId: number,
+    input: UpdateProductPresentationInput,
+    actor: AuthUser,
+    meta: RequestMeta,
+  ): Promise<ProductPresentationResponse> {
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const product = await tx.product.findUnique({
+        where: { id: productId },
+        select: { id: true, name: true, taxAffectation: true },
+      });
+      if (!product) throw new NotFoundException('El producto no existe.');
+      const existing = await tx.productPresentation.findFirst({
+        where: { id: presentationId, productId },
+      });
+      if (!existing) throw new NotFoundException('La presentacion no existe.');
+
+      const name = input.name?.trim() ?? existing.name;
+      const factor = input.factor !== undefined ? dec(input.factor) : existing.factor;
+      const salePrice =
+        product.taxAffectation === TaxAffectation.GRATUITO
+          ? new Prisma.Decimal(0)
+          : input.salePrice !== undefined
+            ? dec(input.salePrice)
+            : existing.salePrice;
+      const takeawayPrice =
+        product.taxAffectation === TaxAffectation.GRATUITO
+          ? new Prisma.Decimal(0)
+          : input.takeawayPrice !== undefined
+            ? dec(input.takeawayPrice)
+            : existing.takeawayPrice;
+      const isActive = input.isActive ?? existing.isActive;
+      const volumeDiscount = this.resolveVolumeDiscountUpdateInput(
+        input.volumeDiscountMinQuantity,
+        input.volumeDiscountPercent,
+        existing.volumeDiscountMinQuantity,
+        existing.volumeDiscountPercent,
+        product.taxAffectation === TaxAffectation.GRATUITO,
+      );
+
+      const changedFields: string[] = [];
+      if (name !== existing.name) changedFields.push('name');
+      if (!factor.equals(existing.factor)) changedFields.push('factor');
+      if (!salePrice.equals(existing.salePrice)) changedFields.push('salePrice');
+      const existingTakeawayEffective = existing.takeawayPrice ?? existing.salePrice;
+      const nextTakeawayEffective = takeawayPrice ?? salePrice;
+      if (!nextTakeawayEffective.equals(existingTakeawayEffective)) {
+        changedFields.push('takeawayPrice');
+      }
+      if (isActive !== existing.isActive) changedFields.push('isActive');
+      const volumeChanged =
+        (volumeDiscount.minQuantity === null) !==
+          (existing.volumeDiscountMinQuantity === null) ||
+        (volumeDiscount.minQuantity !== null &&
+          existing.volumeDiscountMinQuantity !== null &&
+          !volumeDiscount.minQuantity.equals(existing.volumeDiscountMinQuantity)) ||
+        (volumeDiscount.percent === null) !== (existing.volumeDiscountPercent === null) ||
+        (volumeDiscount.percent !== null &&
+          existing.volumeDiscountPercent !== null &&
+          !volumeDiscount.percent.equals(existing.volumeDiscountPercent));
+      if (volumeChanged) changedFields.push('volumeDiscount');
+      if (changedFields.length === 0) return existing;
+
+      if (name !== existing.name) {
+        await lockCatalogName(tx, `product-presentation:${productId}`, name);
+        await this.assertPresentationNameAvailable(tx, productId, name, presentationId);
+      }
+      const presentation = await tx.productPresentation.update({
+        where: { id: presentationId },
+        data: {
+          name,
+          factor,
+          salePrice,
+          takeawayPrice,
+          isActive,
+          volumeDiscountMinQuantity: volumeDiscount.minQuantity,
+          volumeDiscountPercent: volumeDiscount.percent,
+        },
+      });
+      const contentChanged =
+        name !== existing.name ||
+        !factor.equals(existing.factor) ||
+        !salePrice.equals(existing.salePrice) ||
+        !nextTakeawayEffective.equals(existingTakeawayEffective) ||
+        volumeChanged;
+      const action = contentChanged
+        ? 'product.presentation_updated'
+        : isActive
+          ? 'product.presentation_reactivated'
+          : 'product.presentation_deactivated';
+      await this.activity.record(
+        buildActivity(actor, meta, action, 'ProductPresentation', presentationId, {
+          productId,
+          productName: product.name,
+          name,
+          factor: formatQuantity(factor),
+          salePrice: formatMoney(salePrice),
+          takeawayPrice: formatMoney(takeawayPrice ?? salePrice),
+          volumeDiscountMinQuantity:
+            volumeDiscount.minQuantity === null
+              ? null
+              : formatQuantity(volumeDiscount.minQuantity),
+          volumeDiscountPercent:
+            volumeDiscount.percent === null
+              ? null
+              : formatRate(volumeDiscount.percent),
+          isActive,
+          changedFields,
+          before: {
+            name: existing.name,
+            factor: formatQuantity(existing.factor),
+            salePrice: formatMoney(existing.salePrice),
+            takeawayPrice: formatMoney(existing.takeawayPrice ?? existing.salePrice),
+            volumeDiscountMinQuantity:
+              existing.volumeDiscountMinQuantity === null
+                ? null
+                : formatQuantity(existing.volumeDiscountMinQuantity),
+            volumeDiscountPercent:
+              existing.volumeDiscountPercent === null
+                ? null
+                : formatRate(existing.volumeDiscountPercent),
+            isActive: existing.isActive,
+          },
+        }),
+        tx,
+      );
+      return presentation;
+    });
+    return toPresentationResponse(updated);
+  }
+
+  async removePresentation(
+    productId: number,
+    presentationId: number,
+    actor: AuthUser,
+    meta: RequestMeta,
+  ): Promise<{ success: true; id: number }> {
+    await this.prisma.$transaction(async (tx) => {
+      const product = await tx.product.findUnique({
+        where: { id: productId },
+        select: { id: true, name: true },
+      });
+      if (!product) throw new NotFoundException('El producto no existe.');
+      const existing = await tx.productPresentation.findFirst({
+        where: { id: presentationId, productId },
+      });
+      if (!existing) throw new NotFoundException('La presentacion no existe.');
+      if (!existing.isActive) return;
+      await tx.productPresentation.update({
+        where: { id: presentationId },
+        data: { isActive: false },
+      });
+      await this.activity.record(
+        buildActivity(actor, meta, 'product.presentation_deactivated', 'ProductPresentation', presentationId, {
+          productId,
+          productName: product.name,
+          name: existing.name,
+          factor: formatQuantity(existing.factor),
+          salePrice: formatMoney(existing.salePrice),
+          takeawayPrice: formatMoney(existing.takeawayPrice ?? existing.salePrice),
+        }),
+        tx,
+      );
+    });
+    return { success: true, id: presentationId };
+  }
+
+  private async assertPresentationNameAvailable(
+    tx: Prisma.TransactionClient,
+    productId: number,
+    name: string,
+    excludeId?: number,
+  ): Promise<void> {
+    const duplicate = await tx.productPresentation.findFirst({
+      where: {
+        productId,
+        name: { equals: name, mode: 'insensitive' },
+        ...(excludeId !== undefined ? { id: { not: excludeId } } : {}),
+      },
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw new ConflictException(
+        'Ya existe una presentacion con ese nombre en el producto.',
+      );
+    }
+  }
+
+  async readImageFile(filename: string): Promise<{ data: Buffer; contentType: string }> {
+    if (!/^[A-Za-z0-9._-]+$/.test(filename) || filename.includes('..')) {
+      throw new NotFoundException('La imagen no existe.');
+    }
+    const contentType = imageContentTypeForFilename(filename);
+    if (!contentType) throw new NotFoundException('La imagen no existe.');
+    try {
+      const data = await readFile(join(productsImageDir(), filename));
+      return { data, contentType };
+    } catch {
+      throw new NotFoundException('La imagen no existe.');
+    }
+  }
+
+  private async deleteImageFile(imageUrl: string): Promise<void> {
+    const filename = imageFilenameFromUrl(imageUrl);
+    if (!filename) return;
+    await unlink(join(productsImageDir(), filename)).catch(() => undefined);
+  }
+
+  private resolveVolumeDiscountInput(
+    minQuantityInput: number | null,
+    percentInput: number | null,
+    gratuitous: boolean,
+  ): { minQuantity: Prisma.Decimal | null; percent: Prisma.Decimal | null } {
+    if (gratuitous) return { minQuantity: null, percent: null };
+    if ((minQuantityInput === null) !== (percentInput === null)) {
+      throw new BadRequestException(
+        'Indica la cantidad minima y el porcentaje del descuento por volumen.',
+      );
+    }
+    if (minQuantityInput === null || percentInput === null) {
+      return { minQuantity: null, percent: null };
+    }
+    if (minQuantityInput <= 0 || percentInput <= 0) {
+      throw new BadRequestException(
+        'La cantidad minima y el porcentaje deben ser mayores a cero.',
+      );
+    }
+    return {
+      minQuantity: dec(minQuantityInput),
+      percent: dec(percentInput),
+    };
+  }
+
+  private resolveVolumeDiscountUpdateInput(
+    minQuantityInput: number | null | undefined,
+    percentInput: number | null | undefined,
+    existingMin: Prisma.Decimal | null,
+    existingPercent: Prisma.Decimal | null,
+    gratuitous: boolean,
+  ): { minQuantity: Prisma.Decimal | null; percent: Prisma.Decimal | null } {
+    if (gratuitous) return { minQuantity: null, percent: null };
+    const rawMin =
+      minQuantityInput !== undefined
+        ? minQuantityInput === null
+          ? null
+          : dec(minQuantityInput)
+        : existingMin;
+    const rawPercent =
+      percentInput !== undefined
+        ? percentInput === null
+          ? null
+          : dec(percentInput)
+        : existingPercent;
+    if ((rawMin === null) !== (rawPercent === null)) {
+      throw new BadRequestException(
+        'Indica la cantidad minima y el porcentaje del descuento por volumen.',
+      );
+    }
+    if (rawMin === null || rawPercent === null) return { minQuantity: null, percent: null };
+    if (rawMin.lessThanOrEqualTo(0) || rawPercent.lessThanOrEqualTo(0)) {
+      throw new BadRequestException(
+        'La cantidad minima y el porcentaje deben ser mayores a cero.',
+      );
+    }
+    return { minQuantity: rawMin, percent: rawPercent };
+  }
+
   private async assertCategoryUsable(
     tx: Prisma.TransactionClient,
     categoryId: number,
@@ -506,6 +1213,37 @@ export class ProductsService {
     const area = await tx.area.findUnique({ where: { id: areaId } });
     if (!area) throw new BadRequestException('El área indicada no existe.');
     if (!area.isActive) throw new BadRequestException('El área indicada está inactiva.');
+  }
+
+  private async assertUnitUsable(
+    tx: Prisma.TransactionClient,
+    unitId: number,
+  ): Promise<{ id: number }> {
+    const unit = await tx.unit.findUnique({ where: { id: unitId } });
+    if (!unit) throw new BadRequestException('La unidad de medida indicada no existe.');
+    if (!unit.isActive) {
+      throw new BadRequestException('La unidad de medida indicada está inactiva.');
+    }
+    return unit;
+  }
+
+  private async defaultUnitId(tx: Prisma.TransactionClient): Promise<number> {
+    const preferred = await tx.unit.findFirst({
+      where: { abbreviation: 'UND', isActive: true },
+      select: { id: true },
+    });
+    if (preferred) return preferred.id;
+    const first = await tx.unit.findFirst({
+      where: { isActive: true },
+      orderBy: { id: 'asc' },
+      select: { id: true },
+    });
+    if (!first) {
+      throw new BadRequestException(
+        'No hay unidades de medida activas. Crea una en Catálogo → Unidades de medida.',
+      );
+    }
+    return first.id;
   }
 
   private async assertBrandUsable(

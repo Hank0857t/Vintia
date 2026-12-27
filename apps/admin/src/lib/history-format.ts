@@ -48,6 +48,7 @@ const ACTION_LABELS: Record<string, string> = {
   'check.items_moved': 'Movió productos entre cuentas',
   'check.paid': 'Pagó una cuenta',
   'check.payment': 'Registró un pago',
+  'check.discount_applied': 'Aplico descuentos en una cuenta',
   'check.split': 'Dividió una cuenta',
   'config.local.updated': 'Actualizó la configuración',
   'guest.joined': 'Un cliente se unió a la mesa',
@@ -65,6 +66,8 @@ const ACTION_LABELS: Record<string, string> = {
   'order.item.released': 'Liberó un producto del pedido',
   'product.created': 'Creó un producto',
   'product.deactivated': 'Desactivó un producto',
+  'product.image_removed': 'Quitó la foto de un producto',
+  'product.image_updated': 'Cambió la foto de un producto',
   'product.reactivated': 'Reactivó un producto',
   'product.updated': 'Editó un producto',
   'purchase.annulled': 'Anuló una compra',
@@ -90,7 +93,10 @@ const ACTION_LABELS: Record<string, string> = {
   'table.session.closed': 'Cerró una mesa',
   'table.session.mode_changed': 'Cambió el tipo de cuenta',
   'table.session.opened': 'Abrió una mesa',
+  'takeaway.sale.created': 'Registro una venta de mostrador',
   'table.updated': 'Editó una mesa',
+  'user.avatar_removed': 'Quitó su foto de perfil',
+  'user.avatar_updated': 'Cambió su foto de perfil',
   'user.created': 'Creó un usuario',
   'user.deactivated': 'Desactivó un usuario',
   'user.role.changed': 'Cambió el rol de un usuario',
@@ -134,6 +140,7 @@ const FIELD_LABELS: Record<string, string> = {
   assignedWaiterId: 'Mozo asignado',
   attendanceQrRotationSeconds: 'Rotación del QR de asistencia',
   autoCloseToleranceMinutes: 'Tolerancia de cierre automático',
+  avatarUrl: 'Foto de perfil',
   autoGuidesEnabled: 'Guías automáticas',
   automatic: 'Automático',
   barcode: 'Código de barras',
@@ -146,8 +153,11 @@ const FIELD_LABELS: Record<string, string> = {
   businessName: 'Nombre del local',
   capacity: 'Capacidad',
   cashRegisterId: 'Caja',
+  cashReceived: 'Efectivo recibido',
   categoryId: 'Categoría',
+  changeAmount: 'Vuelto',
   checkId: 'Cuenta',
+  checkLabel: 'Cuenta',
   checkStatus: 'Estado de la cuenta',
   clockInAt: 'Hora de entrada',
   clockOutAt: 'Hora de salida',
@@ -158,21 +168,37 @@ const FIELD_LABELS: Record<string, string> = {
   crossesMidnight: 'Cruza medianoche',
   currency: 'Moneda',
   customerCancelWindowMinutes: 'Ventana de cancelación del cliente',
+  customerDocumentNumber: 'Documento del cliente',
+  customerId: 'Cliente',
+  customerName: 'Cliente',
+  customerPhone: 'Teléfono del cliente',
+  debtId: 'Deuda',
   description: 'Descripción',
   difference: 'Diferencia',
   direction: 'Dirección',
+  discountAmount: 'Monto de descuento',
+  discountReason: 'Motivo del descuento',
+  discountType: 'Tipo de descuento',
+  documentId: 'Comprobante',
   documentNumber: 'Documento',
+  documentType: 'Tipo de documento',
+  dueDate: 'Vencimiento',
   durationMinutes: 'Duración (min)',
   email: 'Correo',
   endAt: 'Hora de fin',
   endTime: 'Hora de fin',
+  factor: 'Factor',
+  fiadoAmount: 'Monto fiado',
   fiscalAddress: 'Dirección fiscal',
   fromTotal: 'Total de la cuenta origen',
+  igvAmount: 'IGV',
   initialAmount: 'Monto inicial',
   initialStock: 'Stock inicial',
+  imageUrl: 'Foto',
   isActive: 'Activo',
   items: 'Productos',
   label: 'Etiqueta',
+  lineTotal: 'Total de línea',
   logoUrl: 'Logo',
   method: 'Método',
   minStock: 'Stock mínimo',
@@ -180,10 +206,24 @@ const FIELD_LABELS: Record<string, string> = {
   name: 'Nombre',
   newAcceptedByName: 'Nuevo responsable',
   newQuantity: 'Stock nuevo',
+  newRefunded: 'Reembolsado nuevo',
   newStatus: 'Estado nuevo',
+  newTotal: 'Total nuevo',
   note: 'Nota',
   notes: 'Notas',
+  number: 'Número',
+  paidBefore: 'Abonado antes',
   paidTotal: 'Total pagado',
+  presentationName: 'Presentación',
+  previousRefunded: 'Reembolsado anterior',
+  previousTotal: 'Total anterior',
+  returnedAmount: 'Monto devuelto',
+  saleChannel: 'Canal de venta',
+  serie: 'Serie',
+  tableNumber: 'Mesa',
+  taxAffectation: 'Afectación de IGV',
+  taxableBase: 'Base imponible',
+  unitPrice: 'Precio unitario',
   paymentMethod: 'Método de pago',
   pendingEscalationMinutes: 'Escalamiento de pendientes',
   pendingOrderTtlMinutes: 'Vencimiento de pedidos',
@@ -255,9 +295,18 @@ const VALUE_LABELS: Record<string, string> = {
   ENTRADA: 'Entrada',
   EN_PREPARACION: 'En preparación',
   ENTREGADO: 'Entregado',
+  FIXED: 'Monto fijo',
+  GRAVADO: 'Gravado',
+  EXONERADO: 'Exonerado',
+  INAFECTO: 'Inafecto',
+  EXPORTACION: 'Exportación',
+  GRATUITO: 'Gratuito',
   GUEST: 'Cliente',
   INGRESO: 'Ingreso',
   LISTO: 'Listo',
+  LOCAL: 'En local',
+  PARA_LLEVAR: 'Para llevar',
+  PERCENT: 'Porcentaje',
   MANUAL: 'Manual',
   MERMA: 'Merma',
   OPEN: 'Abierta',
@@ -291,6 +340,20 @@ const MONEY_FIELDS = new Set([
   'remaining',
   'unitCost',
   'subtotal',
+  'lineTotal',
+  'unitPrice',
+  'taxableBase',
+  'igvAmount',
+  'discountAmount',
+  'returnedAmount',
+  'fiadoAmount',
+  'paidBefore',
+  'previousTotal',
+  'newTotal',
+  'newRefunded',
+  'previousRefunded',
+  'changeAmount',
+  'cashReceived',
 ]);
 
 const PERCENT_FIELDS = new Set(['taxRate']);
@@ -313,8 +376,11 @@ const HIDDEN_DETAIL_KEYS = new Set([
   'checkId',
   'closedBreakIds',
   'createdBy',
+  'createdItemIds',
   'email',
   'fromCheckId',
+  'avatarUrl',
+  'imageUrl',
   'items',
   'lastPaymentId',
   'name',
@@ -607,11 +673,22 @@ function summaryFor(
       const concept = asString(meta.concept);
       return [type, amount, concept].filter(Boolean).join(' · ');
     }
+    case 'check.discount_applied': {
+      const reason = asString(meta.reason);
+      const before = formatMoneyValue(meta.beforeTotal ?? 0);
+      const after = formatMoneyValue(meta.afterTotal ?? 0);
+      return [reason, `${before} -> ${after}`].filter(Boolean).join(' - ');
+    }
     case 'check.payment': {
       const method = formatValue('method', meta.method);
       const amount = formatMoneyValue(meta.amount ?? 0);
       const remaining = meta.remaining !== undefined ? `Saldo ${formatMoneyValue(meta.remaining)}` : null;
       return [method, amount, remaining].filter(Boolean).join(' · ');
+    }
+    case 'takeaway.sale.created': {
+      const total = formatMoneyValue(meta.total ?? 0);
+      const method = formatValue('method', meta.method);
+      return [total, method].filter(Boolean).join(' - ');
     }
     case 'check.paid': {
       const method = formatValue('method', meta.method);
@@ -673,6 +750,14 @@ function summaryFor(
         .filter(Boolean)
         .join(' · ');
     }
+    case 'product.image_updated':
+      return 'Foto del producto actualizada';
+    case 'product.image_removed':
+      return 'Foto del producto quitada';
+    case 'user.avatar_updated':
+      return 'Foto de perfil actualizada';
+    case 'user.avatar_removed':
+      return 'Foto de perfil quitada';
     case 'user.created': {
       const email = asString(meta.email);
       const role = asString(meta.roleName);

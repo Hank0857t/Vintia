@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 
 export interface ChartSeries {
   name: string;
@@ -18,6 +18,20 @@ function niceMax(value: number): number {
 function axisLabel(value: number): string {
   if (value >= 1000) return `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}k`;
   return String(Math.round(value * 100) / 100);
+}
+
+function smoothPath(points: Array<{ x: number; y: number }>): string {
+  if (points.length === 0) return '';
+  const first = points[0]!;
+  if (points.length === 1) return `M ${first.x} ${first.y}`;
+  let path = `M ${first.x} ${first.y}`;
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const current = points[index]!;
+    const next = points[index + 1]!;
+    const controlX = (current.x + next.x) / 2;
+    path += ` C ${controlX} ${current.y}, ${controlX} ${next.y}, ${next.x} ${next.y}`;
+  }
+  return path;
 }
 
 function labelStep(count: number, maxLabels = 6): number {
@@ -47,6 +61,7 @@ export function LineChart({
   emptyText: string;
   height?: number;
 }): React.JSX.Element {
+  const gradientId = useId().replace(/:/g, '');
   const hasData = labels.length > 0 && series.some((item) => item.values.some((value) => value > 0));
   if (!hasData) return <ChartEmpty text={emptyText} />;
 
@@ -69,6 +84,21 @@ export function LineChart({
         role="img"
         aria-label={ariaLabel}
       >
+        <defs>
+          {series.map((item, index) => (
+            <linearGradient
+              key={item.name}
+              id={`${gradientId}-${index}`}
+              x1="0"
+              y1="0"
+              x2="0"
+              y2="1"
+            >
+              <stop offset="0%" stopColor={item.color} stopOpacity="0.28" />
+              <stop offset="100%" stopColor={item.color} stopOpacity="0" />
+            </linearGradient>
+          ))}
+        </defs>
         {ticks.map((tick) => (
           <g key={tick}>
             <line
@@ -76,7 +106,7 @@ export function LineChart({
               x2={width - padding.right}
               y1={yAt(tick)}
               y2={yAt(tick)}
-              style={{ stroke: 'var(--color-line)', strokeWidth: 1 }}
+              style={{ stroke: 'var(--color-line)', strokeWidth: 1, strokeOpacity: 0.75 }}
             />
             <text
               x={padding.left - 8}
@@ -88,26 +118,44 @@ export function LineChart({
             </text>
           </g>
         ))}
-        {series.map((item) => {
+        {series.map((item, seriesIndex) => {
           const points = item.values
-            .map((value, index) => `${xAt(index)},${yAt(value)}`)
-            .join(' ');
+            .map((value, index) => ({ x: xAt(index), y: yAt(value) }))
+            .filter((_, index) => index < item.values.length);
+          const linePath = smoothPath(points);
+          const first = points[0];
+          const last = points[points.length - 1];
+          const areaPath =
+            first && last
+              ? `${linePath} L ${last.x} ${padding.top + innerH} L ${first.x} ${padding.top + innerH} Z`
+              : '';
           return (
             <g key={item.name}>
-              <polyline
-                points={points}
+              {areaPath ? (
+                <path
+                  d={areaPath}
+                  fill={`url(#${gradientId}-${seriesIndex})`}
+                  stroke="none"
+                />
+              ) : null}
+              <path
+                d={linePath}
                 fill="none"
-                style={{ stroke: item.color, strokeWidth: 2.5, strokeLinejoin: 'round' }}
+                style={{ stroke: item.color, strokeWidth: 2.5, strokeLinecap: 'round' }}
               />
-              {item.values.map((value, index) => (
+              {points.map((point, index) => (
                 <circle
                   key={`${item.name}-${index}`}
-                  cx={xAt(index)}
-                  cy={yAt(value)}
-                  r={3.2}
-                  style={{ fill: 'var(--color-surface)', stroke: item.color, strokeWidth: 2 }}
+                  cx={point.x}
+                  cy={point.y}
+                  r={3}
+                  style={{
+                    fill: 'var(--color-surface)',
+                    stroke: item.color,
+                    strokeWidth: 2,
+                  }}
                 >
-                  <title>{`${labels[index] ?? ''}: ${valuePrefix}${value.toFixed(2)}`}</title>
+                  <title>{`${labels[index] ?? ''}: ${valuePrefix}${(item.values[index] ?? 0).toFixed(2)}`}</title>
                 </circle>
               ))}
             </g>
@@ -221,7 +269,7 @@ export function BarChart({
                 y={yAt(point.value)}
                 width={barWidth}
                 height={heightPrimary}
-                rx={compact ? 0 : 3}
+                rx={2}
                 style={{ fill: color }}
               >
                 <title>{`${point.label}: ${point.display ?? point.value.toFixed(2)}`}</title>
@@ -288,8 +336,8 @@ export function DonutChart({
   let accumulated = 0;
 
   return (
-    <figure aria-label={ariaLabel} className="flex flex-col items-center gap-4 sm:flex-row">
-      <div className="relative h-40 w-40 shrink-0">
+    <figure aria-label={ariaLabel} className="flex flex-col items-center gap-3 sm:flex-row">
+      <div className="relative h-32 w-32 shrink-0">
         <svg viewBox="0 0 160 160" className="h-full w-full -rotate-90" role="img" aria-label={ariaLabel}>
           <circle
             cx="80"
@@ -327,25 +375,29 @@ export function DonutChart({
             : null}
         </svg>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-          <span className="text-[10px] uppercase tracking-wide text-muted">{centerLabel}</span>
-          <span className="font-mono text-base font-semibold text-ink">{centerValue}</span>
+          <span className="text-[9px] font-medium uppercase tracking-[0.12em] text-muted">
+            {centerLabel}
+          </span>
+          <span className="mt-0.5 text-base font-semibold tracking-tight text-ink">
+            {centerValue}
+          </span>
         </div>
       </div>
-      <ul className="min-w-0 flex-1 space-y-2 text-sm">
+      <ul className="min-w-0 flex-1 space-y-2 text-xs">
         {items.map((item) => {
           const percent = total > 0 ? Math.round((item.value / total) * 100) : 0;
           return (
-            <li key={item.label} className="flex items-center justify-between gap-3">
+            <li key={item.label} className="flex items-center justify-between gap-2">
               <span className="inline-flex min-w-0 items-center gap-2 text-muted">
                 <span
-                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                  className="inline-block h-2 w-2 shrink-0 rounded-full"
                   style={{ backgroundColor: item.color }}
                 />
                 <span className="truncate">{item.label}</span>
               </span>
-              <span className="whitespace-nowrap text-right font-mono text-xs text-ink">
+              <span className="whitespace-nowrap text-right text-[11px] font-semibold text-ink">
                 {item.display}
-                <span className="ml-1.5 text-muted">{percent}%</span>
+                <span className="ml-1 text-[10px] font-normal text-muted">{percent}%</span>
               </span>
             </li>
           );
@@ -370,17 +422,17 @@ export function HorizontalBars({
     <ul className="space-y-3">
       {items.map((item, index) => (
         <li key={`${item.label}-${index}`} className="min-w-0">
-          <div className="mb-1 flex items-baseline justify-between gap-3 text-sm">
+          <div className="mb-1.5 flex items-baseline justify-between gap-3 text-sm">
             <span className="min-w-0 truncate text-ink" title={item.label}>
-              <span className="mr-1.5 font-mono text-[11px] text-muted">{index + 1}.</span>
+              <span className="mr-1.5 text-[11px] font-medium text-muted">{index + 1}.</span>
               {item.label}
             </span>
-            <span className="whitespace-nowrap font-mono text-xs text-ink">
+            <span className="whitespace-nowrap text-xs font-semibold text-ink">
               {item.display}
-              {item.meta ? <span className="ml-1.5 text-muted">{item.meta}</span> : null}
+              {item.meta ? <span className="ml-1.5 font-normal text-muted">{item.meta}</span> : null}
             </span>
           </div>
-          <div className="h-2 overflow-hidden rounded-full bg-panel" aria-hidden="true">
+          <div className="h-1.5 overflow-hidden rounded-full bg-panel" aria-hidden="true">
             <div
               className="h-full rounded-full"
               style={{
@@ -409,9 +461,11 @@ export function ChartCard({
   className?: string;
 }): React.JSX.Element {
   return (
-    <section className={`rounded-xl border border-line bg-surface p-4 sm:p-5 ${className ?? ''}`}>
+    <section
+      className={`rounded-2xl border border-line bg-surface p-4 shadow-[0_1px_0_0_rgba(255,255,255,0.02)_inset] sm:p-5 ${className ?? ''}`}
+    >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-display flex items-center gap-2 text-base font-semibold text-ink">
+        <h2 className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-ink">
           {icon}
           {title}
         </h2>

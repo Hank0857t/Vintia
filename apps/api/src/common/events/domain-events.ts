@@ -31,12 +31,34 @@ export const DOMAIN_EVENTS = {
   ORDER_ITEM_DELIVERED: 'order.item.delivered',
   ORDER_ITEM_DELIVERY_REVERTED: 'order.item.delivery_reverted',
   ORDER_ITEM_CANCELLED: 'order.item.cancelled',
+  ORDER_ITEM_ESCALATED: 'order.item.escalated',
   TABLE_SESSION_OPENED: 'table.session.opened',
   TABLE_SESSION_CLOSED: 'table.session.closed',
   CHECK_PAID: 'check.paid',
   /** Un cliente pidió desde el QR que el personal abra una mesa libre. */
   TABLE_OPEN_REQUESTED: 'table.open_requested',
+  /** Una deuda fiada está por vencer o ya venció (aviso único por fase). */
+  CUSTOMER_DEBT_REMINDER: 'customer.debt.reminder',
+  /** Un comprobante electronico pendiente debe enviarse al proveedor. */
+  BILLING_DOCUMENT_REQUESTED: 'billing.document.requested',
 } as const;
+
+export interface BillingDocumentRequestedEvent {
+  documentId: number;
+  branchId: number;
+}
+
+export interface CustomerDebtReminderEvent {
+  branchId: number;
+  debtId: number;
+  customerId: number;
+  customerName: string;
+  balance: string;
+  dueDate: string | null;
+  kind: 'PROXIMA' | 'VENCIDA';
+  daysUntilDue: number;
+  occurredAt: string;
+}
 
 export interface TableOpenRequestEvent {
   branchId: number;
@@ -76,6 +98,7 @@ export interface OrderItemEvent {
   checkId: number;
   productId: number;
   productName: string;
+  presentationName?: string | null;
   quantity: number;
   area: { id: number; name: string; color: string };
   status: string;

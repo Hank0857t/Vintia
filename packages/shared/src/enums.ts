@@ -45,6 +45,20 @@ export const AccountMode = {
 } as const;
 export type AccountMode = (typeof AccountMode)[keyof typeof AccountMode];
 
+/** Canal de venta: consumo en local o para llevar. */
+export const SaleChannel = {
+  LOCAL: 'LOCAL',
+  PARA_LLEVAR: 'PARA_LLEVAR',
+} as const;
+export type SaleChannel = (typeof SaleChannel)[keyof typeof SaleChannel];
+
+/** Tipo de descuento manual: porcentaje o monto fijo. */
+export const DiscountType = {
+  PERCENT: 'PERCENT',
+  FIXED: 'FIXED',
+} as const;
+export type DiscountType = (typeof DiscountType)[keyof typeof DiscountType];
+
 export const CheckStatus = {
   ABIERTA: 'ABIERTA',
   PAGADA: 'PAGADA',
@@ -83,6 +97,30 @@ export const PaymentMethod = {
 } as const;
 export type PaymentMethod = (typeof PaymentMethod)[keyof typeof PaymentMethod];
 
+/** Estado de una cuenta por cobrar (fiado). */
+export const CustomerDebtStatus = {
+  PENDIENTE: 'PENDIENTE',
+  PARCIAL: 'PARCIAL',
+  PAGADA: 'PAGADA',
+  ANULADA: 'ANULADA',
+} as const;
+export type CustomerDebtStatus = (typeof CustomerDebtStatus)[keyof typeof CustomerDebtStatus];
+
+/** Fase del aviso de vencimiento enviado por deuda. */
+export const DebtReminderKind = {
+  PROXIMA: 'PROXIMA',
+  VENCIDA: 'VENCIDA',
+} as const;
+export type DebtReminderKind = (typeof DebtReminderKind)[keyof typeof DebtReminderKind];
+
+/** Urgencia visible de una deuda abierta con vencimiento. */
+export const CustomerDebtUrgency = {
+  POR_VENCER: 'POR_VENCER',
+  VENCIDA: 'VENCIDA',
+} as const;
+export type CustomerDebtUrgency =
+  (typeof CustomerDebtUrgency)[keyof typeof CustomerDebtUrgency];
+
 export const InventoryMovementType = {
   COMPRA: 'COMPRA',
   VENTA: 'VENTA',
@@ -97,6 +135,16 @@ export const PurchaseStatus = {
   ANULADA: 'ANULADA',
 } as const;
 export type PurchaseStatus = (typeof PurchaseStatus)[keyof typeof PurchaseStatus];
+
+/** Afectación del IGV de un producto o línea de pedido. */
+export const TaxAffectation = {
+  GRAVADO: 'GRAVADO',
+  EXONERADO: 'EXONERADO',
+  INAFECTO: 'INAFECTO',
+  EXPORTACION: 'EXPORTACION',
+  GRATUITO: 'GRATUITO',
+} as const;
+export type TaxAffectation = (typeof TaxAffectation)[keyof typeof TaxAffectation];
 
 /** Tipo de documento de identidad o fiscal (personas y empresas). */
 export const DocumentType = {

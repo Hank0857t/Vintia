@@ -5,6 +5,7 @@ import {
   DOMAIN_EVENTS,
   type AttendanceDutyChangedEvent,
   type CheckPaidEvent,
+  type CustomerDebtReminderEvent,
   type OrderItemEvent,
   type TableOpenRequestEvent,
   type TableSessionEvent,
@@ -114,6 +115,11 @@ export class NotificationService {
     this.broadcastOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_CANCELLED, payload);
   }
 
+  @OnEvent(DOMAIN_EVENTS.ORDER_ITEM_ESCALATED)
+  async handleOrderItemEscalated(payload: OrderItemEvent): Promise<void> {
+    await this.notifyPendingEscalation(payload);
+  }
+
   @OnEvent(DOMAIN_EVENTS.TABLE_SESSION_OPENED)
   handleSessionOpened(payload: TableSessionEvent): void {
     this.gateway.broadcastToBranchStaff(payload.branchId, DOMAIN_EVENTS.TABLE_SESSION_OPENED, payload);
@@ -166,6 +172,49 @@ export class NotificationService {
           error instanceof Error ? error.message : 'error desconocido'
         }`,
       );
+      throw error;
+    }
+  }
+
+  @OnEvent(DOMAIN_EVENTS.CUSTOMER_DEBT_REMINDER)
+  async handleDebtReminder(payload: CustomerDebtReminderEvent): Promise<void> {
+    try {
+      const userIds = await this.recipients.resolveByPermission(
+        payload.branchId,
+        PERMISSIONS.fiados.ver,
+      );
+      if (userIds.length === 0) return;
+      const expired = payload.kind === 'VENCIDA';
+      const title = expired ? 'Deuda vencida' : 'Deuda por vencer';
+      const dueText = payload.dueDate ? ` · vence ${payload.dueDate}` : '';
+      const body = `${payload.customerName} · S/ ${payload.balance}${dueText}`;
+      const data = {
+        url: '/fiados',
+        event: DOMAIN_EVENTS.CUSTOMER_DEBT_REMINDER,
+        debtId: payload.debtId,
+        customerId: payload.customerId,
+        kind: payload.kind,
+      };
+      const push: PushNotification = {
+        title,
+        body,
+        tag: `debt-${payload.debtId}-${payload.kind}`,
+        data,
+      };
+      const message: NotificationMessage = {
+        event: DOMAIN_EVENTS.CUSTOMER_DEBT_REMINDER,
+        title,
+        body,
+        data,
+      };
+      await this.dispatch(userIds, push, message);
+    } catch (error: unknown) {
+      this.logger.error(
+        `No se pudo notificar la deuda #${payload.debtId}: ${
+          error instanceof Error ? error.message : 'error desconocido'
+        }`,
+      );
+      throw error;
     }
   }
 
@@ -193,6 +242,7 @@ export class NotificationService {
           error instanceof Error ? error.message : 'error desconocido'
         }`,
       );
+      throw error;
     }
   }
 
@@ -216,7 +266,7 @@ export class NotificationService {
     }
 
     const title = 'Nuevo pedido';
-    const body = `Mesa ${payload.tableNumber}: ${payload.quantity} × ${payload.productName}`;
+    const body = `Mesa ${payload.tableNumber}: ${payload.quantity} × ${payload.productName}${payload.presentationName ? ` (${payload.presentationName})` : ''}`;
     const push: PushNotification = {
       title,
       body,
@@ -250,7 +300,7 @@ export class NotificationService {
     const userIds = await this.recipients.resolveSupervisors(payload.branchId);
     if (userIds.length === 0) return;
     const title = 'Pedido sin atender';
-    const body = `Mesa ${payload.tableNumber}: ${payload.quantity} × ${payload.productName} sigue pendiente.`;
+    const body = `Mesa ${payload.tableNumber}: ${payload.quantity} × ${payload.productName}${payload.presentationName ? ` (${payload.presentationName})` : ''} sigue pendiente.`;
     const push: PushNotification = {
       title,
       body,

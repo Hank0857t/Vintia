@@ -350,7 +350,7 @@ export const guides: readonly GuideDefinition[] = [
       {
         target: '[data-tour="adjustments-list"]',
         title: 'Historial de ajustes',
-        body: 'Cada tarjeta indica fecha, producto, tipo, cantidad, motivo y usuario responsable.',
+        body: 'Cada fila indica fecha, producto, tipo, cantidad, motivo y usuario responsable.',
       },
     ],
   },
@@ -445,12 +445,37 @@ export const guides: readonly GuideDefinition[] = [
       {
         target: '[data-tour="section-tabs"]',
         title: 'Secciones del catálogo',
-        body: 'Cambia entre Categorías, Marcas, Proveedores y Áreas de preparación desde estas pestañas.',
+        body: 'Cambia entre Categorías, Marcas, Proveedores, Áreas de preparación y Unidades de medida desde estas pestañas.',
       },
       {
         target: '[data-tour="catalog-content"]',
         title: 'Áreas de preparación',
         body: 'Crea, edita o desactiva áreas de preparación como Barra, Cocina, Parrilla o Postres.',
+      },
+    ],
+  },
+  {
+    id: 'catalogo-unidades',
+    version: 1,
+    route: '/inventario/catalogo/unidades',
+    permissions: [PERMISSIONS.inventario.unidades.ver],
+    title: 'Catálogo · Unidades de medida',
+    description: 'Unidades de medida para productos y stock.',
+    steps: [
+      {
+        target: '[data-tour="page-header"]',
+        title: 'Catálogo global',
+        body: 'Administra los datos base que usan los productos: categorías, marcas, proveedores, áreas y unidades de medida.',
+      },
+      {
+        target: '[data-tour="section-tabs"]',
+        title: 'Secciones del catálogo',
+        body: 'Cambia entre Categorías, Marcas, Proveedores, Áreas de preparación y Unidades de medida.',
+      },
+      {
+        target: '[data-tour="catalog-content"]',
+        title: 'Unidades de medida',
+        body: 'Crea, edita o desactiva unidades como Unidad, Botella, Caja o Vaso con su abreviatura.',
       },
     ],
   },
@@ -609,6 +634,102 @@ export const guides: readonly GuideDefinition[] = [
       },
     ],
   },
+  {
+    id: 'mostrador',
+    version: 1,
+    route: '/mostrador',
+    permissions: [PERMISSIONS.mostrador.vender, PERMISSIONS.mesas.cuentas.cobrar],
+    title: 'Mostrador',
+    description: 'Venta r?pida para llevar con cobro inmediato, ticket y devoluciones.',
+    steps: [
+      {
+        target: '[data-tour="page-header"]',
+        title: 'Venta de mostrador',
+        body: 'Aqu? cobras productos para llevar con stock, caja y comprobante de inmediato.',
+      },
+      {
+        target: '[data-tour="mostrador-search"]',
+        title: 'Buscar productos',
+        body: 'Escribe para filtrar la carta. Toca un producto o presentaci?n para agregarlo a la venta.',
+      },
+      {
+        target: '[data-tour="mostrador-cart"]',
+        title: 'Carrito y cobro',
+        body: 'Revisa cantidades, descuentos por volumen o manuales, elige pago o fiado y cobra. Desde aqu? tambi?n imprimes el ticket y devuelves productos.',
+      },
+      {
+        target: '[data-tour="mostrador-sales"]',
+        title: '?ltimas ventas',
+        body: 'Consulta las ventas recientes, su neto/devuelto y anula o devuelve productos con motivo.',
+      },
+    ],
+  },
+  {
+    id: 'fiados',
+    version: 1,
+    route: '/fiados',
+    permissions: [
+      PERMISSIONS.fiados.ver,
+      PERMISSIONS.fiados.autorizar,
+      PERMISSIONS.fiados.cobrar,
+      PERMISSIONS.fiados.clientes.ver,
+      PERMISSIONS.fiados.clientes.gestionar,
+    ],
+    title: 'Deudas',
+    description: 'Clientes, cuentas por cobrar y abonos parciales.',
+    steps: [
+      {
+        target: '[data-tour="page-header"]',
+        title: 'Cuentas por cobrar',
+        body: 'Aqu? controlas las deudas fiadas de mesas y mostrador, y registras los abonos que ingresan a caja.',
+      },
+      {
+        target: '[data-tour="fiados-tabs"]',
+        title: 'Deudas y clientes',
+        body: 'Cambia entre las deudas por cobrar y el directorio de clientes con su l?mite de cr?dito.',
+      },
+      {
+        target: '[data-tour="fiados-filters"]',
+        title: 'Buscar y filtrar',
+        body: 'Busca por cliente o documento y filtra por estado: pendiente, parcial, pagada o anulada.',
+      },
+      {
+        target: '[data-tour="fiados-list"]',
+        title: 'Detalle de deuda',
+        body: 'Cada fila muestra el total, lo abonado y el saldo. Usa Registrar abono cuando el cliente pague.',
+      },
+    ],
+  },
+  {
+    id: 'perfil',
+    version: 1,
+    route: '/perfil',
+    permissions: [],
+    title: 'Mi perfil',
+    description: 'Tus datos personales, foto y acceso al local.',
+    steps: [
+      {
+        target: '[data-tour="page-header"]',
+        title: 'Tu perfil',
+        body: 'Desde aqu? actualizas tu informaci?n personal y la foto que ve el equipo.',
+      },
+      {
+        target: '[data-tour="profile-avatar"]',
+        title: 'Foto de perfil',
+        body: 'Agrega o cambia tu foto (PNG, JPG, WebP o GIF hasta 2 MB). Puedes quitarla cuando quieras.',
+      },
+      {
+        target: '[data-tour="profile-form"]',
+        title: 'Datos personales',
+        body: 'Edita tu nombre y correo de acceso. Guarda los cambios para aplicarlos en el panel y el historial.',
+      },
+      {
+        target: '[data-tour="profile-access"]',
+        title: 'Acceso y locales',
+        body: 'Revisa tu rol, ?rea de trabajo y locales asignados. Un administrador los cambia desde Usuarios.',
+      },
+    ],
+  },
 ];
 
 export function guidesForUser(
@@ -616,7 +737,10 @@ export function guidesForUser(
 ): GuideDefinition[] {
   if (!user) return [];
   return guides.filter(
-    (guide) => user.role.isSystem || guide.permissions.some((key) => user.permissions.includes(key)),
+    (guide) =>
+      guide.permissions.length === 0 ||
+      user.role.isSystem ||
+      guide.permissions.some((key) => user.permissions.includes(key)),
   );
 }
 

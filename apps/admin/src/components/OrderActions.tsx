@@ -283,7 +283,7 @@ export function OrderActions({ item }: { item: OrderItemResponse }): React.JSX.E
       >
         <div className="space-y-4">
           <div className="rounded-xl border border-line bg-canvas/50 px-3.5 py-3 text-sm">
-            <p className="font-medium text-ink">{item.product.name}</p>
+            <p className="font-medium text-ink">{item.product.name}{item.presentationName ? ` (${item.presentationName})` : ''}{item.saleChannel === 'PARA_LLEVAR' ? ' - Para llevar' : ''}</p>
             <p className="mt-0.5 text-xs text-muted">
               Mesa {item.table.number} · {item.quantity} × S/ {item.unitPrice} · Total S/{' '}
               {item.lineTotal}

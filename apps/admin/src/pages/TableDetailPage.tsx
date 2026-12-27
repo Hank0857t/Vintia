@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Minus,
   PackagePlus,
+  Percent,
   Plus,
   Printer,
   QrCode,
@@ -26,9 +27,19 @@ import {
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { PERMISSIONS, type PaymentMethod } from '@vintia/shared';
+import { PERMISSIONS, type DocumentType, type PaymentMethod } from '@vintia/shared';
+import {
+  BillingFields,
+  billingSelectionPayload,
+  defaultBillingSelection,
+  type BillingSelection,
+} from '../components/BillingFields';
+import { Combobox } from '../components/Combobox';
+import { DatePicker } from '../components/DatePicker';
 import { OrderActions } from '../components/OrderActions';
+import { MoreMenu, MenuItem } from '../components/Disclosure';
 import { RouteHelpButton } from '../components/RouteHelpButton';
+import { SplitFiadoDialog } from '../components/SplitFiadoDialog';
 import {
   Badge,
   Button,
@@ -39,18 +50,21 @@ import {
   Field,
   Input,
   LoadingBlock,
+  QuantityInput,
   Select,
   Textarea,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
 import { cn } from '../lib/cn';
-import { formatDateTime, formatTime } from '../lib/format';
+import { formatDateTime, formatQty, formatTime, roundQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import { normalizeSearch } from '../lib/search';
+import { printInternalTicket } from '../lib/ticket';
 import { useDebouncedValue } from '../lib/use-debounced-value';
 import type {
   CheckResponse,
+  CustomerListResponse,
   OrderItemResponse,
   ProductListResponse,
   ProductResponse,
@@ -81,6 +95,16 @@ const CHECK_STATUS_LABEL: Record<CheckResponse['status'], string> = {
   ANULADA: 'Anulada',
 };
 
+const DEBT_STATUS_LABEL: Record<
+  'PENDIENTE' | 'PARCIAL' | 'PAGADA' | 'ANULADA',
+  string
+> = {
+  PENDIENTE: 'pendiente',
+  PARCIAL: 'parcial',
+  PAGADA: 'pagada',
+  ANULADA: 'anulada',
+};
+
 function checkTone(status: CheckResponse['status']): 'success' | 'info' | 'neutral' {
   if (status === 'PAGADA') return 'success';
   if (status === 'ABIERTA') return 'info';
@@ -97,7 +121,7 @@ function tableStatusBadge(table: TableResponse): {
 } {
   if (!table.isActive || table.status === 'INACTIVA') return { label: 'Inactiva', tone: 'neutral' };
   if (table.status === 'POR_COBRAR') return { label: 'Por cobrar', tone: 'info' };
-  if (table.status === 'OCUPADA' || table.activeSession) return { label: 'Ocupada', tone: 'accent' };
+  if (table.status === 'OCUPADA' || table.activeSession) return { label: 'Abierta', tone: 'accent' };
   return { label: 'Disponible', tone: 'success' };
 }
 
@@ -220,8 +244,12 @@ export function TableDetailPage(): React.JSX.Element {
   const [draftItems, setDraftItems] = useState<
     Array<{
       productId: number;
+      presentationId: number | null;
       name: string;
       salePrice: string;
+      localPrice: string;
+      takeawayPrice: string;
+      saleChannel: 'LOCAL' | 'PARA_LLEVAR';
       stock: number;
       quantity: number;
       notes: string;
@@ -242,17 +270,52 @@ export function TableDetailPage(): React.JSX.Element {
   const [payMethod, setPayMethod] = useState<PaymentMethod>('EFECTIVO');
   const [payAmount, setPayAmount] = useState('');
   const [payReference, setPayReference] = useState('');
+  const [payCashReceived, setPayCashReceived] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
+  const [billingSelection, setBillingSelection] = useState<BillingSelection>(() =>
+    defaultBillingSelection('TICKET'),
+  );
+
+  const [discountCheck, setDiscountCheck] = useState<CheckResponse | null>(null);
+  const [discountCheckType, setDiscountCheckType] = useState<'' | 'PERCENT' | 'FIXED'>('');
+  const [discountCheckValue, setDiscountCheckValue] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
+  const [discountError, setDiscountError] = useState<string | null>(null);
+  const [discountLines, setDiscountLines] = useState<
+    Array<{
+      orderItemId: number;
+      label: string;
+      quantity: number;
+      unitPrice: string;
+      type: '' | 'PERCENT' | 'FIXED';
+      value: string;
+      discountQuantity: string;
+    }>
+  >([]);
 
   const [splitCheck, setSplitCheck] = useState<CheckResponse | null>(null);
   const [splitLabel, setSplitLabel] = useState('');
+  const [splitQuantities, setSplitQuantities] = useState<Record<number, number>>({});
 
   const [moveFromCheck, setMoveFromCheck] = useState<CheckResponse | null>(null);
   const [moveTargetId, setMoveTargetId] = useState('');
   const [moveItemIds, setMoveItemIds] = useState<number[]>([]);
+  const [moveQuantities, setMoveQuantities] = useState<Record<number, number>>({});
   const [moveError, setMoveError] = useState<string | null>(null);
   const [closeOpen, setCloseOpen] = useState(false);
   const [closeReason, setCloseReason] = useState('');
+
+  const [fiadoCheck, setFiadoCheck] = useState<CheckResponse | null>(null);
+  const [fiadoNewCustomer, setFiadoNewCustomer] = useState(false);
+  const [fiadoCustomerId, setFiadoCustomerId] = useState('');
+  const [fiadoDocType, setFiadoDocType] = useState<DocumentType>('DNI');
+  const [fiadoDocNumber, setFiadoDocNumber] = useState('');
+  const [fiadoNewName, setFiadoNewName] = useState('');
+  const [fiadoNewPhone, setFiadoNewPhone] = useState('');
+  const [fiadoDueDate, setFiadoDueDate] = useState('');
+  const [fiadoNotes, setFiadoNotes] = useState('');
+  const [fiadoError, setFiadoError] = useState<string | null>(null);
+  const [splitFiadoCheck, setSplitFiadoCheck] = useState<CheckResponse | null>(null);
 
   const tableQuery = useQuery({
     queryKey: ['tables', tableId],
@@ -271,6 +334,18 @@ export function TableDetailPage(): React.JSX.Element {
   const session = sessionQuery.data ?? null;
 
   const canRegisterOrder = can(PERMISSIONS.mesas.pedidos.registrar);
+  const canFiado = can(PERMISSIONS.fiados.autorizar);
+  const customersQuery = useQuery({
+    queryKey: ['clientes', 'for-fiados'],
+    queryFn: () => api<CustomerListResponse>('/clientes?page=1&pageSize=100&isActive=true'),
+    enabled: canFiado && fiadoCheck !== null,
+  });
+  const customerOptions = (customersQuery.data?.items ?? []).map((customer) => ({
+    value: String(customer.id),
+    label: customer.name,
+    description: `${customer.documentType} ${customer.documentNumber} · Deuda S/ ${customer.totalDebt}${customer.creditLimit ? ` · Límite S/ ${customer.creditLimit}` : ' · Sin límite'}`,
+    keywords: `${customer.documentNumber} ${customer.phone ?? ''} ${customer.email ?? ''}`,
+  }));
   const debouncedProductSearch = useDebouncedValue(productSearch, 250);
   const productsQuery = useQuery({
     queryKey: ['products', 'for-orders', debouncedProductSearch],
@@ -328,20 +403,20 @@ export function TableDetailPage(): React.JSX.Element {
       if (!session) throw new Error('La mesa no tiene una sesión abierta.');
       if (draftItems.length === 0) throw new Error('Agrega al menos un producto al pedido.');
       const sessionOpenChecks = session.checks.filter((check) => check.status === 'ABIERTA');
-      const target =
-        sessionOpenChecks.find((check) => String(check.id) === orderCheckId) ??
-        sessionOpenChecks[0];
-      if (!target) throw new Error('La sesión no tiene una cuenta abierta.');
+      const chosen = sessionOpenChecks.find((check) => String(check.id) === orderCheckId);
+      const createNew = orderCheckId === 'new' || sessionOpenChecks.length === 0;
+      const target = chosen ?? sessionOpenChecks[0];
+      if (!createNew && !target) throw new Error('La sesión no tiene una cuenta abierta.');
+      const items = draftItems.map((item) => ({
+        productId: item.productId,
+        ...(item.presentationId !== null ? { presentationId: item.presentationId } : {}),
+        quantity: item.quantity,
+        saleChannel: item.saleChannel,
+        notes: item.notes.trim() || null,
+      }));
       return api(`/sesiones/${session.id}/pedidos`, {
         method: 'POST',
-        body: {
-          checkId: target.id,
-          items: draftItems.map((item) => ({
-            productId: item.productId,
-            quantity: item.quantity,
-            notes: item.notes.trim() || null,
-          })),
-        },
+        body: createNew ? { createNewCheck: true, items } : { checkId: target?.id, items },
         idem: newIdempotencyKey(),
       });
     },
@@ -360,33 +435,285 @@ export function TableDetailPage(): React.JSX.Element {
       if (!payCheck) throw new Error('Cuenta no seleccionada.');
       const amount = Number(payAmount);
       if (!Number.isFinite(amount) || amount <= 0) throw new Error('Ingresa un monto mayor a cero.');
+      let cashReceived: number | undefined;
+      if (payMethod === 'EFECTIVO' && payCashReceived.trim() !== '') {
+        const received = Number(payCashReceived);
+        if (!Number.isFinite(received) || received < amount) {
+          throw new Error(
+            `El efectivo recibido debe cubrir el monto a cobrar (S/ ${amount.toFixed(2)}).`,
+          );
+        }
+        cashReceived = received;
+      }
+      const payingFull = amount >= Number(payCheck.remaining) - 0.0001;
+      if (!payingFull && billingSelection.choice !== 'TICKET') {
+        throw new Error('El comprobante se emite al completar el pago de la cuenta.');
+      }
+      const billing = payingFull ? billingSelectionPayload(billingSelection) : undefined;
       return api<CheckResponse>(`/cuentas/${payCheck.id}/cobrar`, {
         method: 'POST',
         body: {
           method: payMethod,
           amount,
           reference: payReference.trim() || null,
+          ...(cashReceived !== undefined ? { cashReceived } : {}),
+          ...(billing ? { billing } : {}),
+        },
+        idem: newIdempotencyKey(),
+      });
+    },
+    onSuccess: (response) => {
+      if (response.billing) {
+        toast.success(
+          response.billing.status === 'ACEPTADO'
+            ? `Comprobante ${response.billing.fullNumber} aceptado`
+            : `Comprobante ${response.billing.fullNumber}: ${response.billing.status}`,
+        );
+      } else {
+        toast.success('Cobro registrado');
+        if (userSettings?.autoPrintTicket !== false && session && payCheck) {
+          try {
+            const items = session.orderItems
+              .filter(
+                (item) =>
+                  item.checkId === response.id &&
+                  item.status !== 'ANULADO' &&
+                  item.quantity > 0,
+              )
+              .map((item) => {
+                const discount = Number(item.discountAmount) + Number(item.accountDiscountAmount);
+                return {
+                  name: `${item.product.name}${item.presentationName ? ` (${item.presentationName})` : ''}`,
+                  quantity: item.quantity,
+                  unitPrice: item.unitPrice,
+                  discountAmount: discount > 0 ? discount.toFixed(2) : undefined,
+                  lineTotal: item.lineTotal,
+                  notes: item.notes,
+                };
+              });
+            printInternalTicket(
+              {
+                kindLabel: 'Mesa',
+                reference: `${checkLabel(response)} · ${session.table.number}`,
+                dateText: formatDateTime(response.closedAt ?? response.createdAt),
+                items,
+                total: response.total,
+                payments: response.payments.map((payment) => ({
+                  label: PAYMENT_LABEL[payment.method] ?? payment.method,
+                  amount: payment.amount,
+                  reference: payment.reference,
+                })),
+                customerName: response.customer?.name ?? null,
+                debtText: response.customerDebt
+                  ? `Saldo fiado S/ ${response.customerDebt.balance}`
+                  : null,
+                status: response.status === 'ANULADA' ? 'ANULADA' : 'PAGADA',
+                footer: 'Comprobante interno',
+              },
+              userSettings ?? {},
+            );
+          } catch {
+            // La impresion no bloquea el cobro.
+          }
+        }
+      }
+      setPayCheck(null);
+      setPayAmount('');
+      setPayReference('');
+      setPayCashReceived('');
+      setPayError(null);
+      setBillingSelection(defaultBillingSelection('TICKET'));
+      refreshAll();
+      void queryClient.invalidateQueries({ queryKey: ['comprobantes'] });
+      void queryClient.invalidateQueries({ queryKey: ['fiados'] });
+      void queryClient.invalidateQueries({ queryKey: ['clientes'] });
+    },
+    onError: (error) => setPayError(errorMessage(error)),
+  });
+
+  const reprintCheckTicket = (check: CheckResponse): void => {
+    if (!session) return;
+    try {
+      const items = session.orderItems
+        .filter(
+          (item) =>
+            item.checkId === check.id && item.status !== 'ANULADO' && item.quantity > 0,
+        )
+        .map((item) => {
+          const discount = Number(item.discountAmount) + Number(item.accountDiscountAmount);
+          return {
+            name: `${item.product.name}${item.presentationName ? ` (${item.presentationName})` : ''}`,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            discountAmount: discount > 0 ? discount.toFixed(2) : undefined,
+            lineTotal: item.lineTotal,
+            notes: item.notes,
+          };
+        });
+      printInternalTicket(
+        {
+          kindLabel: 'Mesa',
+          reference: `${checkLabel(check)} · ${session.table.number}`,
+          dateText: formatDateTime(check.closedAt ?? check.createdAt),
+          items,
+          total: check.total,
+          payments: check.payments.map((payment) => ({
+            label: PAYMENT_LABEL[payment.method] ?? payment.method,
+            amount: payment.amount,
+            reference: payment.reference,
+          })),
+          customerName: check.customer?.name ?? null,
+          debtText: check.customerDebt ? `Saldo fiado S/ ${check.customerDebt.balance}` : null,
+          status: check.status === 'ANULADA' ? 'ANULADA' : 'PAGADA',
+          footer: 'Reimpresion · Comprobante interno',
+        },
+        userSettings ?? {},
+      );
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
+
+  const fiadoMutation = useMutation({
+    mutationFn: async () => {
+      setFiadoError(null);
+      if (!fiadoCheck) throw new Error('Cuenta no seleccionada.');
+      const dueDate = fiadoDueDate || null;
+      const notes = fiadoNotes.trim() || null;
+      let body:
+        | {
+            customerId: number;
+            dueDate: string | null;
+            notes: string | null;
+          }
+        | {
+            newCustomer: {
+              documentType: DocumentType;
+              documentNumber: string;
+              name: string;
+              phone: string | null;
+            };
+            dueDate: string | null;
+            notes: string | null;
+          };
+      if (fiadoNewCustomer) {
+        const documentNumber = fiadoDocNumber.trim();
+        const name = fiadoNewName.trim();
+        if (documentNumber.length < 5) {
+          throw new Error('Ingresa un numero de documento valido.');
+        }
+        if (name.length < 2) {
+          throw new Error('El nombre del cliente es obligatorio.');
+        }
+        body = {
+          newCustomer: {
+            documentType: fiadoDocType,
+            documentNumber,
+            name,
+            phone: fiadoNewPhone.trim() || null,
+          },
+          dueDate,
+          notes,
+        };
+      } else {
+        const customerId = Number(fiadoCustomerId);
+        if (!Number.isInteger(customerId) || customerId <= 0) {
+          throw new Error('Selecciona el cliente o registra uno nuevo.');
+        }
+        body = { customerId, dueDate, notes };
+      }
+      return api<CheckResponse>(`/cuentas/${fiadoCheck.id}/fiar`, {
+        method: 'POST',
+        body,
+        idem: newIdempotencyKey(),
+      });
+    },
+    onSuccess: () => {
+      toast.success('Cuenta fiada');
+      setFiadoCheck(null);
+      setFiadoNewCustomer(false);
+      setFiadoCustomerId('');
+      setFiadoDocType('DNI');
+      setFiadoDocNumber('');
+      setFiadoNewName('');
+      setFiadoNewPhone('');
+      setFiadoDueDate('');
+      setFiadoNotes('');
+      setFiadoError(null);
+      refreshAll();
+      void queryClient.invalidateQueries({ queryKey: ['fiados'] });
+      void queryClient.invalidateQueries({ queryKey: ['clientes'] });
+    },
+    onError: (error) => setFiadoError(errorMessage(error)),
+  });
+
+  const discountMutation = useMutation({
+    mutationFn: async () => {
+      setDiscountError(null);
+      if (!discountCheck) throw new Error('Cuenta no seleccionada.');
+      let checkDiscount: { type: 'PERCENT' | 'FIXED'; value: number } | null = null;
+      if (discountCheckType !== '') {
+        const value = Number(discountCheckValue);
+        if (!Number.isFinite(value) || value < 0) {
+          throw new Error('Ingresa un valor de descuento valido.');
+        }
+        if (discountCheckType === 'PERCENT' && value > 100) {
+          throw new Error('El descuento por cuenta no puede superar 100%.');
+        }
+        checkDiscount = { type: discountCheckType, value };
+      }
+      const items = discountLines.map((line) => {
+        if (line.type === '') return { orderItemId: line.orderItemId, discount: null };
+        const value = Number(line.value);
+        const quantity = Number(line.discountQuantity);
+        if (!Number.isFinite(value) || value < 0) {
+          throw new Error(`Ingresa un descuento valido para ${line.label}.`);
+        }
+        if (line.type === 'PERCENT' && value > 100) {
+          throw new Error(`El porcentaje de ${line.label} no puede superar 100%.`);
+        }
+        if (!Number.isFinite(quantity) || quantity <= 0 || quantity > line.quantity) {
+          throw new Error(
+            `La cantidad con descuento de ${line.label} debe ser mayor a 0 y no superar ${formatQty(line.quantity)}.`,
+          );
+        }
+        return {
+          orderItemId: line.orderItemId,
+          discount: { type: line.type, value, quantity },
+        };
+      });
+      return api<CheckResponse>(`/cuentas/${discountCheck.id}/descuentos`, {
+        method: 'POST',
+        body: {
+          checkDiscount,
+          items,
+          reason: discountReason.trim() || null,
         },
         idem: newIdempotencyKey(),
       });
     },
     onSuccess: () => {
-      toast.success('Cobro registrado');
-      setPayCheck(null);
-      setPayAmount('');
-      setPayReference('');
-      setPayError(null);
+      toast.success('Descuentos aplicados');
+      setDiscountCheck(null);
+      setDiscountError(null);
       refreshAll();
     },
-    onError: (error) => setPayError(errorMessage(error)),
+    onError: (error) => setDiscountError(errorMessage(error)),
   });
 
   const splitMutation = useMutation({
     mutationFn: async () => {
       if (!splitCheck) throw new Error('Cuenta no seleccionada.');
+      const items = Object.entries(splitQuantities).map(([itemId, quantity]) => ({
+        orderItemId: Number(itemId),
+        quantity,
+      }));
       return api<CheckResponse>(`/cuentas/${splitCheck.id}/dividir`, {
         method: 'POST',
-        body: { label: splitLabel.trim() || null },
+        body: {
+          label: splitLabel.trim() || null,
+          ...(items.length > 0 ? { items } : {}),
+        },
         idem: newIdempotencyKey(),
       });
     },
@@ -394,6 +721,7 @@ export function TableDetailPage(): React.JSX.Element {
       toast.success('Cuenta dividida');
       setSplitCheck(null);
       setSplitLabel('');
+      setSplitQuantities({});
       refreshAll();
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -408,12 +736,19 @@ export function TableDetailPage(): React.JSX.Element {
         throw new Error('Selecciona la cuenta de destino.');
       }
       if (moveItemIds.length === 0) throw new Error('Selecciona al menos un ítem.');
+      const items = moveItemIds.map((itemId) => {
+        const item = session?.orderItems.find((candidate) => candidate.id === itemId);
+        const max = item?.quantity ?? 1;
+        const raw = moveQuantities[itemId] ?? max;
+        const quantity = roundQty(Math.min(max, Math.max(0.001, raw)));
+        return { orderItemId: itemId, quantity };
+      });
       return api('/cuentas/mover-items', {
         method: 'POST',
         body: {
           fromCheckId: moveFromCheck.id,
           toCheckId: numericTarget,
-          orderItemIds: moveItemIds,
+          items,
         },
         idem: newIdempotencyKey(),
       });
@@ -422,6 +757,7 @@ export function TableDetailPage(): React.JSX.Element {
       toast.success('Ítems movidos');
       setMoveFromCheck(null);
       setMoveItemIds([]);
+      setMoveQuantities({});
       setMoveTargetId('');
       refreshAll();
     },
@@ -527,9 +863,16 @@ export function TableDetailPage(): React.JSX.Element {
   );
   const targetCheckId =
     openChecks.find((check) => String(check.id) === orderCheckId)?.id ?? openChecks[0]?.id ?? null;
+  const orderCheckSelectValue =
+    orderCheckId === 'new' || !targetCheckId ? 'new' : String(targetCheckId);
   const movableItems = moveFromCheck
     ? orderItems.filter(
         (item) => item.checkId === moveFromCheck.id && item.status !== 'ANULADO',
+      )
+    : [];
+  const splitMovableItems = splitCheck
+    ? orderItems.filter(
+        (item) => item.checkId === splitCheck.id && item.status !== 'ANULADO',
       )
     : [];
   const moveTargets = checks.filter(
@@ -568,20 +911,53 @@ export function TableDetailPage(): React.JSX.Element {
       ].join(' '),
     ).includes(searchTerm);
   });
+  const productVariants: Array<{
+    key: string;
+    product: ProductResponse;
+    presentation: ProductResponse['presentations'][number] | null;
+  }> = filteredProducts.flatMap((product) => [
+    { key: `${product.id}:0`, product, presentation: null },
+    ...product.presentations
+      .filter((presentation) => presentation.isActive)
+      .map((presentation) => ({
+        key: `${product.id}:${presentation.id}`,
+        product,
+        presentation,
+      })),
+  ]);
   const draftCount = draftItems.reduce((sum, item) => sum + item.quantity, 0);
   const estimatedTotal = draftItems.reduce(
     (sum, item) => sum + Number(item.salePrice) * item.quantity,
     0,
   );
 
-  const addDraftProduct = (product: ProductResponse): void => {
-    const stock = Number(product.stock.quantity);
+  const draftKey = (
+    productId: number,
+    presentationId: number | null,
+    saleChannel: 'LOCAL' | 'PARA_LLEVAR' = 'LOCAL',
+  ): string => `${productId}:${presentationId ?? 0}:${saleChannel}`;
+
+  const addDraftVariant = (
+    product: ProductResponse,
+    presentation: ProductResponse['presentations'][number] | null,
+  ): void => {
+    const baseStock = Number(product.stock.quantity);
+    const factor = presentation ? Number(presentation.factor) : 1;
+    const stock = presentation ? roundQty(baseStock / factor) : roundQty(baseStock);
     if (stock <= 0) return;
+    const presentationId = presentation ? presentation.id : null;
+    const key = draftKey(product.id, presentationId, 'LOCAL');
+    const localPrice = presentation ? presentation.salePrice : product.salePrice;
+    const takeawayPrice = presentation ? presentation.takeawayPrice : product.takeawayPrice;
+    const name = presentation ? `${product.name} (${presentation.name})` : product.name;
     setDraftItems((current) => {
-      const existing = current.find((item) => item.productId === product.id);
+      const existing = current.find(
+        (item) =>
+          draftKey(item.productId, item.presentationId, item.saleChannel) === key,
+      );
       if (existing) {
         return current.map((item) =>
-          item.productId === product.id
+          draftKey(item.productId, item.presentationId, item.saleChannel) === key
             ? { ...item, quantity: Math.min(stock, item.quantity + 1) }
             : item,
         );
@@ -590,8 +966,12 @@ export function TableDetailPage(): React.JSX.Element {
         ...current,
         {
           productId: product.id,
-          name: product.name,
-          salePrice: product.salePrice,
+          presentationId,
+          name,
+          salePrice: localPrice,
+          localPrice,
+          takeawayPrice,
+          saleChannel: 'LOCAL',
           stock,
           quantity: 1,
           notes: '',
@@ -601,24 +981,64 @@ export function TableDetailPage(): React.JSX.Element {
     setOrderError(null);
   };
 
-  const setDraftQuantity = (productId: number, quantity: number): void => {
+  const setDraftQuantity = (key: string, quantity: number): void => {
     setDraftItems((current) =>
       current.map((item) =>
-        item.productId === productId
-          ? { ...item, quantity: Math.max(1, Math.min(item.stock, quantity)) }
+        draftKey(item.productId, item.presentationId, item.saleChannel) === key
+          ? {
+              ...item,
+              quantity: Math.max(0.001, Math.min(item.stock, roundQty(quantity))),
+            }
           : item,
       ),
     );
   };
 
-  const setDraftNotes = (productId: number, notes: string): void => {
+  const setDraftNotes = (key: string, notes: string): void => {
     setDraftItems((current) =>
-      current.map((item) => (item.productId === productId ? { ...item, notes } : item)),
+      current.map((item) =>
+        draftKey(item.productId, item.presentationId, item.saleChannel) === key
+          ? { ...item, notes }
+          : item,
+      ),
     );
   };
 
-  const removeDraftItem = (productId: number): void => {
-    setDraftItems((current) => current.filter((item) => item.productId !== productId));
+  const setDraftChannel = (key: string, saleChannel: 'LOCAL' | 'PARA_LLEVAR'): void => {
+    setDraftItems((current) => {
+      const source = current.find(
+        (item) => draftKey(item.productId, item.presentationId, item.saleChannel) === key,
+      );
+      if (!source || source.saleChannel === saleChannel) return current;
+      const targetKey = draftKey(source.productId, source.presentationId, saleChannel);
+      const existing = current.find(
+        (item) =>
+          item !== source &&
+          draftKey(item.productId, item.presentationId, item.saleChannel) === targetKey,
+      );
+      if (existing) {
+        return current
+          .filter((item) => item !== source)
+          .map((item) =>
+            item === existing
+              ? { ...item, quantity: Math.min(item.stock, item.quantity + source.quantity) }
+              : item,
+          );
+      }
+      const salePrice =
+        saleChannel === 'PARA_LLEVAR' ? source.takeawayPrice : source.localPrice;
+      return current.map((item) =>
+        item === source ? { ...item, saleChannel, salePrice } : item,
+      );
+    });
+  };
+
+  const removeDraftItem = (key: string): void => {
+    setDraftItems((current) =>
+      current.filter(
+        (item) => draftKey(item.productId, item.presentationId, item.saleChannel) !== key,
+      ),
+    );
   };
 
   const copyQrUrl = (): void => {
@@ -653,6 +1073,28 @@ export function TableDetailPage(): React.JSX.Element {
     })();
   };
 
+  const openDiscount = (check: CheckResponse): void => {
+    const active = orderItems.filter(
+      (item) => item.checkId === check.id && item.status !== 'ANULADO',
+    );
+    setDiscountCheck(check);
+    setDiscountCheckType(check.discountType ?? '');
+    setDiscountCheckValue(check.discountValue ?? '');
+    setDiscountReason(check.discountReason ?? '');
+    setDiscountError(null);
+    setDiscountLines(
+      active.map((item) => ({
+        orderItemId: item.id,
+        label: `${item.product.name}${item.presentationName ? ` (${item.presentationName})` : ''}`,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        type: item.discountType ?? '',
+        value: item.discountValue ?? '',
+        discountQuantity: String(item.discountQuantity ?? item.quantity),
+      })),
+    );
+  };
+
   const renderOrderCard = (item: OrderItemResponse): React.JSX.Element => {
     const itemCheck = checks.find((check) => check.id === item.checkId);
     const isFinished = item.status === 'ENTREGADO' || item.status === 'ANULADO';
@@ -669,11 +1111,14 @@ export function TableDetailPage(): React.JSX.Element {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 items-start gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-panel text-sm font-bold text-accent">
-              {item.quantity}×
+              {formatQty(item.quantity)}×
             </span>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <p className="font-semibold text-ink">{item.product.name}</p>
+                <p className="font-semibold text-ink">{item.product.name}{item.presentationName ? <span className="ml-1 text-xs font-normal text-muted">({item.presentationName})</span> : null}</p>
+                {item.saleChannel === 'PARA_LLEVAR' ? (
+                  <Badge tone="info">Para llevar</Badge>
+                ) : null}
                 <Badge tone={ORDER_STATUS_TONE[item.status]}>
                   {ORDER_STATUS_LABEL[item.status]}
                 </Badge>
@@ -682,6 +1127,16 @@ export function TableDetailPage(): React.JSX.Element {
                 {formatTime(item.createdAt)} ·{' '}
                 {itemCheck ? checkLabel(itemCheck) : `Cuenta N.° ${item.checkId}`} ·{' '}
                 <span className="font-semibold text-slate-300">S/ {item.lineTotal}</span>
+                {Number(item.discountAmount) > 0 ? (
+                  <span className="ml-2 rounded bg-panel px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                    Desc. producto -S/ {item.discountAmount}
+                  </span>
+                ) : null}
+                {Number(item.accountDiscountAmount) > 0 ? (
+                  <span className="ml-2 rounded bg-panel px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                    Desc. cuenta -S/ {item.accountDiscountAmount}
+                  </span>
+                ) : null}
                 {item.createdByGuest ? (
                   <span className="ml-2 rounded bg-panel px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
                     QR · {item.createdByGuest.alias}
@@ -795,7 +1250,7 @@ export function TableDetailPage(): React.JSX.Element {
                       className="flex justify-between gap-2 text-xs text-slate-300"
                     >
                       <span>
-                        {item.quantity} × {item.name}
+                        {formatQty(item.quantity)} × {item.name}{item.presentationName ? ` (${item.presentationName})` : ''}{item.saleChannel === 'PARA_LLEVAR' ? ' · Para llevar' : ''}
                       </span>
                       <span className="tabular-nums">S/ {item.lineTotal}</span>
                     </li>
@@ -896,7 +1351,7 @@ export function TableDetailPage(): React.JSX.Element {
 
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
             <div className="order-2 space-y-5 xl:order-1">
-              {canRegisterOrder && openChecks.length > 0 ? (
+              {canRegisterOrder ? (
                 <Card className="overflow-hidden p-0">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
                     <div className="flex items-center gap-2.5">
@@ -919,7 +1374,7 @@ export function TableDetailPage(): React.JSX.Element {
                         </Button>
                       ) : null}
                       <Badge tone={draftItems.length > 0 ? 'accent' : 'neutral'}>
-                        {draftCount} ítem{draftCount === 1 ? '' : 's'}
+                        {formatQty(draftCount)} ítem{Math.abs(draftCount - 1) < 0.0001 ? '' : 's'}
                       </Badge>
                     </div>
                   </div>
@@ -1002,19 +1457,27 @@ export function TableDetailPage(): React.JSX.Element {
                         </div>
                       ) : (
                         <ul className="scrollbar-thin max-h-[292px] space-y-1.5 overflow-y-auto pr-1">
-                          {filteredProducts.map((product) => {
-                            const stock = Number(product.stock.quantity);
+                          {productVariants.map(({ key, product, presentation }) => {
+                            const baseStock = Number(product.stock.quantity);
+                            const factor = presentation ? Number(presentation.factor) : 1;
+                            const stock = presentation
+                              ? roundQty(baseStock / factor)
+                              : roundQty(baseStock);
                             const inDraft = draftItems.find(
-                              (item) => item.productId === product.id,
+                              (item) => draftKey(item.productId, item.presentationId) === key,
                             );
                             const outOfStock = stock <= 0;
                             const reachedMax = inDraft ? inDraft.quantity >= stock : false;
+                            const price = presentation ? presentation.salePrice : product.salePrice;
+                            const takeawayPrice = presentation
+                              ? presentation.takeawayPrice
+                              : product.takeawayPrice;
                             return (
-                              <li key={product.id}>
+                              <li key={key}>
                                 <button
                                   type="button"
                                   disabled={outOfStock || reachedMax}
-                                  onClick={() => addDraftProduct(product)}
+                                  onClick={() => addDraftVariant(product, presentation)}
                                   className={cn(
                                     'group flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors',
                                     inDraft
@@ -1032,22 +1495,32 @@ export function TableDetailPage(): React.JSX.Element {
                                       <span className="truncate text-sm font-medium text-ink">
                                         {product.name}
                                       </span>
+                                      {presentation ? (
+                                        <span className="rounded bg-panel px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                                          {presentation.name} ? {presentation.factor} {product.unit}
+                                        </span>
+                                      ) : null}
                                       {inDraft ? (
                                         <span className="rounded-full bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
-                                          ×{inDraft.quantity}
+                                          x{formatQty(inDraft.quantity)}
                                         </span>
                                       ) : null}
                                     </span>
                                     <span className="mt-0.5 block truncate text-[11px] text-muted">
                                       {[product.brand?.name, product.category.name]
                                         .filter(Boolean)
-                                        .join(' · ')}
+                                        .join(' / ')}
                                     </span>
                                   </span>
                                   <span className="shrink-0 text-right">
                                     <span className="block text-sm font-semibold tabular-nums text-ink">
-                                      S/ {product.salePrice}
+                                      S/ {price}
                                     </span>
+                                    {takeawayPrice !== price ? (
+                                      <span className="block text-[10px] text-muted">
+                                        Llevar S/ {takeawayPrice}
+                                      </span>
+                                    ) : null}
                                     <span
                                       className={cn(
                                         'mt-0.5 block text-[10px] font-semibold',
@@ -1086,7 +1559,7 @@ export function TableDetailPage(): React.JSX.Element {
                         <div className="scrollbar-thin max-h-[292px] space-y-2 overflow-y-auto pr-0.5">
                           {draftItems.map((item) => (
                             <div
-                              key={item.productId}
+                              key={draftKey(item.productId, item.presentationId, item.saleChannel)}
                               className="rounded-xl border border-line bg-surface/80 p-2.5"
                             >
                               <div className="flex items-start justify-between gap-2">
@@ -1097,11 +1570,25 @@ export function TableDetailPage(): React.JSX.Element {
                                   <p className="mt-0.5 text-[11px] text-muted">
                                     S/ {item.salePrice} c/u
                                   </p>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDraftChannel(
+                                        draftKey(item.productId, item.presentationId, item.saleChannel),
+                                        item.saleChannel === 'PARA_LLEVAR' ? 'LOCAL' : 'PARA_LLEVAR',
+                                      )
+                                    }
+                                    className="mt-1 rounded-full border border-line px-1.5 py-0.5 text-[10px] font-semibold text-muted hover:border-accent/50 hover:text-accent"
+                                  >
+                                    {item.saleChannel === 'PARA_LLEVAR' ? 'Para llevar' : 'En local'}
+                                  </button>
                                 </div>
                                 <button
                                   type="button"
                                   aria-label={`Quitar ${item.name} del pedido`}
-                                  onClick={() => removeDraftItem(item.productId)}
+                                  onClick={() =>
+                                    removeDraftItem(draftKey(item.productId, item.presentationId, item.saleChannel))
+                                  }
                                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-rose-500/10 hover:text-rose-300"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1112,23 +1599,29 @@ export function TableDetailPage(): React.JSX.Element {
                                   <button
                                     type="button"
                                     aria-label={`Quitar una unidad de ${item.name}`}
-                                    disabled={item.quantity <= 1}
+                                    disabled={item.quantity <= 0.001}
                                     onClick={() =>
-                                      setDraftQuantity(item.productId, item.quantity - 1)
+                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel), Math.max(0.001, roundQty(item.quantity - 1)))
                                     }
                                     className="flex h-full w-8 items-center justify-center text-muted transition-colors hover:text-ink disabled:opacity-35"
                                   >
                                     <Minus className="h-3.5 w-3.5" aria-hidden="true" />
                                   </button>
-                                  <span className="w-7 text-center text-xs font-semibold tabular-nums text-ink">
-                                    {item.quantity}
-                                  </span>
+                                  <QuantityInput
+                                    aria-label={`Cantidad de ${item.name}`}
+                                    value={item.quantity}
+                                    max={item.stock}
+                                    className="h-7 w-14 rounded-md border-0 bg-transparent px-1 py-0 text-center text-xs font-semibold"
+                                    onChange={(value) =>
+                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel), value)
+                                    }
+                                  />
                                   <button
                                     type="button"
                                     aria-label={`Agregar una unidad de ${item.name}`}
                                     disabled={item.quantity >= item.stock}
                                     onClick={() =>
-                                      setDraftQuantity(item.productId, item.quantity + 1)
+                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel), Math.min(item.stock, roundQty(item.quantity + 1)))
                                     }
                                     className="flex h-full w-8 items-center justify-center text-muted transition-colors hover:text-ink disabled:opacity-35"
                                   >
@@ -1146,7 +1639,7 @@ export function TableDetailPage(): React.JSX.Element {
                                 placeholder="Nota opcional…"
                                 className="mt-2 h-8 rounded-lg px-2 py-1 text-xs"
                                 onChange={(event) =>
-                                  setDraftNotes(item.productId, event.target.value)
+                                  setDraftNotes(draftKey(item.productId, item.presentationId, item.saleChannel), event.target.value)
                                 }
                               />
                             </div>
@@ -1161,7 +1654,7 @@ export function TableDetailPage(): React.JSX.Element {
                       <Field label="Cuenta destino" htmlFor="order-check">
                         <Select
                           id="order-check"
-                          value={targetCheckId ? String(targetCheckId) : ''}
+                          value={orderCheckSelectValue}
                           onChange={(event) => setOrderCheckId(event.target.value)}
                         >
                           {openChecks.map((check) => (
@@ -1169,6 +1662,7 @@ export function TableDetailPage(): React.JSX.Element {
                               {checkLabel(check)} · S/ {check.total}
                             </option>
                           ))}
+                          <option value="new">＋ Nueva cuenta</option>
                         </Select>
                       </Field>
                       <div className="sm:px-2 sm:text-right">
@@ -1239,6 +1733,8 @@ export function TableDetailPage(): React.JSX.Element {
                 checks.map((check) => {
                   const canSplit =
                     can(PERMISSIONS.mesas.cuentas.dividir) && check.status === 'ABIERTA';
+                  const canDiscount =
+                    can(PERMISSIONS.descuentos.aplicar) && check.status === 'ABIERTA';
                   const canPay =
                     can(PERMISSIONS.mesas.cuentas.cobrar) &&
                     check.status === 'ABIERTA' &&
@@ -1248,6 +1744,12 @@ export function TableDetailPage(): React.JSX.Element {
                     check.status === 'ABIERTA' &&
                     checks.length > 1 &&
                     !checksWithPayments.has(check.id);
+                  const canFiar =
+                    canFiado &&
+                    check.status === 'ABIERTA' &&
+                    Number(check.remaining) > 0;
+                  const canFiarReparto =
+                    canFiar && check.payments.length === 0 && check.itemCount > 0;
                   const totalNumber = Number(check.total);
                   const paidNumber = Number(check.paidAmount);
                   const paidRatio =
@@ -1269,10 +1771,23 @@ export function TableDetailPage(): React.JSX.Element {
                             {check.guest ? ` · ${check.guest.alias}` : ''}
                           </p>
                         </div>
-                        <Badge tone={checkTone(check.status)}>
-                          {CHECK_STATUS_LABEL[check.status]}
-                        </Badge>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {check.customerDebt && check.customerDebt.status !== 'ANULADA' ? (
+                            <Badge tone="accent">Fiada</Badge>
+                          ) : null}
+                          <Badge tone={checkTone(check.status)}>
+                            {CHECK_STATUS_LABEL[check.status]}
+                          </Badge>
+                        </div>
                       </div>
+
+                      {check.customerDebt ? (
+                        <div className="mt-2.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                          {check.customer?.name ?? 'Cliente'} · Deuda{' '}
+                          {DEBT_STATUS_LABEL[check.customerDebt.status]} · Saldo S/{' '}
+                          {check.customerDebt.balance}
+                        </div>
+                      ) : null}
 
                       <div className="mt-3 rounded-xl border border-line bg-canvas/50 p-3.5">
                         <div className="flex items-end justify-between gap-3">
@@ -1283,6 +1798,11 @@ export function TableDetailPage(): React.JSX.Element {
                             <p className="mt-0.5 text-xl font-semibold tabular-nums text-ink">
                               S/ {check.total}
                             </p>
+                            {Number(check.discountAmount) > 0 ? (
+                              <p className="text-[11px] font-medium text-accent">
+                                Descuento cuenta -S/ {check.discountAmount}
+                              </p>
+                            ) : null}
                           </div>
                           <p
                             className={cn(
@@ -1322,8 +1842,8 @@ export function TableDetailPage(): React.JSX.Element {
                         </ul>
                       ) : null}
 
-                      {canPay || canSplit || canMoveItems ? (
-                        <div className="mt-3 flex flex-wrap gap-2">
+                      {canPay || canFiar || canFiarReparto || canSplit || canMoveItems || canDiscount || check.status === 'PAGADA' ? (
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
                           {canPay ? (
                             <Button
                               size="sm"
@@ -1333,40 +1853,83 @@ export function TableDetailPage(): React.JSX.Element {
                                 setPayMethod('EFECTIVO');
                                 setPayAmount(check.remaining);
                                 setPayReference('');
+                                setPayCashReceived('');
                                 setPayError(null);
+                                setBillingSelection(defaultBillingSelection('TICKET'));
                               }}
                             >
                               <Banknote className="h-3.5 w-3.5" aria-hidden="true" />
                               Cobrar
                             </Button>
                           ) : null}
-                          {canSplit ? (
+                          {canFiar ? (
                             <Button
                               variant="secondary"
                               size="sm"
                               onClick={() => {
-                                setSplitCheck(check);
-                                setSplitLabel('');
+                                setFiadoCheck(check);
+                                setFiadoNewCustomer(false);
+                                setFiadoCustomerId('');
+                                setFiadoDocType('DNI');
+                                setFiadoDocNumber('');
+                                setFiadoNewName('');
+                                setFiadoNewPhone('');
+                                setFiadoDueDate('');
+                                setFiadoNotes('');
+                                setFiadoError(null);
                               }}
                             >
-                              <SplitSquareHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                              Dividir
+                              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+                              Fiar
                             </Button>
                           ) : null}
-                          {canMoveItems ? (
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => {
-                                setMoveFromCheck(check);
-                                setMoveItemIds([]);
-                                setMoveTargetId('');
-                                setMoveError(null);
-                              }}
-                            >
-                              <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                              Mover ítems
-                            </Button>
+                          {canFiarReparto || canDiscount || canSplit || canMoveItems || check.status === 'PAGADA' ? (
+                            <MoreMenu label="Más acciones">
+                              {canFiarReparto ? (
+                                <MenuItem onClick={() => setSplitFiadoCheck(check)}>
+                                  <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                                  Fiar por comensal
+                                </MenuItem>
+                              ) : null}
+                              {check.status === 'PAGADA' ? (
+                                <MenuItem onClick={() => reprintCheckTicket(check)}>
+                                  <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                                  Reimprimir ticket
+                                </MenuItem>
+                              ) : null}
+                              {canDiscount ? (
+                                <MenuItem onClick={() => openDiscount(check)}>
+                                  <Percent className="h-3.5 w-3.5" aria-hidden="true" />
+                                  Descuento
+                                </MenuItem>
+                              ) : null}
+                              {canSplit ? (
+                                <MenuItem
+                                  onClick={() => {
+                                    setSplitCheck(check);
+                                    setSplitLabel('');
+                                    setSplitQuantities({});
+                                  }}
+                                >
+                                  <SplitSquareHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                                  Dividir cuenta
+                                </MenuItem>
+                              ) : null}
+                              {canMoveItems ? (
+                                <MenuItem
+                                  onClick={() => {
+                                    setMoveFromCheck(check);
+                                    setMoveItemIds([]);
+                                    setMoveQuantities({});
+                                    setMoveTargetId('');
+                                    setMoveError(null);
+                                  }}
+                                >
+                                  <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                                  Mover ?tems
+                                </MenuItem>
+                              ) : null}
+                            </MoreMenu>
                           ) : null}
                         </div>
                       ) : null}
@@ -1595,6 +2158,18 @@ export function TableDetailPage(): React.JSX.Element {
               </div>
             </div>
 
+            {Number(payAmount || 0) >= Number(payCheck.remaining) - 0.0001 ? (
+              <BillingFields
+                value={billingSelection}
+                onChange={setBillingSelection}
+                disabled={payMutation.isPending}
+              />
+            ) : (
+              <p className="rounded-xl border border-line bg-canvas/40 px-3 py-2 text-[11px] text-muted">
+                El comprobante electronico se puede emitir al cobrar el total de la cuenta.
+              </p>
+            )}
+
             <div className="rounded-xl border border-line bg-canvas/50 p-4">
               <div className="flex items-center justify-between text-xs text-muted">
                 <label htmlFor="pay-amount">Monto a cobrar</label>
@@ -1620,6 +2195,33 @@ export function TableDetailPage(): React.JSX.Element {
               </div>
             </div>
 
+            {payMethod === 'EFECTIVO' ? (
+              <Field label="Efectivo recibido (opcional)" htmlFor="pay-cash-received">
+                <Input
+                  id="pay-cash-received"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder={`Exacto S/ ${Number(payAmount || 0).toFixed(2)}`}
+                  value={payCashReceived}
+                  onChange={(event) => setPayCashReceived(event.target.value)}
+                />
+                {payCashReceived.trim() !== '' && Number.isFinite(Number(payCashReceived)) ? (
+                  Number(payCashReceived) >= Number(payAmount || 0) ? (
+                    <p className="text-[11px] font-semibold text-emerald-300">
+                      Vuelto: S/ {(Number(payCashReceived) - Number(payAmount || 0)).toFixed(2)}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] font-semibold text-amber-300">
+                      Falta S/ {(Number(payAmount || 0) - Number(payCashReceived)).toFixed(2)} para cubrir el cobro.
+                    </p>
+                  )
+                ) : (
+                  <p className="text-[11px] text-muted">Deja vacio si entrega el monto exacto.</p>
+                )}
+              </Field>
+            ) : null}
+
             <Field label="Referencia (opcional)" htmlFor="pay-reference">
               <Input
                 id="pay-reference"
@@ -1643,15 +2245,190 @@ export function TableDetailPage(): React.JSX.Element {
       </Dialog>
 
       <Dialog
-        open={splitCheck !== null}
+        open={discountCheck !== null}
         onOpenChange={(open) => {
-          if (!open) setSplitCheck(null);
+          if (!open && !discountMutation.isPending) {
+            setDiscountCheck(null);
+            setDiscountError(null);
+          }
         }}
-        title="Dividir cuenta"
-        description="Crea una cuenta vacía y luego mueve ítems."
+        title={discountCheck ? `Descuento - ${checkLabel(discountCheck)}` : 'Descuento'}
+        description="Descuento manual por producto, cantidad o cuenta."
+        wide
         footer={
           <>
-            <Button variant="secondary" onClick={() => setSplitCheck(null)}>
+            <Button
+              variant="secondary"
+              disabled={discountMutation.isPending}
+              onClick={() => {
+                setDiscountCheck(null);
+                setDiscountError(null);
+              }}
+            >
+              Cancelar
+            </Button>
+            <Button
+              loading={discountMutation.isPending}
+              onClick={() => discountMutation.mutate()}
+            >
+              Aplicar descuentos
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="rounded-xl border border-line bg-canvas/50 p-3.5">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted">
+              Descuento por cuenta
+            </p>
+            <div className="grid gap-2 sm:grid-cols-[180px_140px]">
+              <Select
+                aria-label="Tipo de descuento de cuenta"
+                value={discountCheckType}
+                onChange={(event) =>
+                  setDiscountCheckType(event.target.value as '' | 'PERCENT' | 'FIXED')
+                }
+              >
+                <option value="">Sin descuento</option>
+                <option value="PERCENT">Porcentaje (%)</option>
+                <option value="FIXED">Monto fijo (S/)</option>
+              </Select>
+              <Input
+                aria-label="Valor de descuento de cuenta"
+                type="number"
+                min="0"
+                step="0.01"
+                disabled={discountCheckType === ''}
+                placeholder={discountCheckType === 'PERCENT' ? '%' : 'S/'}
+                value={discountCheckValue}
+                onChange={(event) => setDiscountCheckValue(event.target.value)}
+              />
+            </div>
+            <p className="mt-1.5 text-[11px] text-muted">
+              Se reparte proporcionalmente entre las lineas activas de la cuenta.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+              Descuento por producto
+            </p>
+            {discountLines.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-xs text-muted">
+                La cuenta no tiene lineas activas.
+              </p>
+            ) : (
+              discountLines.map((line, index) => (
+                <div
+                  key={line.orderItemId}
+                  className="rounded-xl border border-line bg-canvas/50 p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-medium text-ink">{line.label}</p>
+                    <p className="font-mono text-xs text-muted">
+                      {formatQty(line.quantity)} x S/ {line.unitPrice}
+                    </p>
+                  </div>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-[150px_110px_110px]">
+                    <Select
+                      aria-label={`Tipo de descuento de ${line.label}`}
+                      value={line.type}
+                      onChange={(event) =>
+                        setDiscountLines((current) =>
+                          current.map((row, rowIndex) =>
+                            rowIndex === index
+                              ? {
+                                  ...row,
+                                  type: event.target.value as '' | 'PERCENT' | 'FIXED',
+                                }
+                              : row,
+                          ),
+                        )
+                      }
+                    >
+                      <option value="">Sin descuento</option>
+                      <option value="PERCENT">Porcentaje (%)</option>
+                      <option value="FIXED">Monto fijo (S/)</option>
+                    </Select>
+                    <Input
+                      aria-label={`Valor de descuento de ${line.label}`}
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      disabled={line.type === ''}
+                      placeholder={line.type === 'PERCENT' ? '%' : 'S/'}
+                      value={line.value}
+                      onChange={(event) =>
+                        setDiscountLines((current) =>
+                          current.map((row, rowIndex) =>
+                            rowIndex === index ? { ...row, value: event.target.value } : row,
+                          ),
+                        )
+                      }
+                    />
+                    <Input
+                      aria-label={`Cantidad con descuento de ${line.label}`}
+                      type="text"
+                      inputMode="decimal"
+                      disabled={line.type === ''}
+                      placeholder="Cantidad"
+                      value={line.discountQuantity}
+                      onChange={(event) =>
+                        setDiscountLines((current) =>
+                          current.map((row, rowIndex) =>
+                            rowIndex === index
+                              ? { ...row, discountQuantity: event.target.value }
+                              : row,
+                          ),
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <Field label="Motivo (opcional)" htmlFor="discount-reason">
+            <Input
+              id="discount-reason"
+              value={discountReason}
+              maxLength={200}
+              placeholder="Ej. Cliente frecuente o promocion"
+              onChange={(event) => setDiscountReason(event.target.value)}
+            />
+          </Field>
+          {discountError ? (
+            <p
+              role="alert"
+              className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+            >
+              {discountError}
+            </p>
+          ) : null}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={splitCheck !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSplitCheck(null);
+            setSplitQuantities({});
+          }
+        }}
+        title="Dividir cuenta"
+        description="Crea una cuenta nueva y pásale productos o cantidades parciales de esta cuenta."
+        wide
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setSplitCheck(null);
+                setSplitQuantities({});
+              }}
+            >
               Cancelar
             </Button>
             <Button loading={splitMutation.isPending} onClick={() => splitMutation.mutate()}>
@@ -1683,9 +2460,108 @@ export function TableDetailPage(): React.JSX.Element {
                 onChange={(event) => setSplitLabel(event.target.value)}
               />
             </Field>
+
+            {splitMovableItems.length === 0 ? (
+              <p className="text-sm text-muted">
+                Esta cuenta no tiene ítems. Se creará una cuenta vacía.
+              </p>
+            ) : (
+              <div>
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <p className="text-xs font-medium text-muted">
+                    Productos a mover (opcional)
+                  </p>
+                  {Object.keys(splitQuantities).length > 0 ? (
+                    <button
+                      type="button"
+                      className="text-xs font-semibold text-accent hover:underline"
+                      onClick={() => setSplitQuantities({})}
+                    >
+                      Quitar selección
+                    </button>
+                  ) : null}
+                </div>
+                <ul className="space-y-2">
+                  {splitMovableItems.map((item) => {
+                    const quantity = splitQuantities[item.id];
+                    const selected = quantity !== undefined;
+                    return (
+                      <li key={item.id}>
+                        <div
+                          className={cn(
+                            'flex flex-wrap items-start gap-3 rounded-xl border px-3.5 py-3 text-sm transition-colors',
+                            selected
+                              ? 'border-accent/60 bg-accent/[0.06]'
+                              : 'border-line bg-canvas/40 hover:bg-panel/50',
+                          )}
+                        >
+                          <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+                            <input
+                              type="checkbox"
+                              className="mt-1 h-4 w-4 accent-amber-500"
+                              checked={selected}
+                              aria-label={`Seleccionar ${item.product.name}`}
+                              onChange={(event) =>
+                                setSplitQuantities((current) => {
+                                  const next = { ...current };
+                                  if (event.target.checked) next[item.id] = item.quantity;
+                                  else delete next[item.id];
+                                  return next;
+                                })
+                              }
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-medium text-ink">
+                                  {item.product.name}{item.presentationName ? ` (${item.presentationName})` : ''} × {formatQty(item.quantity)}{item.saleChannel === 'PARA_LLEVAR' ? ' · Para llevar' : ''}
+                                </span>
+                                <span className="font-semibold tabular-nums text-ink">
+                                  S/ {item.lineTotal}
+                                </span>
+                              </span>
+                              <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+                                {ORDER_STATUS_LABEL[item.status]} · {formatTime(item.createdAt)}
+                                {item.notes ? ` · ${item.notes}` : ''}
+                              </span>
+                            </span>
+                          </label>
+                          {selected ? (
+                            <div className="flex items-center gap-2">
+                              <label
+                                className="text-xs text-muted"
+                                htmlFor={`split-qty-${item.id}`}
+                              >
+                                Cantidad
+                              </label>
+                              <QuantityInput
+                                id={`split-qty-${item.id}`}
+                                value={quantity}
+                                max={item.quantity}
+                                onChange={(value) =>
+                                  setSplitQuantities((current) => ({
+                                    ...current,
+                                    [item.id]: value,
+                                  }))
+                                }
+                                className="h-8 w-20"
+                              />
+                              <span className="text-xs text-muted">de {formatQty(item.quantity)}</span>
+                            </div>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
             <div className="flex gap-2.5 rounded-xl border border-sky-500/25 bg-sky-500/10 p-3 text-xs text-sky-200">
               <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Después podrás pasarle productos con «Mover ítems».</span>
+              <span>
+                Los productos elegidos se descuentan de la cuenta original y pasan a la nueva
+                cuenta; si no eliges ninguno, la cuenta nueva queda vacía.
+              </span>
             </div>
           </div>
         ) : null}
@@ -1694,7 +2570,10 @@ export function TableDetailPage(): React.JSX.Element {
       <Dialog
         open={moveFromCheck !== null}
         onOpenChange={(open) => {
-          if (!open) setMoveFromCheck(null);
+          if (!open) {
+            setMoveFromCheck(null);
+            setMoveQuantities({});
+          }
         }}
         title="Mover ítems"
         description={
@@ -1705,7 +2584,13 @@ export function TableDetailPage(): React.JSX.Element {
         wide
         footer={
           <>
-            <Button variant="secondary" onClick={() => setMoveFromCheck(null)}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setMoveFromCheck(null);
+                setMoveQuantities({});
+              }}
+            >
               Cancelar
             </Button>
             <Button
@@ -1761,43 +2646,80 @@ export function TableDetailPage(): React.JSX.Element {
               <ul className="space-y-2">
                 {movableItems.map((item) => {
                   const selected = moveItemIds.includes(item.id);
+                  const quantity = moveQuantities[item.id] ?? item.quantity;
                   return (
                     <li key={item.id}>
-                      <label
+                      <div
                         className={cn(
-                          'flex cursor-pointer items-start gap-3 rounded-xl border px-3.5 py-3 text-sm transition-colors',
+                          'flex flex-wrap items-start gap-3 rounded-xl border px-3.5 py-3 text-sm transition-colors',
                           selected
                             ? 'border-accent/60 bg-accent/[0.06]'
                             : 'border-line bg-canvas/40 hover:bg-panel/50',
                         )}
                       >
-                        <input
-                          type="checkbox"
-                          className="mt-1 h-4 w-4 accent-amber-500"
-                          checked={selected}
-                          onChange={(event) =>
-                            setMoveItemIds((current) =>
-                              event.target.checked
-                                ? [...current, item.id]
-                                : current.filter((id) => id !== item.id),
-                            )
-                          }
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-medium text-ink">
-                              {item.product.name} × {item.quantity}
+                        <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+                          <input
+                            type="checkbox"
+                            className="mt-1 h-4 w-4 accent-amber-500"
+                            checked={selected}
+                            aria-label={`Seleccionar ${item.product.name}`}
+                            onChange={(event) =>
+                              setMoveItemIds((current) => {
+                                if (event.target.checked) {
+                                  setMoveQuantities((quantities) => ({
+                                    ...quantities,
+                                    [item.id]: item.quantity,
+                                  }));
+                                  return [...current, item.id];
+                                }
+                                setMoveQuantities((quantities) => {
+                                  const next = { ...quantities };
+                                  delete next[item.id];
+                                  return next;
+                                });
+                                return current.filter((id) => id !== item.id);
+                              })
+                            }
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-medium text-ink">
+                                {item.product.name}{item.presentationName ? ` (${item.presentationName})` : ''} × {formatQty(item.quantity)}{item.saleChannel === 'PARA_LLEVAR' ? ' · Para llevar' : ''}
+                              </span>
+                              <span className="font-semibold tabular-nums text-ink">
+                                S/ {item.lineTotal}
+                              </span>
                             </span>
-                            <span className="font-semibold tabular-nums text-ink">
-                              S/ {item.lineTotal}
+                            <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+                              {ORDER_STATUS_LABEL[item.status]} · {formatTime(item.createdAt)}
+                              {item.notes ? ` · ${item.notes}` : ''}
                             </span>
                           </span>
-                          <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted">
-                            {ORDER_STATUS_LABEL[item.status]} · {formatTime(item.createdAt)}
-                            {item.notes ? ` · ${item.notes}` : ''}
-                          </span>
-                        </span>
-                      </label>
+                        </label>
+                        {selected ? (
+                          <div className="flex items-center gap-2">
+                            <label
+                              className="text-xs text-muted"
+                              htmlFor={`move-qty-${item.id}`}
+                            >
+                              Cantidad
+                            </label>
+                            <QuantityInput
+                              id={`move-qty-${item.id}`}
+                              value={quantity}
+                              max={item.quantity}
+                              onChange={(value) =>
+                                setMoveQuantities((quantities) => ({
+                                  ...quantities,
+                                  [item.id]: value,
+                                }))
+                              }
+                              className="h-8 w-20"
+                            />
+                            <span className="text-xs text-muted">de {formatQty(item.quantity)}</span>
+                          </div>
+                        ) : null}
+                      </div>
                     </li>
                   );
                 })}
@@ -1814,6 +2736,178 @@ export function TableDetailPage(): React.JSX.Element {
             </p>
           ) : null}
         </div>
+      </Dialog>
+
+      <Dialog
+        open={fiadoCheck !== null}
+        onOpenChange={(open) => {
+          if (!fiadoMutation.isPending && !open) {
+            setFiadoCheck(null);
+            setFiadoError(null);
+          }
+        }}
+        title={fiadoCheck ? `Fiar ${checkLabel(fiadoCheck)}` : 'Fiar cuenta'}
+        description="La mesa se libera y la deuda queda a nombre del cliente."
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={fiadoMutation.isPending}
+              onClick={() => {
+                setFiadoCheck(null);
+                setFiadoError(null);
+              }}
+            >
+              Cancelar
+            </Button>
+            <Button loading={fiadoMutation.isPending} onClick={() => fiadoMutation.mutate()}>
+              <Wallet className="h-4 w-4" aria-hidden="true" />
+              Fiar cuenta
+            </Button>
+          </>
+        }
+      >
+        {fiadoCheck ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-2 rounded-xl border border-line bg-canvas/50 p-3">
+              <div>
+                <p className="text-[11px] uppercase tracking-wide text-muted">Total</p>
+                <p className="font-mono mt-0.5 text-sm font-semibold">S/ {fiadoCheck.total}</p>
+              </div>
+              <div>
+                <p className="text-[11px] uppercase tracking-wide text-muted">Pagado</p>
+                <p className="font-mono mt-0.5 text-sm font-semibold">S/ {fiadoCheck.paidAmount}</p>
+              </div>
+              <div>
+                <p className="text-[11px] uppercase tracking-wide text-muted">A fiar</p>
+                <p className="font-mono mt-0.5 text-sm font-semibold text-amber-300">
+                  S/ {fiadoCheck.remaining}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-pressed={!fiadoNewCustomer}
+                onClick={() => setFiadoNewCustomer(false)}
+                className={cn(
+                  'rounded-xl border px-3 py-2.5 text-sm font-semibold transition-colors',
+                  !fiadoNewCustomer
+                    ? 'border-accent bg-accent/[0.08] text-ink'
+                    : 'border-line bg-canvas/40 text-muted hover:bg-panel/50 hover:text-ink',
+                )}
+              >
+                Cliente registrado
+              </button>
+              <button
+                type="button"
+                aria-pressed={fiadoNewCustomer}
+                onClick={() => setFiadoNewCustomer(true)}
+                className={cn(
+                  'rounded-xl border px-3 py-2.5 text-sm font-semibold transition-colors',
+                  fiadoNewCustomer
+                    ? 'border-accent bg-accent/[0.08] text-ink'
+                    : 'border-line bg-canvas/40 text-muted hover:bg-panel/50 hover:text-ink',
+                )}
+              >
+                Cliente nuevo
+              </button>
+            </div>
+            {fiadoNewCustomer ? (
+              <div className="space-y-3 rounded-xl border border-line bg-canvas/40 p-3">
+                <div className="grid gap-3 sm:grid-cols-[140px_minmax(0,1fr)]">
+                  <Field label="Documento" htmlFor="fiado-new-doc-type">
+                    <Select
+                      id="fiado-new-doc-type"
+                      value={fiadoDocType}
+                      onChange={(event) => setFiadoDocType(event.target.value as DocumentType)}
+                    >
+                      <option value="DNI">DNI</option>
+                      <option value="RUC">RUC</option>
+                      <option value="CE">CE</option>
+                      <option value="PASAPORTE">Pasaporte</option>
+                    </Select>
+                  </Field>
+                  <Field label="Numero de documento" htmlFor="fiado-new-doc-number">
+                    <Input
+                      id="fiado-new-doc-number"
+                      value={fiadoDocNumber}
+                      maxLength={20}
+                      placeholder="Ej. 45678901"
+                      onChange={(event) => setFiadoDocNumber(event.target.value)}
+                    />
+                  </Field>
+                </div>
+                <Field label="Nombre o razon social" htmlFor="fiado-new-name">
+                  <Input
+                    id="fiado-new-name"
+                    value={fiadoNewName}
+                    maxLength={120}
+                    placeholder="Ej. Maria Perez"
+                    onChange={(event) => setFiadoNewName(event.target.value)}
+                  />
+                </Field>
+                <Field label="Telefono (opcional)" htmlFor="fiado-new-phone">
+                  <Input
+                    id="fiado-new-phone"
+                    value={fiadoNewPhone}
+                    maxLength={30}
+                    placeholder="Ej. 999888777"
+                    onChange={(event) => setFiadoNewPhone(event.target.value)}
+                  />
+                </Field>
+                <p className="text-[11px] text-muted">
+                  Si el documento ya existe, se usara el cliente registrado.
+                </p>
+              </div>
+            ) : (
+            <Field label="Cliente" htmlFor="fiado-customer">
+              <Combobox
+                id="fiado-customer"
+                value={fiadoCustomerId}
+                onChange={setFiadoCustomerId}
+                options={customerOptions}
+                placeholder="Selecciona el cliente..."
+                searchPlaceholder="Buscar por nombre, documento o teléfono..."
+                emptyMessage="Sin clientes"
+                loading={customersQuery.isLoading}
+                aria-label="Cliente para fiado"
+              />
+            </Field>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Vencimiento (opcional)" htmlFor="fiado-due-date">
+                <DatePicker
+                  id="fiado-due-date"
+                  value={fiadoDueDate}
+                  onChange={(event) => setFiadoDueDate(event.target.value)}
+                  placeholder="Sin vencimiento"
+                />
+              </Field>
+              <Field label="Nota (opcional)" htmlFor="fiado-notes">
+                <Input
+                  id="fiado-notes"
+                  value={fiadoNotes}
+                  maxLength={200}
+                  placeholder="Ej. Paga el viernes"
+                  onChange={(event) => setFiadoNotes(event.target.value)}
+                />
+              </Field>
+            </div>
+            <p className="rounded-xl border border-line bg-canvas/40 px-3 py-2 text-[11px] text-muted">
+              Fiar no registra ingreso en caja. El abono posterior se cobra desde Deudas y sí entra a
+              la caja abierta.
+            </p>
+            {fiadoError ? (
+              <p
+                role="alert"
+                className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200"
+              >
+                {fiadoError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </Dialog>
 
       <Dialog
@@ -1888,6 +2982,22 @@ export function TableDetailPage(): React.JSX.Element {
           </Field>
         </div>
       </Dialog>
+
+      {splitFiadoCheck && session ? (
+        <SplitFiadoDialog
+          key={splitFiadoCheck.id}
+          check={splitFiadoCheck}
+          items={session.orderItems}
+          guests={session.guests}
+          onClose={() => setSplitFiadoCheck(null)}
+          onDone={() => {
+            setSplitFiadoCheck(null);
+            refreshAll();
+            void queryClient.invalidateQueries({ queryKey: ['fiados'] });
+            void queryClient.invalidateQueries({ queryKey: ['clientes'] });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

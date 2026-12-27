@@ -27,8 +27,8 @@ motivo. Las excepciones van en la tabla `Exceptions` con dueño y fecha de expir
   `apps/api/src/**/*.controller.ts` debe tener `@RequirePermissions(PERMISSIONS...)` a nivel de
   método o clase (o `@RequireAnyPermissions` para bandejas compartidas). Excepciones
   documentadas: `GET /api/health`, `POST /api/auth/login` y `POST /api/auth/refresh`
-  (`@Public()`), y `POST /api/auth/logout` + `GET /api/auth/me` (solo requieren JWT del personal,
-  sin permiso específico). Los endpoints públicos de la app del cliente (`/api/publico/*`, Fase 7)
+  (`@Public()`), `POST /api/auth/logout`, `GET /api/auth/me` y el perfil propio
+  `PATCH /api/auth/me` + `POST/DELETE /api/auth/me/avatar` (solo requieren JWT del personal, sin permiso específico; EX-03). Los endpoints públicos de la app del cliente (`/api/publico/*`, Fase 7)
   son `@Public()` y usan `GuestAuthGuard` con JWT temporal de sesión de mesa cuando corresponde
   (ver tabla de excepciones). Los controladores usan `PERMISSIONS` de `@vintia/shared`, no claves
   sueltas.
@@ -95,6 +95,7 @@ Decisiones de umbral (por qué estos números):
 |----|------|------|--------|-------|---------|
 | EX-01 | Sin `@RequirePermissions` (público) | `apps/api/src/public/public.controller.ts` (`/api/publico/*`) | App del cliente por QR sin login del personal; usa `@Public()` + `GuestAuthGuard` y rate limiting | Arquitectura Vintia | 2027-06-30 (revisar en Fase 8) |
 | EX-02 | Sin `@RequirePermissions` (solo JWT del personal) | `apps/api/src/guides/guides.controller.ts` (`GET/PUT /api/guias/progreso`) | Cada empleado guarda su propio progreso de guías; el servicio filtra por `actor.id` y la escritura es `@Idempotent()` | Arquitectura Vintia | 2027-06-30 |
+| EX-03 | Sin `@RequirePermissions` (solo JWT del personal) | `apps/api/src/auth/auth.controller.ts` (`PATCH /api/auth/me`, `POST/DELETE /api/auth/me/avatar`) | Cualquier usuario autenticado edita su propio nombre/correo y foto; los endpoints operan solo sobre `actor.id`, son `@Idempotent()` y auditan el cambio | Arquitectura Vintia | 2027-06-30 |
 
 ## Reglas de negocio que complementan el piso
 

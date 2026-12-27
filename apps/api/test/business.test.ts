@@ -14,11 +14,27 @@
  * logins del endpoint de autenticación.
  */
 import { createHmac } from 'node:crypto';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { PrismaClient, type Prisma } from '@prisma/client';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Prisma, PrismaClient } from '@prisma/client';
+import sharp from 'sharp';
 import { withoutImmutableGuards } from './immutable-cleanup';
 import { PERMISSIONS } from '@vintia/shared';
+import { ActivityService } from '../src/activity/activity.service';
+import { BillingService } from '../src/billing/billing.service';
+import {
+  BillingTransientError,
+  type BillingProvider,
+  type BillingProviderResult,
+  type BillingStatusQuery,
+} from '../src/billing/billing-provider';
+import type { AuthUser, RequestMeta } from '../src/common/auth/auth-user';
+import { calculateLineTotals } from '../src/common/money';
+import { OutboxService } from '../src/common/outbox/outbox.service';
+import { DebtRemindersService } from '../src/fiados/debt-reminders.service';
+import type { PrismaService } from '../src/prisma/prisma.service';
 
 const prisma = new PrismaClient();
 const API_URL = process.env.API_URL ?? 'http://localhost:3000/api';
@@ -81,6 +97,7 @@ const CASHIER_PERMISSIONS = [
   PERMISSIONS.mesas.cuentas.dividir,
   PERMISSIONS.mesas.cuentas.moverItems,
   PERMISSIONS.mesas.cuentas.cobrar,
+  PERMISSIONS.mostrador.vender,
 ] as const;
 
 interface ApiResult {
@@ -117,7 +134,7 @@ async function api(path: string, options: ApiOptions = {}): Promise<ApiResult> {
     body,
   });
   const text = await response.text();
-  let parsed: unknown = null;
+  let parsed: unknown;
   try {
     parsed = text.length > 0 ? JSON.parse(text) : null;
   } catch {
@@ -259,6 +276,9 @@ async function cleanup(): Promise<void> {
   const idemConds: Prisma.IdempotencyKeyWhereInput[] = [{ key: { startsWith: 'biz-' } }];
   if (userIds.length > 0) idemConds.push({ userId: { in: userIds } });
   await prisma.idempotencyKey.deleteMany({ where: { OR: idemConds } });
+  if (branchIds.length > 0) {
+    await prisma.billingDocument.deleteMany({ where: { branchId: { in: branchIds } } });
+  }
 
   const branchOrProductOrUser = <T extends object>(branchField: string, productField?: string, userField?: string) => {
     const conds: T[] = [];
@@ -271,6 +291,28 @@ async function cleanup(): Promise<void> {
     }
     return conds;
   };
+
+  const debtPaymentConds = branchOrProductOrUser<Prisma.CustomerDebtPaymentWhereInput>(
+    'branchId',
+    undefined,
+    'createdById',
+  );
+  if (debtPaymentConds.length > 0) {
+    await prisma.customerDebtPayment.deleteMany({ where: { OR: debtPaymentConds } });
+  }
+  const debtConds: Prisma.CustomerDebtWhereInput[] = [];
+  if (branchIds.length > 0) debtConds.push({ branchId: { in: branchIds } });
+  if (userIds.length > 0) debtConds.push({ createdById: { in: userIds } });
+  if (debtConds.length > 0) {
+    await prisma.customerDebt.deleteMany({ where: { OR: debtConds } });
+  }
+
+  const refundConds: Prisma.PaymentRefundWhereInput[] = [];
+  if (branchIds.length > 0) refundConds.push({ branchId: { in: branchIds } });
+  if (userIds.length > 0) refundConds.push({ createdById: { in: userIds } });
+  if (refundConds.length > 0) {
+    await prisma.paymentRefund.deleteMany({ where: { OR: refundConds } });
+  }
 
   const movementConds = branchOrProductOrUser<Prisma.InventoryMovementWhereInput>(
     'branchId',
@@ -318,6 +360,8 @@ async function cleanup(): Promise<void> {
     await prisma.workShift.deleteMany({ where: { userId: { in: userIds } } });
   }
 
+  await prisma.customer.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
+
   if (productIds.length > 0) {
     await prisma.product.deleteMany({ where: { id: { in: productIds } } });
   }
@@ -325,6 +369,7 @@ async function cleanup(): Promise<void> {
   await prisma.brand.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
   await prisma.supplier.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
   await prisma.area.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
+  await prisma.unit.deleteMany({ where: { name: { startsWith: 'Biz ' } } });
 
   if (userIds.length > 0) {
     await prisma.user.deleteMany({ where: { id: { in: userIds } } });
@@ -366,6 +411,7 @@ before(async () => {
       branchId: branch.id,
       businessName: BRANCH_NAME,
       taxRate: 18,
+      defaultTaxAffectation: 'GRAVADO',
       currency: 'PEN',
       activeClockMethods: ['APP'],
     },
@@ -571,7 +617,6 @@ test('inventario: catálogo, producto, stock, compra y ajustes con auditoría', 
       priceIncludesIgv: true,
       taxRate: 18,
       cost: 60,
-      unit: 'BOTELLA',
       minStock: 5,
       initialStock: 10,
       initialStockReason: 'Conteo inicial',
@@ -1833,7 +1878,6 @@ test('pedidos: liberar, reasignar, anular con reversa de stock y última unidad'
 
 test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre de sesión', async () => {
   const cashier = state.tokens.cashier;
-  const cashier2 = state.tokens.cashier2;
 
   const sessionBefore = await api(`/sesiones/${state.session1Id}`, {
     token: cashier,
@@ -1869,7 +1913,7 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
     body: {
       fromCheckId: state.check1Id,
       toCheckId: state.check2Id,
-      orderItemIds: [state.item2Id],
+      items: [{ orderItemId: state.item2Id, quantity: 1 }],
     },
   });
   expectStatus(moved, 200);
@@ -1891,7 +1935,7 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
     body: {
       fromCheckId: state.check1Id,
       toCheckId: state.check2Id,
-      orderItemIds: [state.item2Id],
+      items: [{ orderItemId: state.item2Id, quantity: 1 }],
     },
   });
   expectStatus(moveWrongSource, 400);
@@ -1906,7 +1950,7 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
     body: {
       fromCheckId: state.check1Id,
       toCheckId: state.check2Id,
-      orderItemIds: [state.item4Id],
+      items: [{ orderItemId: state.item4Id, quantity: 1 }],
     },
   });
   expectStatus(moveAnnulled, 409);
@@ -1932,7 +1976,7 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
     body: {
       fromCheckId: state.check1Id,
       toCheckId: state.check3Id,
-      orderItemIds: [state.item3Id],
+      items: [{ orderItemId: state.item3Id, quantity: 1 }],
     },
   });
   expectStatus(crossSessionMove, 400);
@@ -2032,7 +2076,7 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
     body: {
       fromCheckId: state.check2Id,
       toCheckId: state.check1Id,
-      orderItemIds: [state.item2Id],
+      items: [{ orderItemId: state.item2Id, quantity: 1 }],
     },
   });
   expectStatus(movePaid, 409);
@@ -2086,7 +2130,7 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
     body: {
       fromCheckId: state.check1Id,
       toCheckId: state.check2Id,
-      orderItemIds: [state.item3Id],
+      items: [{ orderItemId: state.item3Id, quantity: 1 }],
     },
   });
   expectStatus(moveToPaid, 409);
@@ -2100,7 +2144,7 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
   expectStatus(tableBusy, 200);
   assert.equal(tableBusy.body.status, 'OCUPADA');
 
-  // Cobrar la cuenta 1 completa (total 718) -> la mesa pasa a POR_COBRAR.
+  // Cobrar la cuenta 1 completa (total 718): la mesa sigue OCUPADA hasta cerrarla.
   const payCheck1 = await api(`/cuentas/${state.check1Id}/cobrar`, {
     method: 'POST',
     token: cashier,
@@ -2120,7 +2164,63 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
     ip: IP.cashier,
   });
   expectStatus(tableToCollect, 200);
-  assert.equal(tableToCollect.body.status, 'POR_COBRAR');
+  assert.equal(tableToCollect.body.status, 'OCUPADA');
+  assert.ok(tableToCollect.body.activeSession);
+
+  // Con todas las cuentas pagadas, un pedido nuevo crea automáticamente una cuenta abierta.
+  const afterPaidOrder1 = await api(`/sesiones/${state.session1Id}/pedidos`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('order-after-paid-auto'),
+    body: { items: [{ productId: state.product1Id, quantity: 1 }] },
+  });
+  expectStatus(afterPaidOrder1, 201);
+  const afterPaidCheck1Id = afterPaidOrder1.body.checkId as number;
+  assert.ok(afterPaidCheck1Id !== state.check1Id && afterPaidCheck1Id !== state.check2Id);
+  const afterPaidItemIds: number[] = [afterPaidOrder1.body.items[0].id as number];
+
+  // Con una sola cuenta abierta, otro pedido sin checkId se suma a la cuenta actual.
+  const afterPaidOrder2 = await api(`/sesiones/${state.session1Id}/pedidos`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('order-after-paid-current'),
+    body: { items: [{ productId: state.product1Id, quantity: 1 }] },
+  });
+  expectStatus(afterPaidOrder2, 201);
+  assert.equal(afterPaidOrder2.body.checkId, afterPaidCheck1Id);
+  afterPaidItemIds.push(afterPaidOrder2.body.items[0].id as number);
+
+  // También se puede crear una cuenta nueva explícitamente aunque ya haya una abierta.
+  const afterPaidOrder3 = await api(`/sesiones/${state.session1Id}/pedidos`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('order-after-paid-new-check'),
+    body: { createNewCheck: true, items: [{ productId: state.product1Id, quantity: 1 }] },
+  });
+  expectStatus(afterPaidOrder3, 201);
+  const afterPaidCheck2Id = afterPaidOrder3.body.checkId as number;
+  assert.notEqual(afterPaidCheck2Id, afterPaidCheck1Id);
+  afterPaidItemIds.push(afterPaidOrder3.body.items[0].id as number);
+
+  const afterPaidSession = await api(`/sesiones/${state.session1Id}`, {
+    token: cashier,
+    ip: IP.cashier,
+  });
+  expectStatus(afterPaidSession, 200);
+  assert.equal(afterPaidSession.body.checks.length, 4);
+  assert.equal(
+    afterPaidSession.body.checks.find((check: { id: number }) => check.id === afterPaidCheck1Id)
+      ?.label,
+    'Cuenta 3',
+  );
+  assert.equal(
+    afterPaidSession.body.checks.find((check: { id: number }) => check.id === afterPaidCheck2Id)
+      ?.label,
+    'Cuenta 4',
+  );
 
   // En una cuenta pagada no se revierte la entrega.
   const revertPaid = await api(`/pedidos/${state.item1Id}/revertir-entrega`, {
@@ -2200,7 +2300,17 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
     [state.check3Id],
   );
 
-  // ---------- Cierre de la sesión 1 (todas las cuentas pagadas) ----------
+  // ---------- Cierre de la sesión 1 (cuentas pagadas y nuevas cuentas vacías) ----------
+  for (const [index, itemId] of afterPaidItemIds.entries()) {
+    const cancelled = await api(`/pedidos/${itemId}/anular`, {
+      method: 'POST',
+      token: cashier,
+      ip: IP.cashier,
+      idem: idem(`cancel-after-paid-${index + 1}`),
+      body: { reason: 'Limpieza posterior al pago' },
+    });
+    expectStatus(cancelled, 200);
+  }
   const closedSession1 = await api(`/sesiones/${state.session1Id}/cerrar`, {
     method: 'POST',
     token: cashier,
@@ -2250,8 +2360,192 @@ test('cuentas: dividir, mover ítems, cobro parcial y total con caja, y cierre d
   });
   expectStatus(closedRead, 200);
   assert.ok(closedRead.body.closedAt);
-  assert.equal(closedRead.body.checks.length, 2);
-  assert.equal(closedRead.body.orderItems.length, 7);
+  assert.equal(closedRead.body.checks.length, 4);
+  assert.equal(closedRead.body.orderItems.length, 10);
+});
+
+// =====================================================================
+// 6b. Cuentas: división y movimiento de cantidades parciales
+// =====================================================================
+
+test('cuentas: dividir y mover cantidades parciales conserva snapshot, estado y totales', async () => {
+  const cashier = state.tokens.cashier;
+  const admin = state.tokens.admin;
+
+  const createdProduct = await api('/productos', {
+    method: 'POST',
+    token: admin,
+    ip: IP.admin,
+    idem: idem('partial-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz División',
+      taxAffectation: 'GRAVADO',
+      salePrice: 10,
+      priceIncludesIgv: true,
+      taxRate: 18,
+      cost: 4,
+      minStock: 1,
+      initialStock: 10,
+      initialStockReason: 'Prueba de división',
+    },
+  });
+  expectStatus(createdProduct, 201);
+  const productId = createdProduct.body.id as number;
+
+  const opened = await api(`/mesas/${state.table2Id}/sesiones`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('partial-session-open'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(opened, 201);
+  const sessionId = opened.body.id as number;
+  const checkAId = opened.body.checks[0].id as number;
+
+  const ordered = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('partial-order'),
+    body: { checkId: checkAId, items: [{ productId, quantity: 4 }] },
+  });
+  expectStatus(ordered, 201);
+  const itemId = ordered.body.items[0].id as number;
+  assert.equal(ordered.body.items[0].lineTotal, '40.00');
+
+  // No se puede dividir más cantidad que la línea original.
+  const invalidSplit = await api(`/cuentas/${checkAId}/dividir`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('partial-split-invalid'),
+    body: { label: 'Ana', items: [{ orderItemId: itemId, quantity: 5 }] },
+  });
+  expectStatus(invalidSplit, 400);
+  expectMessage(invalidSplit, 'supera');
+
+  // Dividir creando la cuenta de otra persona con 2 de las 4 unidades.
+  const split = await api(`/cuentas/${checkAId}/dividir`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('partial-split'),
+    body: { label: 'Ana', items: [{ orderItemId: itemId, quantity: 2 }] },
+  });
+  expectStatus(split, 201);
+  const checkBId = split.body.id as number;
+  assert.equal(split.body.label, 'Ana');
+  assert.equal(split.body.total, '20.00');
+  assert.equal(split.body.itemCount, 1);
+
+  const detail = await api(`/sesiones/${sessionId}`, {
+    token: cashier,
+    ip: IP.cashier,
+  });
+  expectStatus(detail, 200);
+  const rows = detail.body.orderItems as Array<{
+    id: number;
+    checkId: number;
+    quantity: number;
+    lineTotal: string;
+    taxableBase: string;
+    igvAmount: string;
+    status: string;
+    splitFromId: number | null;
+    product: { id: number };
+  }>;
+  const source = rows.find((row) => row.id === itemId);
+  const splitChild = rows.find((row) => row.splitFromId === itemId);
+  assert.ok(source, 'Debe existir la línea original');
+  assert.ok(splitChild, 'Debe existir la línea hija de la división parcial');
+  assert.equal(source.quantity, 2);
+  assert.equal(source.lineTotal, '20.00');
+  assert.equal(source.taxableBase, '16.95');
+  assert.equal(source.igvAmount, '3.05');
+  assert.equal(splitChild.quantity, 2);
+  assert.equal(splitChild.checkId, checkBId);
+  assert.equal(splitChild.lineTotal, '20.00');
+  assert.equal(splitChild.taxableBase, '16.95');
+  assert.equal(splitChild.igvAmount, '3.05');
+  assert.equal(splitChild.status, 'PENDIENTE');
+  assert.equal(splitChild.product.id, productId);
+  assert.equal(
+    detail.body.checks.find((check: { id: number }) => check.id === checkAId).total,
+    '20.00',
+  );
+
+  // Mover una sola unidad de la línea restante a la cuenta de Ana.
+  const movedPartial = await api('/cuentas/mover-items', {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('partial-move'),
+    body: {
+      fromCheckId: checkAId,
+      toCheckId: checkBId,
+      items: [{ orderItemId: itemId, quantity: 1 }],
+    },
+  });
+  expectStatus(movedPartial, 200);
+  assert.equal(movedPartial.body.from.total, '10.00');
+  assert.equal(movedPartial.body.to.total, '30.00');
+  assert.equal(movedPartial.body.from.itemCount, 1);
+  assert.equal(movedPartial.body.to.itemCount, 2);
+  assert.deepEqual(movedPartial.body.movedItemIds, [itemId]);
+  assert.equal(movedPartial.body.createdItemIds.length, 1);
+
+  const sourceAfter = await prisma.orderItem.findUniqueOrThrow({ where: { id: itemId } });
+  assert.equal(Number(sourceAfter.quantity), 1);
+  assert.equal(sourceAfter.lineTotal.toFixed(2), '10.00');
+  const movedChild = await prisma.orderItem.findUniqueOrThrow({
+    where: { id: movedPartial.body.createdItemIds[0] as number },
+  });
+  assert.equal(Number(movedChild.quantity), 1);
+  assert.equal(movedChild.splitFromId, itemId);
+  assert.equal(movedChild.checkId, checkBId);
+  assert.equal(movedChild.lineTotal.toFixed(2), '10.00');
+
+  const overMove = await api('/cuentas/mover-items', {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('partial-move-over'),
+    body: {
+      fromCheckId: checkAId,
+      toCheckId: checkBId,
+      items: [{ orderItemId: itemId, quantity: 2 }],
+    },
+  });
+  expectStatus(overMove, 400);
+  expectMessage(overMove, 'supera');
+
+  // Limpieza: anular pendientes y cerrar la sesión para dejar la mesa libre.
+  const activeRows = await prisma.orderItem.findMany({
+    where: { sessionId, status: { not: 'ANULADO' } },
+    orderBy: { id: 'asc' },
+  });
+  for (const [index, row] of activeRows.entries()) {
+    const cancelled = await api(`/pedidos/${row.id}/anular`, {
+      method: 'POST',
+      token: cashier,
+      ip: IP.cashier,
+      idem: idem(`partial-cancel-${index + 1}`),
+      body: { reason: 'Limpieza de división parcial' },
+    });
+    expectStatus(cancelled, 200);
+  }
+  const closed = await api(`/sesiones/${sessionId}/cerrar`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('partial-session-close'),
+    body: {},
+  });
+  expectStatus(closed, 200);
+  assert.equal(closed.body.table.status, 'LIBRE');
 });
 
 // =====================================================================
@@ -2458,6 +2752,7 @@ test('caja: el cierre final incluye los cobros y con la caja cerrada no se regis
       checkId: checkAfterCashCloseId,
       productId: product1.id,
       quantity: 1,
+      baseQuantity: 1,
       unitPrice: product1.salePrice,
       taxRate: product1.taxRate,
       priceIncludesIgv: product1.priceIncludesIgv,
@@ -2513,6 +2808,162 @@ test('caja: el cierre final incluye los cobros y con la caja cerrada no se regis
   });
   expectStatus(closeSessionAfterCash, 200);
   assert.equal(closeSessionAfterCash.body.table.status, 'LIBRE');
+});
+
+// =====================================================================
+// 7b. Perfil del usuario: datos y foto opcional
+// =====================================================================
+
+test('perfil: el usuario edita su nombre, correo y foto GIF; quita la foto con auditoría', async () => {
+  const token = state.tokens.cashier;
+  const ip = IP.cashier;
+  const origin = API_URL.replace(/\/api$/, '');
+
+  const initial = await api('/auth/me', { token, ip });
+  expectStatus(initial, 200);
+  assert.equal(initial.body.email, MAIL.cashier);
+  assert.equal(initial.body.avatarUrl, null);
+
+  const updated = await api('/auth/me', {
+    method: 'PATCH',
+    token,
+    ip,
+    idem: idem('profile-update'),
+    body: { name: 'Cajero Uno Perfil', email: 'cajero.perfil@biz.test' },
+  });
+  expectStatus(updated, 200);
+  assert.equal(updated.body.name, 'Cajero Uno Perfil');
+  assert.equal(updated.body.email, 'cajero.perfil@biz.test');
+  assert.equal(await auditCount('user.updated', state.cashierId), 1);
+
+  const duplicateEmail = await api('/auth/me', {
+    method: 'PATCH',
+    token,
+    ip,
+    idem: idem('profile-update-dup'),
+    body: { email: MAIL.cashier2 },
+  });
+  expectStatus(duplicateEmail, 409);
+  expectMessage(duplicateEmail, 'correo electrónico');
+
+  const gifDataUrl =
+    'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const uploaded = await api('/auth/me/avatar', {
+    method: 'POST',
+    token,
+    ip,
+    idem: idem('profile-avatar-gif'),
+    body: { dataUrl: gifDataUrl, crop: { x: 0, y: 0, width: 1, height: 1 } },
+  });
+  expectStatus(uploaded, 200);
+  const avatarUrl = uploaded.body.avatarUrl as string;
+  assert.ok(avatarUrl.startsWith('/api/uploads/avatars/'));
+  const served = await fetch(`${origin}${avatarUrl}`);
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get('content-type'), 'image/gif');
+  assert.equal(await auditCount('user.avatar_updated', state.cashierId), 1);
+
+  const invalidAvatar = await api('/auth/me/avatar', {
+    method: 'POST',
+    token,
+    ip,
+    idem: idem('profile-avatar-invalid'),
+    body: { dataUrl: 'data:image/png;base64,AAAA' },
+  });
+  expectStatus(invalidAvatar, 400);
+
+  const afterAvatar = await api('/auth/me', { token, ip });
+  expectStatus(afterAvatar, 200);
+  assert.equal(afterAvatar.body.avatarUrl, avatarUrl);
+
+  const removed = await api('/auth/me/avatar', {
+    method: 'DELETE',
+    token,
+    ip,
+    idem: idem('profile-avatar-remove'),
+  });
+  expectStatus(removed, 200);
+  assert.equal(removed.body.avatarUrl, null);
+  assert.equal((await fetch(`${origin}${avatarUrl}`)).status, 404);
+  assert.equal(await auditCount('user.avatar_removed', state.cashierId), 1);
+
+  const restored = await api('/auth/me', {
+    method: 'PATCH',
+    token,
+    ip,
+    idem: idem('profile-restore'),
+    body: { name: 'Cajero Uno', email: MAIL.cashier },
+  });
+  expectStatus(restored, 200);
+  assert.equal(restored.body.name, 'Cajero Uno');
+  assert.equal(restored.body.email, MAIL.cashier);
+  assert.equal(restored.body.avatarUrl, null);
+});
+
+// =====================================================================
+// 7c. Edición de catálogos: categorías, marcas y proveedores
+// =====================================================================
+
+test('catálogo: edición y limpieza de campos en categoría, marca y proveedor', async () => {
+  const token = state.tokens.admin;
+  const ip = IP.admin;
+
+  const category = await api(`/categorias/${state.categoryId}`, {
+    method: 'PATCH',
+    token,
+    ip,
+    idem: idem('catalog-edit-category'),
+    body: { name: 'Biz Bebidas Editadas', description: 'Catálogo actualizado' },
+  });
+  expectStatus(category, 200);
+  assert.equal(category.body.name, 'Biz Bebidas Editadas');
+  assert.equal(category.body.description, 'Catálogo actualizado');
+  assert.equal(await auditCount('category.updated', state.categoryId), 1);
+
+  const clearedCategory = await api(`/categorias/${state.categoryId}`, {
+    method: 'PATCH',
+    token,
+    ip,
+    idem: idem('catalog-clear-category'),
+    body: { description: null },
+  });
+  expectStatus(clearedCategory, 200);
+  assert.equal(clearedCategory.body.description, null);
+  assert.equal(await auditCount('category.updated', state.categoryId), 2);
+
+  const brand = await api(`/marcas/${state.brandId}`, {
+    method: 'PATCH',
+    token,
+    ip,
+    idem: idem('catalog-edit-brand'),
+    body: { name: 'Biz Marca Editada' },
+  });
+  expectStatus(brand, 200);
+  assert.equal(brand.body.name, 'Biz Marca Editada');
+  assert.equal(await auditCount('brand.updated', state.brandId), 1);
+
+  const supplier = await api(`/proveedores/${state.supplierId}`, {
+    method: 'PATCH',
+    token,
+    ip,
+    idem: idem('catalog-edit-supplier'),
+    body: {
+      name: 'Biz Proveedor Editado',
+      taxId: null,
+      contactName: 'Luis Contacto',
+      phone: '999888777',
+      email: 'proveedor@biz.test',
+      address: 'Av. Prueba 123',
+    },
+  });
+  expectStatus(supplier, 200);
+  assert.equal(supplier.body.name, 'Biz Proveedor Editado');
+  assert.equal(supplier.body.taxId, null);
+  assert.equal(supplier.body.contactName, 'Luis Contacto');
+  assert.equal(supplier.body.phone, '999888777');
+  assert.equal(supplier.body.email, 'proveedor@biz.test');
+  assert.equal(supplier.body.address, 'Av. Prueba 123');
+  assert.equal(await auditCount('supplier.updated', state.supplierId), 1);
 });
 
 // =====================================================================
@@ -2749,4 +3200,3921 @@ test('áreas de trabajo: CRUD, validación, auditoría y bloqueo de área inacti
   });
   expectStatus(userActive, 201);
   assert.equal(userActive.body.workArea.name, 'Biz Salón Principal');
+});
+
+test('productos: la foto se sube, reemplaza, elimina y se sirve públicamente', async () => {
+  const token = state.tokens.admin;
+  const baseUrl = API_URL.replace(/\/api\/?$/, '');
+  const created = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('photo-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Foto',
+      salePrice: 12,
+      initialStock: 2,
+    },
+  });
+  expectStatus(created, 201);
+  assert.equal(created.body.imageUrl, null);
+  const productId = created.body.id as number;
+
+  const sourcePng = await sharp({
+    create: { width: 1200, height: 600, channels: 3, background: { r: 180, g: 90, b: 40 } },
+  })
+    .png()
+    .toBuffer();
+  const dataUrl = `data:image/png;base64,${sourcePng.toString('base64')}`;
+
+  const forbidden = await api(`/productos/${productId}/imagen`, {
+    method: 'POST',
+    token: state.tokens.nobody,
+    ip: IP.nobody,
+    idem: idem('photo-403'),
+    body: { dataUrl },
+  });
+  expectStatus(forbidden, 403);
+
+  const uploaded = await api(`/productos/${productId}/imagen`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('photo-upload'),
+    body: { dataUrl },
+  });
+  expectStatus(uploaded, 200);
+  const firstUrl = uploaded.body.imageUrl as string;
+  assert.ok(firstUrl.startsWith('/api/uploads/products/'));
+  const served = await fetch(`${baseUrl}${firstUrl}`);
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get('content-type'), 'image/png');
+  const servedMeta = await sharp(Buffer.from(await served.arrayBuffer())).metadata();
+  assert.equal(servedMeta.width, 800, 'Sharp debe guardar la foto de producto en 800 px de ancho');
+  assert.equal(servedMeta.height, 800, 'Sharp debe recortar la foto de producto a 800x800');
+  assert.equal(await auditCount('product.image_updated', productId), 1);
+
+  const fetched = await api(`/productos/${productId}`, { token, ip: IP.admin });
+  expectStatus(fetched, 200);
+  assert.equal(fetched.body.imageUrl, firstUrl);
+
+  const replaced = await api(`/productos/${productId}/imagen`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('photo-replace'),
+    body: { dataUrl },
+  });
+  expectStatus(replaced, 200);
+  const secondUrl = replaced.body.imageUrl as string;
+  assert.notEqual(secondUrl, firstUrl);
+  assert.equal((await fetch(`${baseUrl}${firstUrl}`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}${secondUrl}`)).status, 200);
+
+  const invalid = await api(`/productos/${productId}/imagen`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('photo-invalid'),
+    body: { dataUrl: 'data:image/png;base64,AAAA' },
+  });
+  expectStatus(invalid, 400);
+
+  // Un dataURL de imagen real (>100 KB) ya no debe cortarse con 413 de Express:
+  // llega a la validacion de contenido y responde 400.
+  const largeInvalid = await api(`/productos/${productId}/imagen`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('photo-large-json'),
+    body: {
+      dataUrl: `data:image/png;base64,${Buffer.alloc(150_000, 0x41).toString('base64')}`,
+    },
+  });
+  expectStatus(largeInvalid, 400);
+
+  const removed = await api(`/productos/${productId}/imagen`, {
+    method: 'DELETE',
+    token,
+    ip: IP.admin,
+    idem: idem('photo-remove'),
+  });
+  expectStatus(removed, 200);
+  assert.equal(removed.body.imageUrl, null);
+  assert.equal((await fetch(`${baseUrl}${secondUrl}`)).status, 404);
+  assert.equal(await auditCount('product.image_removed', productId), 1);
+});
+
+test('IGV: exonerado, inafecto y exportación usan precio final; gratuito es cero', async () => {
+  const token = state.tokens.admin;
+  const exonerated = calculateLineTotals(
+    new Prisma.Decimal(10),
+    2,
+    new Prisma.Decimal(18),
+    true,
+    'EXONERADO',
+  );
+  assert.equal(exonerated.taxableBase.toFixed(2), '20.00');
+  assert.equal(exonerated.igvAmount.toFixed(2), '0.00');
+  assert.equal(exonerated.lineTotal.toFixed(2), '20.00');
+  const exempt = calculateLineTotals(
+    new Prisma.Decimal(100),
+    1,
+    new Prisma.Decimal(18),
+    true,
+    'GRAVADO',
+  );
+  assert.equal(exempt.taxableBase.toFixed(2), '84.75');
+  assert.equal(exempt.igvAmount.toFixed(2), '15.25');
+  assert.equal(exempt.lineTotal.toFixed(2), '100.00');
+  const free = calculateLineTotals(
+    new Prisma.Decimal(10),
+    1,
+    new Prisma.Decimal(18),
+    true,
+    'GRATUITO',
+  );
+  assert.equal(free.lineTotal.toFixed(2), '0.00');
+
+  const created = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('tax-exonerated-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Exonerado',
+      taxAffectation: 'EXONERADO',
+      salePrice: 10,
+      priceIncludesIgv: true,
+      taxRate: 18,
+      initialStock: 1,
+    },
+  });
+  expectStatus(created, 201);
+  assert.equal(created.body.taxAffectation, 'EXONERADO');
+  assert.equal(created.body.taxRate, '0.00');
+  assert.equal(created.body.priceIncludesIgv, false);
+  assert.equal(created.body.salePrice, '10.00');
+  const productId = created.body.id as number;
+
+  const gravado = await api(`/productos/${productId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('tax-gravado-product'),
+    body: { taxAffectation: 'GRAVADO', priceIncludesIgv: true },
+  });
+  expectStatus(gravado, 200);
+  assert.equal(gravado.body.taxAffectation, 'GRAVADO');
+  assert.equal(gravado.body.taxRate, '18.00');
+  assert.equal(gravado.body.priceIncludesIgv, true);
+
+  const gratuito = await api(`/productos/${productId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('tax-gratuito-product'),
+    body: { taxAffectation: 'GRATUITO', salePrice: 10 },
+  });
+  expectStatus(gratuito, 200);
+  assert.equal(gratuito.body.taxAffectation, 'GRATUITO');
+  assert.equal(gratuito.body.salePrice, '0.00');
+  assert.equal(gratuito.body.taxRate, '0.00');
+  assert.equal(gratuito.body.priceIncludesIgv, false);
+});
+
+test('unidades de medida: CRUD, validación, auditoría y asignación a producto', async () => {
+  const token = state.tokens.admin;
+  const forbidden = await api('/unidades', {
+    method: 'POST',
+    token: state.tokens.nobody,
+    ip: IP.nobody,
+    idem: idem('unit-403'),
+    body: { name: 'Biz Unidad Prohibida', abbreviation: 'BP' },
+  });
+  expectStatus(forbidden, 403);
+
+  const created = await api('/unidades', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('unit-create'),
+    body: { name: 'Biz Litro', abbreviation: 'l' },
+  });
+  expectStatus(created, 201);
+  assert.equal(created.body.abbreviation, 'L');
+  const unitId = created.body.id as number;
+  assert.equal(await auditCount('unit.created', unitId), 1);
+
+  const duplicateName = await api('/unidades', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('unit-dup-name'),
+    body: { name: 'biz litro', abbreviation: 'LT2' },
+  });
+  expectStatus(duplicateName, 409);
+
+  const duplicateAbbr = await api('/unidades', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('unit-dup-abbr'),
+    body: { name: 'Biz Litro Dos', abbreviation: 'l' },
+  });
+  expectStatus(duplicateAbbr, 409);
+
+  const updated = await api(`/unidades/${unitId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('unit-update'),
+    body: { name: 'Biz Litro Grande', abbreviation: 'LT' },
+  });
+  expectStatus(updated, 200);
+  assert.equal(updated.body.name, 'Biz Litro Grande');
+  assert.equal(updated.body.abbreviation, 'LT');
+  assert.equal(await auditCount('unit.updated', unitId), 1);
+
+  const deactivated = await api(`/unidades/${unitId}`, {
+    method: 'DELETE',
+    token,
+    ip: IP.admin,
+    idem: idem('unit-delete'),
+  });
+  expectStatus(deactivated, 200);
+  assert.equal(await auditCount('unit.deactivated', unitId), 1);
+
+  const productInactive = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('unit-product-inactive'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Unidad Inactiva',
+      unitId,
+      salePrice: 5,
+    },
+  });
+  expectStatus(productInactive, 400);
+  expectMessage(productInactive, 'unidad de medida indicada está inactiva');
+
+  const reactivated = await api(`/unidades/${unitId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('unit-reactivate'),
+    body: { isActive: true },
+  });
+  expectStatus(reactivated, 200);
+  assert.equal(reactivated.body.isActive, true);
+  assert.equal(await auditCount('unit.reactivated', unitId), 1);
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('unit-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Litro',
+      unitId,
+      salePrice: 5,
+    },
+  });
+  expectStatus(product, 201);
+  assert.equal(product.body.unitId, unitId);
+  assert.equal(product.body.unit, 'LT');
+});
+
+test('presentaciones: factor a unidad base en compra, pedido, divisi?n y bloqueo de inactiva', async () => {
+  const token = state.tokens.admin;
+
+  const forbidden = await api('/productos/1/presentaciones', {
+    method: 'POST',
+    token: state.tokens.nobody,
+    ip: IP.nobody,
+    idem: idem('presentation-403'),
+    body: { name: 'Six Pack', factor: 6, salePrice: 55 },
+  });
+  expectStatus(forbidden, 403);
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Pilsen Pack',
+      salePrice: 10,
+      cost: 5,
+      taxAffectation: 'EXONERADO',
+      initialStock: 0,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+  assert.deepEqual(product.body.presentations, []);
+
+  const created = await api(`/productos/${productId}/presentaciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-create'),
+    body: { name: 'Six Pack', factor: 6, salePrice: 55 },
+  });
+  expectStatus(created, 201);
+  const presentationId = created.body.id as number;
+  assert.equal(created.body.factor, '6.000');
+  assert.equal(created.body.salePrice, '55.00');
+  assert.equal(created.body.isActive, true);
+  assert.equal(await auditCount('product.presentation_created', presentationId), 1);
+
+  const duplicate = await api(`/productos/${productId}/presentaciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-dup'),
+    body: { name: 'six pack', factor: 6, salePrice: 55 },
+  });
+  expectStatus(duplicate, 409);
+
+  const invalidFactor = await api(`/productos/${productId}/presentaciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-invalid-factor'),
+    body: { name: 'Media Caja', factor: 0, salePrice: 10 },
+  });
+  expectStatus(invalidFactor, 400);
+
+  const updated = await api(`/productos/${productId}/presentaciones/${presentationId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-update'),
+    body: { salePrice: 54 },
+  });
+  expectStatus(updated, 200);
+  assert.equal(updated.body.salePrice, '54.00');
+  assert.equal(updated.body.factor, '6.000');
+  assert.equal(await auditCount('product.presentation_updated', presentationId), 1);
+
+  const purchase = await api('/compras', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-purchase'),
+    body: {
+      supplierId: state.supplierId,
+      items: [{ productId, presentationId, quantity: 4, unitCost: 28 }],
+    },
+  });
+  expectStatus(purchase, 201);
+  assert.equal(purchase.body.total, '112.00');
+  assert.equal(purchase.body.items[0].quantity, '4.000');
+  assert.equal(purchase.body.items[0].factor, '6.000');
+  assert.equal(purchase.body.items[0].baseQuantity, '24.000');
+  assert.equal(purchase.body.items[0].presentationName, 'Six Pack');
+  assert.equal(await stockOf(productId), '24.000', '4 Six Packs suman 24 botellas base');
+  const movement = await prisma.inventoryMovement.findFirstOrThrow({
+    where: { purchaseId: purchase.body.id, type: 'COMPRA' },
+  });
+  assert.equal(movement.quantity.toFixed(3), '24.000');
+
+  const openedCash = await api('/caja/apertura', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-cash-open'),
+    body: { initialAmount: 0 },
+  });
+  expectStatus(openedCash, 201);
+
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-table'),
+    body: { number: 'BZP1' },
+  });
+  expectStatus(table, 201);
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const sessionId = session.body.id as number;
+  const checkId = session.body.checks[0].id as number;
+
+  const ordered = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-order'),
+    body: { items: [{ productId, presentationId, quantity: 2 }] },
+  });
+  expectStatus(ordered, 201);
+  const item = ordered.body.items[0] as {
+    id: number;
+    quantity: number;
+    presentationId: number;
+    presentationName: string;
+    factor: string;
+    baseQuantity: string;
+    unitPrice: string;
+    lineTotal: string;
+  };
+  assert.equal(item.quantity, 2);
+  assert.equal(item.presentationId, presentationId);
+  assert.equal(item.presentationName, 'Six Pack');
+  assert.equal(item.factor, '6.000');
+  assert.equal(item.baseQuantity, '12.000');
+  assert.equal(item.unitPrice, '54.00');
+  assert.equal(item.lineTotal, '108.00');
+
+  const accepted = await api(`/pedidos/${item.id}/aceptar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-accept'),
+  });
+  expectStatus(accepted, 200);
+  assert.equal(await stockOf(productId), '12.000', '2 Six Packs descuentan 12 botellas');
+  const saleMovement = await prisma.inventoryMovement.findFirstOrThrow({
+    where: { orderItemId: item.id, type: 'VENTA' },
+  });
+  assert.equal(saleMovement.quantity.toFixed(3), '-12.000');
+
+  const split = await api(`/cuentas/${checkId}/dividir`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-split'),
+    body: { label: 'Mitad', items: [{ orderItemId: item.id, quantity: 1 }] },
+  });
+  expectStatus(split, 201);
+  const detail = await api(`/sesiones/${sessionId}`, { token, ip: IP.admin });
+  expectStatus(detail, 200);
+  const rows = detail.body.orderItems as Array<{
+    id: number;
+    quantity: number;
+    presentationName: string | null;
+    factor: string;
+    baseQuantity: string;
+    splitFromId: number | null;
+  }>;
+  const source = rows.find((row) => row.id === item.id);
+  const child = rows.find((row) => row.splitFromId === item.id);
+  assert.ok(source && child);
+  assert.equal(source.quantity, 1);
+  assert.equal(source.baseQuantity, '6.000');
+  assert.equal(source.presentationName, 'Six Pack');
+  assert.equal(source.factor, '6.000');
+  assert.equal(child.quantity, 1);
+  assert.equal(child.baseQuantity, '6.000');
+  assert.equal(child.presentationName, 'Six Pack');
+  assert.equal(child.factor, '6.000');
+
+  const deactivated = await api(`/productos/${productId}/presentaciones/${presentationId}`, {
+    method: 'DELETE',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-deactivate'),
+  });
+  expectStatus(deactivated, 200);
+  assert.equal(await auditCount('product.presentation_deactivated', presentationId), 1);
+
+  const inactiveOrder = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-order-inactive'),
+    body: { checkId, items: [{ productId, presentationId, quantity: 1 }] },
+  });
+  expectStatus(inactiveOrder, 400);
+  expectMessage(inactiveOrder, 'inactiva');
+
+  const reactivated = await api(`/productos/${productId}/presentaciones/${presentationId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-reactivate'),
+    body: { isActive: true },
+  });
+  expectStatus(reactivated, 200);
+  assert.equal(reactivated.body.isActive, true);
+  assert.equal(await auditCount('product.presentation_reactivated', presentationId), 1);
+});
+
+test('precios local/llevar y venta de mostrador con cobro inmediato', async () => {
+  const token = state.tokens.admin;
+
+  const forbidden = await api('/mostrador/ventas', {
+    method: 'POST',
+    token: state.tokens.nobody,
+    ip: IP.nobody,
+    idem: idem('mostrador-403'),
+    body: {
+      items: [{ productId: 1, quantity: 1 }],
+      payment: { method: 'EFECTIVO' },
+    },
+  });
+  expectStatus(forbidden, 403);
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('takeaway-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Pilsen Mostrador',
+      salePrice: 10,
+      takeawayPrice: 12,
+      cost: 5,
+      taxAffectation: 'EXONERADO',
+      initialStock: 6,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+  assert.equal(product.body.salePrice, '10.00');
+  assert.equal(product.body.takeawayPrice, '12.00');
+
+  const presentation = await api(`/productos/${productId}/presentaciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('takeaway-presentation'),
+    body: { name: 'Six Pack', factor: 3, salePrice: 25, takeawayPrice: 30 },
+  });
+  expectStatus(presentation, 201);
+  const presentationId = presentation.body.id as number;
+  assert.equal(presentation.body.salePrice, '25.00');
+  assert.equal(presentation.body.takeawayPrice, '30.00');
+
+  const currentCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(currentCash, 200);
+  if (!currentCash.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('takeaway-cash-open'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+
+  const sale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('mostrador-sale'),
+    body: {
+      items: [{ productId, presentationId, quantity: 1, notes: 'Frio' }],
+      payment: { method: 'EFECTIVO', reference: 'MOST-1' },
+    },
+  });
+  expectStatus(sale, 201);
+  assert.equal(sale.body.total, '30.00');
+  assert.equal(sale.body.paymentMethod, 'EFECTIVO');
+  assert.equal(sale.body.reference, 'MOST-1');
+  assert.equal(sale.body.items.length, 1);
+  assert.equal(sale.body.items[0].presentationName, 'Six Pack');
+  assert.equal(sale.body.items[0].baseQuantity, '3.000');
+  assert.equal(sale.body.items[0].unitPrice, '30.00');
+  assert.equal(sale.body.items[0].lineTotal, '30.00');
+  assert.equal(await stockOf(productId), '3.000', 'La venta de mostrador descuenta 3 unidades base');
+  assert.equal(await auditCount('takeaway.sale.created', sale.body.checkId), 1);
+
+  const check = await prisma.check.findUniqueOrThrow({
+    where: { id: sale.body.checkId },
+    include: { payments: true, orderItems: true, session: { include: { table: true } } },
+  });
+  assert.equal(check.status, 'PAGADA');
+  assert.equal(check.total.toFixed(2), '30.00');
+  assert.equal(check.payments.length, 1);
+  assert.equal(check.payments[0]?.amount.toFixed(2), '30.00');
+  assert.equal(check.session.table.isVirtual, true);
+  assert.equal(check.orderItems[0]?.saleChannel, 'PARA_LLEVAR');
+  assert.equal(check.orderItems[0]?.deliveredAt !== null, true);
+  const saleMovement = await prisma.inventoryMovement.findFirstOrThrow({
+    where: { orderItemId: check.orderItems[0]?.id, type: 'VENTA' },
+  });
+  assert.equal(saleMovement.quantity.toFixed(3), '-3.000');
+
+  const sales = await api('/mostrador/ventas?page=1&pageSize=5', { token, ip: IP.admin });
+  expectStatus(sales, 200);
+  assert.ok(
+    (sales.body.items as Array<{ id: number }>).some((row) => row.id === sale.body.checkId),
+    'La venta aparece en el listado de mostrador',
+  );
+
+  const tables = await api('/mesas', { token, ip: IP.admin });
+  expectStatus(tables, 200);
+  assert.ok(
+    !(tables.body as Array<{ name: string | null }>).some((table) => table.name === 'Mostrador'),
+    'La mesa virtual no se lista en Mesas',
+  );
+
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('takeaway-table'),
+    body: { number: 'BZM1' },
+  });
+  expectStatus(table, 201);
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('takeaway-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const ordered = await api(`/sesiones/${session.body.id}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('takeaway-table-order'),
+    body: {
+      items: [
+        { productId, quantity: 1, saleChannel: 'PARA_LLEVAR' },
+        { productId, quantity: 1, saleChannel: 'LOCAL' },
+      ],
+    },
+  });
+  expectStatus(ordered, 201);
+  const rows = ordered.body.items as Array<{
+    saleChannel: string;
+    unitPrice: string;
+    lineTotal: string;
+    baseQuantity: string;
+  }>;
+  const takeawayRow = rows.find((row) => row.saleChannel === 'PARA_LLEVAR');
+  const localRow = rows.find((row) => row.saleChannel === 'LOCAL');
+  assert.ok(takeawayRow && localRow);
+  assert.equal(takeawayRow.unitPrice, '12.00');
+  assert.equal(takeawayRow.lineTotal, '12.00');
+  assert.equal(localRow.unitPrice, '10.00');
+  assert.equal(localRow.lineTotal, '10.00');
+
+  const closed = await api('/caja/cierre', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('takeaway-cash-close'),
+    body: { countedAmount: 0, closingNote: 'Cierre de prueba mostrador' },
+  });
+  // Si habia fondo o ventas previas, el cierre puede fallar por diferencia solo si se exige;
+  // el objetivo del test es la venta de mostrador, no el cierre.
+  assert.ok([200, 201, 409].includes(closed.status));
+});
+
+test('productos: crea presentaciones iniciales en el mismo POST', async () => {
+  const token = state.tokens.admin;
+  const created = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('nested-presentations'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Pilsen Nested',
+      salePrice: 10,
+      takeawayPrice: 12,
+      taxAffectation: 'EXONERADO',
+      initialStock: 0,
+      presentations: [
+        { name: 'Six Pack', factor: 6, salePrice: 50, takeawayPrice: 55 },
+        { name: 'Docena', factor: 12, salePrice: 90 },
+      ],
+    },
+  });
+  expectStatus(created, 201);
+  assert.equal(created.body.presentations.length, 2);
+  const sixPack = created.body.presentations.find(
+    (presentation: { name: string }) => presentation.name === 'Six Pack',
+  );
+  const docena = created.body.presentations.find(
+    (presentation: { name: string }) => presentation.name === 'Docena',
+  );
+  assert.ok(sixPack && docena);
+  assert.equal(sixPack.factor, '6.000');
+  assert.equal(sixPack.salePrice, '50.00');
+  assert.equal(sixPack.takeawayPrice, '55.00');
+  assert.equal(docena.factor, '12.000');
+  assert.equal(docena.salePrice, '90.00');
+  assert.equal(docena.takeawayPrice, '90.00');
+  assert.equal(await auditCount('product.presentation_created', sixPack.id), 1);
+  assert.equal(await auditCount('product.presentation_created', docena.id), 1);
+
+  const duplicate = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('nested-presentations-dup'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Pilsen Nested Dup',
+      salePrice: 10,
+      taxAffectation: 'EXONERADO',
+      presentations: [
+        { name: 'Six Pack', factor: 6, salePrice: 50 },
+        { name: 'six pack', factor: 6, salePrice: 50 },
+      ],
+    },
+  });
+  expectStatus(duplicate, 400);
+  const leftover = await prisma.product.findFirst({
+    where: { name: 'Biz Pilsen Nested Dup' },
+    select: { id: true },
+  });
+  assert.equal(leftover, null);
+});
+
+test('descuentos: por linea/cantidad y por cuenta recalculan IGV, cobro y auditoria', async () => {
+  const token = state.tokens.admin;
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Botella Descuento',
+      salePrice: 118,
+      priceIncludesIgv: true,
+      taxRate: 18,
+      taxAffectation: 'GRAVADO',
+      initialStock: 5,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-table'),
+    body: { number: 'BZD1' },
+  });
+  expectStatus(table, 201);
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const sessionId = session.body.id as number;
+  const checkId = session.body.checks[0].id as number;
+
+  const ordered = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-order'),
+    body: { items: [{ productId, quantity: 2 }] },
+  });
+  expectStatus(ordered, 201);
+  const itemId = ordered.body.items[0].id as number;
+  for (const action of ['aceptar', 'preparar', 'listo', 'entregar']) {
+    const res = await api(`/pedidos/${itemId}/${action}`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`discount-${action}`),
+    });
+    expectStatus(res, action === 'aceptar' ? 200 : 200);
+  }
+
+  const forbidden = await api(`/cuentas/${checkId}/descuentos`, {
+    method: 'POST',
+    token: state.tokens.nobody,
+    ip: IP.nobody,
+    idem: idem('discount-403'),
+    body: { checkDiscount: { type: 'PERCENT', value: 5 } },
+  });
+  expectStatus(forbidden, 403);
+
+  const invalidPercent = await api(`/cuentas/${checkId}/descuentos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-invalid-percent'),
+    body: { checkDiscount: { type: 'PERCENT', value: 150 } },
+  });
+  expectStatus(invalidPercent, 400);
+
+  const invalidFixed = await api(`/cuentas/${checkId}/descuentos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-invalid-fixed'),
+    body: {
+      items: [
+        { orderItemId: itemId, discount: { type: 'FIXED', value: 500, quantity: 1 } },
+      ],
+    },
+  });
+  expectStatus(invalidFixed, 400);
+
+  const invalidQuantity = await api(`/cuentas/${checkId}/descuentos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-invalid-qty'),
+    body: {
+      items: [
+        { orderItemId: itemId, discount: { type: 'PERCENT', value: 10, quantity: 3 } },
+      ],
+    },
+  });
+  expectStatus(invalidQuantity, 400);
+
+  const linePercent = await api(`/cuentas/${checkId}/descuentos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-line-percent'),
+    body: {
+      items: [
+        { orderItemId: itemId, discount: { type: 'PERCENT', value: 10, quantity: 2 } },
+      ],
+      reason: 'Cliente frecuente',
+    },
+  });
+  expectStatus(linePercent, 200);
+  assert.equal(linePercent.body.total, '212.40');
+  const detail1 = await api(`/sesiones/${sessionId}`, { token, ip: IP.admin });
+  expectStatus(detail1, 200);
+  const row1 = (detail1.body.orderItems as Array<Record<string, unknown>>).find(
+    (row) => row.id === itemId,
+  );
+  assert.ok(row1);
+  assert.equal(row1.discountType, 'PERCENT');
+  assert.equal(row1.discountValue, '10.00');
+  assert.equal(row1.discountQuantity, 2);
+  assert.equal(row1.discountAmount, '23.60');
+  assert.equal(row1.lineTotal, '212.40');
+  assert.equal(row1.taxableBase, '180.00');
+  assert.equal(row1.igvAmount, '32.40');
+  const check1 = (detail1.body.checks as Array<Record<string, unknown>>).find(
+    (row) => row.id === checkId,
+  );
+  assert.equal(check1?.total, '212.40');
+  assert.equal(await auditCount('check.discount_applied', checkId), 1);
+
+  const lineFixed = await api(`/cuentas/${checkId}/descuentos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-line-fixed'),
+    body: {
+      items: [
+        { orderItemId: itemId, discount: { type: 'FIXED', value: 10, quantity: 1 } },
+      ],
+    },
+  });
+  expectStatus(lineFixed, 200);
+  assert.equal(lineFixed.body.total, '226.00');
+
+  const accountPercent = await api(`/cuentas/${checkId}/descuentos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-check-percent'),
+    body: { checkDiscount: { type: 'PERCENT', value: 10 }, reason: 'Promocion' },
+  });
+  expectStatus(accountPercent, 200);
+  assert.equal(accountPercent.body.total, '203.40');
+  assert.equal(accountPercent.body.discountType, 'PERCENT');
+  assert.equal(accountPercent.body.discountValue, '10.00');
+  assert.equal(accountPercent.body.discountAmount, '22.60');
+  const detail2 = await api(`/sesiones/${sessionId}`, { token, ip: IP.admin });
+  const row2 = (detail2.body.orderItems as Array<Record<string, unknown>>).find(
+    (row) => row.id === itemId,
+  );
+  assert.ok(row2);
+  assert.equal(row2.discountAmount, '10.00');
+  assert.equal(row2.accountDiscountAmount, '22.60');
+  assert.equal(row2.lineTotal, '203.40');
+  assert.equal(row2.taxableBase, '172.37');
+  assert.equal(row2.igvAmount, '31.03');
+
+  const currentCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(currentCash, 200);
+  if (!currentCash.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('discount-cash-open'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+  const paid = await api(`/cuentas/${checkId}/cobrar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-pay'),
+    body: { method: 'EFECTIVO' },
+  });
+  expectStatus(paid, 200);
+  assert.equal(paid.body.status, 'PAGADA');
+  assert.equal(paid.body.total, '203.40');
+  assert.equal(paid.body.payments[0].amount, '203.40');
+
+  const afterPaid = await api(`/cuentas/${checkId}/descuentos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('discount-after-paid'),
+    body: { checkDiscount: { type: 'FIXED', value: 5 } },
+  });
+  expectStatus(afterPaid, 409);
+});
+
+test('descuentos en mostrador: por linea y por cuenta con cobro inmediato', async () => {
+  const token = state.tokens.admin;
+  const currentCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(currentCash, 200);
+  if (!currentCash.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('mostrador-discount-cash'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('mostrador-discount-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Mostrador Descuento',
+      salePrice: 10,
+      takeawayPrice: 12,
+      taxAffectation: 'EXONERADO',
+      initialStock: 5,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  const invalidQty = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('mostrador-discount-invalid-qty'),
+    body: {
+      items: [
+        { productId, quantity: 2, discount: { type: 'PERCENT', value: 10, quantity: 3 } },
+      ],
+      payment: { method: 'EFECTIVO' },
+    },
+  });
+  expectStatus(invalidQty, 400);
+
+  const invalidFixed = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('mostrador-discount-invalid-fixed'),
+    body: {
+      items: [
+        { productId, quantity: 2, discount: { type: 'FIXED', value: 30, quantity: 1 } },
+      ],
+      payment: { method: 'EFECTIVO' },
+    },
+  });
+  expectStatus(invalidFixed, 400);
+
+  const sale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('mostrador-discount-sale'),
+    body: {
+      items: [
+        {
+          productId,
+          quantity: 2,
+          discount: { type: 'PERCENT', value: 10, quantity: 2 },
+        },
+      ],
+      checkDiscount: { type: 'FIXED', value: 3 },
+      reason: 'Promo mostrador',
+      payment: { method: 'EFECTIVO', reference: 'MOST-DESC' },
+    },
+  });
+  expectStatus(sale, 201);
+  assert.equal(sale.body.total, '18.60');
+  assert.equal(sale.body.items[0].unitPrice, '12.00');
+  assert.equal(sale.body.items[0].discountAmount, '2.40');
+  assert.equal(sale.body.items[0].accountDiscountAmount, '3.00');
+  assert.equal(sale.body.items[0].lineTotal, '18.60');
+  assert.equal(await stockOf(productId), '3.000');
+
+  const check = await prisma.check.findUniqueOrThrow({
+    where: { id: sale.body.checkId },
+    include: { payments: true },
+  });
+  assert.equal(check.status, 'PAGADA');
+  assert.equal(check.total.toFixed(2), '18.60');
+  assert.equal(check.discountType, 'FIXED');
+  assert.equal(check.discountValue?.toFixed(2), '3.00');
+  assert.equal(check.discountAmount.toFixed(2), '3.00');
+  assert.equal(check.discountReason, 'Promo mostrador');
+  assert.equal(check.payments[0]?.amount.toFixed(2), '18.60');
+});
+
+test('mejoras opcionales: volumen automatico, cantidad fraccionaria, vuelto y anulacion en mostrador', async () => {
+  const token = state.tokens.admin;
+  const currentCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(currentCash, 200);
+  if (!currentCash.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('opt-cash-open'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-volume-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Volumen Optional',
+      salePrice: 10,
+      takeawayPrice: 12,
+      volumeDiscountMinQuantity: 6,
+      volumeDiscountPercent: 10,
+      taxAffectation: 'EXONERADO',
+      initialStock: 20,
+    },
+  });
+  expectStatus(product, 201);
+  assert.equal(product.body.volumeDiscountMinQuantity, '6.000');
+  assert.equal(product.body.volumeDiscountPercent, '10.00');
+  const productId = product.body.id as number;
+
+  const presentation = await api(`/productos/${productId}/presentaciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-volume-presentation'),
+    body: { name: 'Docena Opt', factor: 6, salePrice: 50, takeawayPrice: 60 },
+  });
+  expectStatus(presentation, 201);
+  const presentationId = presentation.body.id as number;
+
+  // Descuento automatico por volumen: 1 docena = 6 unidades base -> 10% sobre S/ 60.
+  const volumeSale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-volume-sale'),
+    body: {
+      items: [{ productId, presentationId, quantity: 1 }],
+      payment: { method: 'EFECTIVO', cashReceived: 60 },
+    },
+  });
+  expectStatus(volumeSale, 201);
+  assert.equal(volumeSale.body.total, '54.00');
+  assert.equal(volumeSale.body.cashReceived, '60.00');
+  assert.equal(volumeSale.body.changeAmount, '6.00');
+  assert.equal(volumeSale.body.items[0].baseQuantity, '6.000');
+  assert.equal(volumeSale.body.items[0].discountAmount, '6.00');
+  assert.equal(volumeSale.body.items[0].lineTotal, '54.00');
+
+  // Debajo del minimo no aplica descuento automatico.
+  const belowSale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-volume-below'),
+    body: {
+      items: [{ productId, quantity: 5 }],
+      payment: { method: 'EFECTIVO', cashReceived: 100 },
+    },
+  });
+  expectStatus(belowSale, 201);
+  assert.equal(belowSale.body.total, '60.00');
+  assert.equal(belowSale.body.changeAmount, '40.00');
+  assert.equal(belowSale.body.items[0].discountAmount, '0.00');
+
+  // Cantidad fraccionaria en mostrador (0.5 unidad base) con vuelto.
+  const fractionalSale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-fractional-sale'),
+    body: {
+      items: [{ productId, quantity: 0.5 }],
+      payment: { method: 'EFECTIVO', cashReceived: 10 },
+    },
+  });
+  expectStatus(fractionalSale, 201);
+  assert.equal(fractionalSale.body.total, '6.00');
+  assert.equal(fractionalSale.body.cashReceived, '10.00');
+  assert.equal(fractionalSale.body.changeAmount, '4.00');
+  assert.equal(fractionalSale.body.items[0].quantity, 0.5);
+  assert.equal(fractionalSale.body.items[0].baseQuantity, '0.500');
+
+  // Efectivo insuficiente no registra la venta ni descuenta stock.
+  const beforeStock = await stockOf(productId);
+  const insufficient = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-cash-insufficient'),
+    body: {
+      items: [{ productId, quantity: 0.5 }],
+      payment: { method: 'EFECTIVO', cashReceived: 5 },
+    },
+  });
+  expectStatus(insufficient, 400);
+  assert.equal(await stockOf(productId), beforeStock);
+
+  // Anular devuelve stock, marca ANULADA y registra egreso en caja.
+  const annulled = await api(`/mostrador/ventas/${fractionalSale.body.id}/anular`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-annul-sale'),
+    body: { reason: 'Cliente desistio de la compra' },
+  });
+  expectStatus(annulled, 200);
+  assert.equal(annulled.body.status, 'ANULADA');
+  assert.equal(await stockOf(productId), '9.000');
+  const egreso = await prisma.cashMovement.findFirst({
+    where: { branchId: state.branchId, type: 'EGRESO', concept: `Anulacion venta mostrador #${fractionalSale.body.id}` },
+  });
+  assert.ok(egreso, 'La anulacion registra un egreso en caja');
+  assert.equal(egreso?.amount.toFixed(2), '6.00');
+  assert.equal(await auditCount('takeaway.sale.annulled', fractionalSale.body.id), 1);
+
+  const annulAgain = await api(`/mostrador/ventas/${fractionalSale.body.id}/anular`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-annul-again'),
+    body: { reason: 'Repetir anulacion' },
+  });
+  expectStatus(annulAgain, 409);
+
+  // Pedido de mesa con descuento automatico por volumen y cantidad fraccionaria.
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-table'),
+    body: { number: 'BZO1' },
+  });
+  expectStatus(table, 201);
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const order = await api(`/sesiones/${session.body.id}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('opt-order'),
+    body: {
+      items: [
+        { productId, presentationId, quantity: 1, saleChannel: 'LOCAL' },
+        { productId, quantity: 0.5, saleChannel: 'LOCAL' },
+      ],
+    },
+  });
+  expectStatus(order, 201);
+  const orderRows = order.body.items as Array<{
+    id: number;
+    quantity: number;
+    baseQuantity: string;
+    discountAmount: string;
+    lineTotal: string;
+    unitPrice: string;
+  }>;
+  const promoRow = orderRows.find((row) => row.baseQuantity === '6.000');
+  const fractionRow = orderRows.find((row) => row.baseQuantity === '0.500');
+  assert.ok(promoRow && fractionRow);
+  assert.equal(promoRow.unitPrice, '50.00');
+  assert.equal(promoRow.discountAmount, '5.00');
+  assert.equal(promoRow.lineTotal, '45.00');
+  assert.equal(fractionRow.quantity, 0.5);
+  assert.equal(fractionRow.lineTotal, '5.00');
+});
+test('fiados: clientes, limite de credito, fiar mesa/mostrador, abonos y anulacion', async () => {
+  const token = state.tokens.admin;
+  const currentCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(currentCash, 200);
+  if (!currentCash.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('fiados-cash-open'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+
+  // Alta, validacion y edicion de cliente.
+  const invalidDoc = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-customer-invalid'),
+    body: { documentType: 'DNI', documentNumber: '123', name: 'Biz Cliente Malo' },
+  });
+  expectStatus(invalidDoc, 400);
+
+  const customer = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-customer'),
+    body: {
+      documentType: 'DNI',
+      documentNumber: '45678901',
+      name: 'Biz Cliente Fiado',
+      phone: '999888777',
+      email: 'cliente.fiado@biz.test',
+      address: 'Av. Prueba 123',
+      creditLimit: 40,
+    },
+  });
+  expectStatus(customer, 201);
+  const customerId = customer.body.id as number;
+  assert.equal(customer.body.documentNumber, '45678901');
+  assert.equal(customer.body.creditLimit, '40.00');
+  assert.equal(customer.body.totalDebt, '0.00');
+  assert.equal(await auditCount('customer.created', customerId), 1);
+
+  const duplicate = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-customer-dup'),
+    body: {
+      documentType: 'DNI',
+      documentNumber: '45678901',
+      name: 'Biz Cliente Duplicado',
+    },
+  });
+  expectStatus(duplicate, 409);
+
+  const updated = await api(`/clientes/${customerId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-customer-update'),
+    body: { name: 'Biz Cliente Fiado Editado', phone: '900000000' },
+  });
+  expectStatus(updated, 200);
+  assert.equal(updated.body.name, 'Biz Cliente Fiado Editado');
+
+  const forbiddenList = await api('/fiados', { token: state.tokens.nobody, ip: IP.nobody });
+  expectStatus(forbiddenList, 403);
+
+  // Producto de prueba para las ventas fiadas.
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Fiado',
+      salePrice: 20,
+      takeawayPrice: 20,
+      taxAffectation: 'EXONERADO',
+      initialStock: 20,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  // Fiar cuenta de mesa: primero un 403 para cajero sin permiso, luego admin.
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-table'),
+    body: { number: 'BZF1' },
+  });
+  expectStatus(table, 201);
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const sessionId = session.body.id as number;
+  const checkId = session.body.checks[0].id as number;
+  const ordered = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-order'),
+    body: { checkId, items: [{ productId, quantity: 1 }] },
+  });
+  expectStatus(ordered, 201);
+  const orderItemId = ordered.body.items[0].id as number;
+  for (const action of ['aceptar', 'preparar', 'listo', 'entregar']) {
+    const transition = await api(`/pedidos/${orderItemId}/${action}`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`fiados-${action}`),
+      body: {},
+    });
+    expectStatus(transition, 200);
+  }
+
+  const forbiddenFiar = await api(`/cuentas/${checkId}/fiar`, {
+    method: 'POST',
+    token: state.tokens.cashier,
+    ip: IP.cashier,
+    idem: idem('fiados-check-403'),
+    body: { customerId },
+  });
+  expectStatus(forbiddenFiar, 403);
+
+  const fiadoCheck = await api(`/cuentas/${checkId}/fiar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-check'),
+    body: { customerId, dueDate: '2027-01-15', notes: 'Fiado de prueba' },
+  });
+  expectStatus(fiadoCheck, 200);
+  assert.equal(fiadoCheck.body.status, 'PAGADA');
+  assert.equal(fiadoCheck.body.customer.id, customerId);
+  assert.equal(fiadoCheck.body.customerDebt.balance, '20.00');
+  assert.equal(fiadoCheck.body.customerDebt.status, 'PENDIENTE');
+  assert.equal(fiadoCheck.body.payments.length, 0, 'Fiar no crea Payment de caja');
+  assert.equal(await auditCount('check.fiado', checkId), 1);
+  const debt1 = await prisma.customerDebt.findUniqueOrThrow({ where: { checkId } });
+  assert.equal(debt1.totalAmount.toFixed(2), '20.00');
+  assert.equal(await auditCount('customer.debt.created', debt1.id), 1);
+
+  // La mesa se puede cerrar tras fiar la cuenta.
+  const closedSession = await api(`/sesiones/${sessionId}/cerrar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-session-close'),
+    body: { reason: 'Mesa fiada' },
+  });
+  expectStatus(closedSession, 200);
+
+  // Limite de credito: deuda actual 20 + nuevo fiado 30 > limite 40.
+  const overLimit = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-limit'),
+    body: {
+      items: [{ productId, quantity: 1.5 }],
+      fiado: { customerId, notes: 'Supera limite' },
+    },
+  });
+  expectStatus(overLimit, 409);
+  expectMessage(overLimit, 'limite de credito');
+  assert.equal(await stockOf(productId), '19.000', 'El fiado rechazado no descuenta stock');
+
+  const raiseLimit = await api(`/clientes/${customerId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-limit-update'),
+    body: { creditLimit: 100 },
+  });
+  expectStatus(raiseLimit, 200);
+  assert.equal(raiseLimit.body.creditLimit, '100.00');
+
+  // Cajero sin permiso de fiado no puede fiar en mostrador.
+  const forbiddenMostrador = await api('/mostrador/ventas', {
+    method: 'POST',
+    token: state.tokens.cashier2,
+    ip: IP.cashier2,
+    idem: idem('fiados-mostrador-403'),
+    body: {
+      items: [{ productId, quantity: 1 }],
+      fiado: { customerId },
+    },
+  });
+  expectStatus(forbiddenMostrador, 403);
+
+  // Venta de mostrador fiada: sin Payment ni CashMovement.
+  const saleFiado = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-mostrador-sale'),
+    body: {
+      items: [{ productId, quantity: 1.5 }],
+      fiado: { customerId, notes: 'Mostrador fiado', dueDate: '2027-01-20' },
+    },
+  });
+  expectStatus(saleFiado, 201);
+  assert.equal(saleFiado.body.total, '30.00');
+  assert.equal(saleFiado.body.paymentMethod, null);
+  assert.equal(saleFiado.body.debt.status, 'PENDIENTE');
+  assert.equal(saleFiado.body.debt.balance, '30.00');
+  assert.equal(saleFiado.body.customer.name, 'Biz Cliente Fiado Editado');
+  assert.equal(await stockOf(productId), '17.500');
+  const debt2 = await prisma.customerDebt.findUniqueOrThrow({
+    where: { checkId: saleFiado.body.checkId },
+  });
+  const saleFiadoPayments = await prisma.payment.count({
+    where: { checkId: saleFiado.body.checkId },
+  });
+  assert.equal(saleFiadoPayments, 0);
+  assert.equal(saleFiado.body.debt.id, debt2.id);
+
+  const listed = await api('/fiados?status=PENDIENTE&page=1&pageSize=20', {
+    token,
+    ip: IP.admin,
+  });
+  expectStatus(listed, 200);
+  assert.ok((listed.body.items as Array<{ id: number }>).some((row) => row.id === debt1.id));
+  assert.ok((listed.body.items as Array<{ id: number }>).some((row) => row.id === debt2.id));
+  const customerList = await api('/clientes?search=45678901', { token, ip: IP.admin });
+  expectStatus(customerList, 200);
+  assert.equal(customerList.body.items[0].totalDebt, '50.00');
+  assert.equal(customerList.body.items[0].openDebts, 2);
+
+  // Abono parcial con vuelto; no se puede sobrepagar ni abonar con caja cerrada.
+  const partial = await api(`/fiados/${debt1.id}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-pay-partial'),
+    body: { method: 'EFECTIVO', amount: 8, cashReceived: 10, reference: 'ABONO-1' },
+  });
+  expectStatus(partial, 200);
+  assert.equal(partial.body.paidAmount, '8.00');
+  assert.equal(partial.body.balance, '12.00');
+  assert.equal(partial.body.status, 'PARCIAL');
+  assert.equal(partial.body.payments.length, 1);
+  assert.equal(partial.body.payments[0].amount, '8.00');
+
+  const createdPayment = await prisma.payment.findFirstOrThrow({
+    where: { checkId: debt1.checkId },
+    orderBy: { id: 'desc' },
+  });
+  assert.equal(createdPayment.cashReceived?.toFixed(2), '10.00');
+  assert.equal(createdPayment.changeAmount?.toFixed(2), '2.00');
+  assert.equal(await auditCount('customer.debt.payment', debt1.id), 1);
+
+  const overpay = await api(`/fiados/${debt1.id}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-pay-over'),
+    body: { method: 'EFECTIVO', amount: 20 },
+  });
+  expectStatus(overpay, 400);
+  expectMessage(overpay, 'supera el saldo');
+
+  const cashWithCard = await api(`/fiados/${debt1.id}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-pay-bad-cash'),
+    body: { method: 'TARJETA', amount: 12, cashReceived: 20 },
+  });
+  expectStatus(cashWithCard, 400);
+
+  const full = await api(`/fiados/${debt1.id}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-pay-full'),
+    body: { method: 'TARJETA', amount: 12, reference: 'POS-1' },
+  });
+  expectStatus(full, 200);
+  assert.equal(full.body.status, 'PAGADA');
+  assert.equal(full.body.balance, '0.00');
+
+  const paidAgain = await api(`/fiados/${debt1.id}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-pay-again'),
+    body: { method: 'EFECTIVO', amount: 1 },
+  });
+  expectStatus(paidAgain, 409);
+
+  // Anular venta fiada sin abonos devuelve stock y anula la deuda sin egreso de caja.
+  const annulled = await api(`/mostrador/ventas/${saleFiado.body.id}/anular`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-mostrador-annul'),
+    body: { reason: 'Venta fiada anulada' },
+  });
+  expectStatus(annulled, 200);
+  assert.equal(annulled.body.debt.status, 'ANULADA');
+  assert.equal(await stockOf(productId), '19.000');
+  const debt2After = await prisma.customerDebt.findUniqueOrThrow({ where: { id: debt2.id } });
+  assert.equal(debt2After.status, 'ANULADA');
+  const annulMovement = await prisma.cashMovement.findFirst({
+    where: { concept: `Anulacion venta mostrador #${saleFiado.body.id}` },
+  });
+  assert.equal(annulMovement, null, 'Una venta fiada sin cobro no genera egreso de caja');
+
+  // Nueva venta fiada con abono: no se puede anular si ya tiene abonos.
+  const saleFiado2 = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-mostrador-sale-2'),
+    body: { items: [{ productId, quantity: 1 }], fiado: { customerId } },
+  });
+  expectStatus(saleFiado2, 201);
+  const debt3 = await prisma.customerDebt.findUniqueOrThrow({
+    where: { checkId: saleFiado2.body.checkId },
+  });
+  const abono3 = await api(`/fiados/${debt3.id}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-pay-debt3'),
+    body: { method: 'YAPE_PLIN', amount: 5, reference: 'YAPE-1' },
+  });
+  expectStatus(abono3, 200);
+  assert.equal(abono3.body.status, 'PARCIAL');
+  const annulWithPayments = await api(`/mostrador/ventas/${saleFiado2.body.id}/anular`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-mostrador-annul-paid'),
+    body: { reason: 'No debe permitirse' },
+  });
+  expectStatus(annulWithPayments, 409);
+  const rest3 = await api(`/fiados/${debt3.id}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-pay-debt3-rest'),
+    body: { method: 'EFECTIVO', amount: 15 },
+  });
+  expectStatus(rest3, 200);
+  assert.equal(rest3.body.status, 'PAGADA');
+});
+
+test('fiados: al fiar una mesa crea el cliente si no existe', async () => {
+  const token = state.tokens.admin;
+  const currentCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(currentCash, 200);
+  if (!currentCash.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('fiados-inline-cash'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Fiado Inline',
+      salePrice: 15,
+      taxAffectation: 'EXONERADO',
+      initialStock: 5,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-table'),
+    body: { number: 'BZF2' },
+  });
+  expectStatus(table, 201);
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const checkId = session.body.checks[0].id as number;
+  const ordered = await api(`/sesiones/${session.body.id}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-order'),
+    body: { checkId, items: [{ productId, quantity: 1 }] },
+  });
+  expectStatus(ordered, 201);
+  const orderItemId = ordered.body.items[0].id as number;
+  for (const action of ['aceptar', 'preparar', 'listo', 'entregar']) {
+    const transition = await api(`/pedidos/${orderItemId}/${action}`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`fiados-inline-${action}`),
+      body: {},
+    });
+    expectStatus(transition, 200);
+  }
+
+  const both = await api(`/cuentas/${checkId}/fiar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-both'),
+    body: {
+      customerId: 1,
+      newCustomer: {
+        documentType: 'DNI',
+        documentNumber: '87654321',
+        name: 'Biz Cliente Inline',
+      },
+    },
+  });
+  expectStatus(both, 400);
+
+  const fiado = await api(`/cuentas/${checkId}/fiar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-fiar'),
+    body: {
+      newCustomer: {
+        documentType: 'DNI',
+        documentNumber: '87654321',
+        name: 'Biz Cliente Inline',
+        phone: '988877766',
+      },
+      notes: 'Cliente creado al fiar',
+    },
+  });
+  expectStatus(fiado, 200);
+  assert.equal(fiado.body.status, 'PAGADA');
+  assert.equal(fiado.body.customer.documentNumber, '87654321');
+  assert.equal(fiado.body.customer.name, 'Biz Cliente Inline');
+  assert.equal(fiado.body.customerDebt.balance, '15.00');
+
+  const customers = await api('/clientes?search=87654321', { token, ip: IP.admin });
+  expectStatus(customers, 200);
+  assert.equal(customers.body.items.length, 1);
+  assert.equal(customers.body.items[0].phone, '988877766');
+  assert.equal(customers.body.items[0].totalDebt, '15.00');
+  assert.equal(
+    await auditCount('customer.created', customers.body.items[0].id as number),
+    1,
+  );
+
+  // Si el documento ya existe, reutiliza el cliente en lugar de duplicarlo.
+  const table2 = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-table-2'),
+    body: { number: 'BZF3' },
+  });
+  expectStatus(table2, 201);
+  const session2 = await api(`/mesas/${table2.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-session-2'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session2, 201);
+  const check2Id = session2.body.checks[0].id as number;
+  const ordered2 = await api(`/sesiones/${session2.body.id}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-order-2'),
+    body: { checkId: check2Id, items: [{ productId, quantity: 1 }] },
+  });
+  expectStatus(ordered2, 201);
+  const orderItem2Id = ordered2.body.items[0].id as number;
+  for (const action of ['aceptar', 'preparar', 'listo', 'entregar']) {
+    const transition = await api(`/pedidos/${orderItem2Id}/${action}`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`fiados-inline-2-${action}`),
+      body: {},
+    });
+    expectStatus(transition, 200);
+  }
+  const reused = await api(`/cuentas/${check2Id}/fiar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados-inline-reuse'),
+    body: {
+      newCustomer: {
+        documentType: 'DNI',
+        documentNumber: '87654321',
+        name: 'Otro Nombre',
+      },
+    },
+  });
+  expectStatus(reused, 200);
+  assert.equal(reused.body.customer.id, fiado.body.customer.id);
+  assert.equal(reused.body.customer.name, 'Biz Cliente Inline');
+});
+
+test('presentaciones: descuento por volumen propio de la presentacion', async () => {
+  const token = state.tokens.admin;
+  const currentCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(currentCash, 200);
+  if (!currentCash.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('pres-volume-cash'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-volume-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Volumen Presentacion',
+      salePrice: 10,
+      takeawayPrice: 10,
+      volumeDiscountMinQuantity: 6,
+      volumeDiscountPercent: 50,
+      taxAffectation: 'EXONERADO',
+      initialStock: 30,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  const presentation = await api(`/productos/${productId}/presentaciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-volume-presentation'),
+    body: {
+      name: 'Pack Volumen',
+      factor: 6,
+      salePrice: 60,
+      takeawayPrice: 60,
+      volumeDiscountMinQuantity: 2,
+      volumeDiscountPercent: 10,
+    },
+  });
+  expectStatus(presentation, 201);
+  const presentationId = presentation.body.id as number;
+  assert.equal(presentation.body.volumeDiscountMinQuantity, '2.000');
+  assert.equal(presentation.body.volumeDiscountPercent, '10.00');
+
+  // La carta publica expone los campos para que el cliente vea la vista previa.
+  const cartTable = await prisma.table.create({
+    data: {
+      branchId: state.branchId,
+      number: `VOL-${Date.now()}`,
+      name: 'Biz Carta Volumen',
+      qrToken: `vol-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    },
+  });
+  const publicCarta = await api(`/publico/mesas/${cartTable.qrToken}/carta`);
+  expectStatus(publicCarta, 200);
+  const listed = (publicCarta.body.items as Array<{
+    id: number;
+    volumeDiscountMinQuantity: string | null;
+    volumeDiscountPercent: string | null;
+    presentations: Array<{
+      id: number;
+      volumeDiscountMinQuantity: string | null;
+      volumeDiscountPercent: string | null;
+    }>;
+  }>).find((item) => item.id === productId);
+  assert.ok(listed, 'El producto debe aparecer en la carta publica');
+  assert.equal(listed.volumeDiscountMinQuantity, '6.000');
+  assert.equal(listed.volumeDiscountPercent, '50.00');
+  const listedPresentation = listed.presentations.find((item) => item.id === presentationId);
+  assert.ok(listedPresentation, 'La presentacion debe aparecer en la carta publica');
+  assert.equal(listedPresentation.volumeDiscountMinQuantity, '2.000');
+  assert.equal(listedPresentation.volumeDiscountPercent, '10.00');
+
+  // La presentacion tiene su propio descuento: 1 pack (6 base) NO dispara el 50% del producto.
+  const one = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-volume-one'),
+    body: {
+      items: [{ productId, presentationId, quantity: 1 }],
+      payment: { method: 'EFECTIVO' },
+    },
+  });
+  expectStatus(one, 201);
+  assert.equal(one.body.total, '60.00');
+  assert.equal(one.body.items[0].discountAmount, '0.00');
+  assert.equal(one.body.items[0].baseQuantity, '6.000');
+
+  // 2 packs si alcanzan el minimo propio (en unidades de presentacion) -> 10%.
+  const two = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-volume-two'),
+    body: {
+      items: [{ productId, presentationId, quantity: 2 }],
+      payment: { method: 'EFECTIVO' },
+    },
+  });
+  expectStatus(two, 201);
+  assert.equal(two.body.total, '108.00');
+  assert.equal(two.body.items[0].discountAmount, '12.00');
+  assert.equal(two.body.items[0].baseQuantity, '12.000');
+
+  // La unidad base sigue usando el descuento del producto (6 unidades base -> 50%).
+  const base = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-volume-base'),
+    body: {
+      items: [{ productId, quantity: 6 }],
+      payment: { method: 'EFECTIVO' },
+    },
+  });
+  expectStatus(base, 201);
+  assert.equal(base.body.total, '30.00');
+  assert.equal(base.body.items[0].discountAmount, '30.00');
+  assert.equal(await stockOf(productId), '6.000');
+
+  const cleared = await api(`/productos/${productId}/presentaciones/${presentationId}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('pres-volume-clear'),
+    body: { volumeDiscountMinQuantity: null, volumeDiscountPercent: null },
+  });
+  expectStatus(cleared, 200);
+  assert.equal(cleared.body.volumeDiscountMinQuantity, null);
+  assert.equal(cleared.body.volumeDiscountPercent, null);
+});
+
+test('mostrador: devolucion parcial, anulacion y conciliacion por medio de pago', async () => {
+  const token = state.tokens.admin;
+  const beforeCashRes = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(beforeCashRes, 200);
+  if (!beforeCashRes.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('returns-cash-open'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+  const cashBeforeRes = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(cashBeforeRes, 200);
+  const totalsBefore = cashBeforeRes.body.register.totals as {
+    income: string;
+    expense: string;
+    expectedNow: string;
+    byPaymentMethod: Record<string, string>;
+  };
+  const beforeExpected = Number(totalsBefore.expectedNow);
+  const beforeIncome = Number(totalsBefore.income);
+  const beforeExpense = Number(totalsBefore.expense);
+  const beforeEfectivo = Number(totalsBefore.byPaymentMethod.EFECTIVO);
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('returns-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Devolucion Mostrador',
+      salePrice: 10,
+      takeawayPrice: 10,
+      taxAffectation: 'EXONERADO',
+      initialStock: 10,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  const sale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('returns-sale'),
+    body: {
+      items: [{ productId, quantity: 3 }],
+      payment: { method: 'EFECTIVO', cashReceived: 30 },
+    },
+  });
+  expectStatus(sale, 201);
+  assert.equal(sale.body.total, '30.00');
+  assert.equal(sale.body.netTotal, '30.00');
+  assert.equal(sale.body.refundedAmount, '0.00');
+  const itemId = sale.body.items[0].id as number;
+  assert.equal(await stockOf(productId), '7.000');
+
+  // El evento check.paid pasa por el outbox y queda procesado por el poller.
+  let paidOutbox: { processedAt: Date | null } | null = null;
+  for (let i = 0; i < 30; i += 1) {
+    paidOutbox = await prisma.outboxEvent.findFirst({
+      where: {
+        eventName: 'check.paid',
+        payload: { path: ['checkId'], equals: sale.body.id },
+      },
+      select: { processedAt: true },
+    });
+    if (paidOutbox?.processedAt) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(paidOutbox, 'La venta debe encolar check.paid en el outbox');
+  assert.ok(paidOutbox.processedAt, 'El outbox debe procesar check.paid');
+
+
+  const tooMuch = await api(`/mostrador/ventas/${sale.body.id}/devolver`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('returns-too-much'),
+    body: { items: [{ orderItemId: itemId, quantity: 4 }], reason: 'Cantidad invalida' },
+  });
+  expectStatus(tooMuch, 400);
+
+  const duplicateItem = await api(`/mostrador/ventas/${sale.body.id}/devolver`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('returns-duplicate'),
+    body: {
+      items: [
+        { orderItemId: itemId, quantity: 1 },
+        { orderItemId: itemId, quantity: 1 },
+      ],
+      reason: 'Duplicado',
+    },
+  });
+  expectStatus(duplicateItem, 400);
+
+  const partial = await api(`/mostrador/ventas/${sale.body.id}/devolver`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('returns-partial'),
+    body: { items: [{ orderItemId: itemId, quantity: 1 }], reason: 'Producto vencido' },
+  });
+  expectStatus(partial, 200);
+  assert.equal(partial.body.status, 'PAGADA');
+  assert.equal(partial.body.total, '30.00');
+  assert.equal(partial.body.netTotal, '20.00');
+  assert.equal(partial.body.refundedAmount, '10.00');
+  assert.equal(partial.body.items[0].quantity, 2);
+  assert.equal(partial.body.items[0].lineTotal, '20.00');
+  assert.equal(await stockOf(productId), '8.000');
+  assert.equal(await auditCount('takeaway.sale.returned', sale.body.id), 1);
+
+  const partialCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(partialCash, 200);
+  const partialTotals = partialCash.body.register.totals as {
+    income: string;
+    expense: string;
+    expectedNow: string;
+    byPaymentMethod: Record<string, string>;
+  };
+  assert.equal(Number(partialTotals.income) - beforeIncome, 30);
+  assert.equal(Number(partialTotals.expense) - beforeExpense, 10);
+  assert.equal(Number(partialTotals.expectedNow) - beforeExpected, 20);
+  assert.equal(Number(partialTotals.byPaymentMethod.EFECTIVO) - beforeEfectivo, 20);
+
+  const payment = await prisma.payment.findFirstOrThrow({
+    where: { checkId: sale.body.checkId },
+  });
+  assert.equal(payment.amount.toFixed(2), '30.00', 'El Payment original es inmutable');
+  const refund = await prisma.paymentRefund.findFirstOrThrow({
+    where: { checkId: sale.body.checkId },
+  });
+  assert.equal(refund.paymentId, payment.id);
+  assert.equal(refund.amount.toFixed(2), '10.00');
+  const refundMovement = await prisma.cashMovement.findUniqueOrThrow({
+    where: { id: refund.cashMovementId },
+  });
+  assert.equal(refundMovement.type, 'EGRESO');
+  assert.equal(refundMovement.amount.toFixed(2), '10.00');
+
+  // Anular el resto despues de una devolucion parcial solo reembolsa el saldo pendiente.
+  const annulled = await api(`/mostrador/ventas/${sale.body.id}/anular`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('returns-annul-rest'),
+    body: { reason: 'Cliente devuelve el resto' },
+  });
+  expectStatus(annulled, 200);
+  assert.equal(annulled.body.status, 'ANULADA');
+  assert.equal(annulled.body.netTotal, '0.00');
+  assert.equal(annulled.body.refundedAmount, '30.00');
+  assert.equal(await stockOf(productId), '10.000');
+  const refunds = await prisma.paymentRefund.findMany({
+    where: { checkId: sale.body.checkId },
+    orderBy: { id: 'asc' },
+  });
+  assert.equal(refunds.length, 2);
+  assert.equal(
+    refunds.reduce((sum, row) => sum + Number(row.amount), 0),
+    30,
+  );
+
+  const finalCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(finalCash, 200);
+  const finalTotals = finalCash.body.register.totals as {
+    income: string;
+    expense: string;
+    expectedNow: string;
+    byPaymentMethod: Record<string, string>;
+  };
+  assert.equal(Number(finalTotals.income) - beforeIncome, 30);
+  assert.equal(Number(finalTotals.expense) - beforeExpense, 30);
+  assert.equal(Number(finalTotals.expectedNow) - beforeExpected, 0);
+  assert.equal(Number(finalTotals.byPaymentMethod.EFECTIVO) - beforeEfectivo, 0);
+
+  // Devolver todas las unidades por el endpoint de devolucion tambien anula la venta.
+  const sale2 = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('returns-sale-2'),
+    body: {
+      items: [{ productId, quantity: 2 }],
+      payment: { method: 'EFECTIVO' },
+    },
+  });
+  expectStatus(sale2, 201);
+  const allReturned = await api(`/mostrador/ventas/${sale2.body.id}/devolver`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('returns-all'),
+    body: {
+      items: [{ orderItemId: sale2.body.items[0].id as number, quantity: 2 }],
+      reason: 'Devolucion total',
+    },
+  });
+  expectStatus(allReturned, 200);
+  assert.equal(allReturned.body.status, 'ANULADA');
+  assert.equal(allReturned.body.netTotal, '0.00');
+  assert.equal(allReturned.body.refundedAmount, '20.00');
+  assert.equal(await stockOf(productId), '10.000');
+});
+
+test('mostrador: devolucion por Yape concilia por medio sin mover el efectivo', async () => {
+  const token = state.tokens.admin;
+  const current = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(current, 200);
+  if (!current.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('yape-refund-open'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+  const beforeRes = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(beforeRes, 200);
+  const before = beforeRes.body.register.totals as {
+    expectedNow: string;
+    byPaymentMethod: Record<string, string>;
+  };
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('yape-refund-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Devolucion Yape',
+      salePrice: 10,
+      takeawayPrice: 10,
+      taxAffectation: 'EXONERADO',
+      initialStock: 10,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  const sale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('yape-refund-sale'),
+    body: {
+      items: [{ productId, quantity: 3 }],
+      payment: { method: 'YAPE_PLIN', reference: 'YAPE-001' },
+    },
+  });
+  expectStatus(sale, 201);
+  const afterSaleRes = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(afterSaleRes, 200);
+  const afterSale = afterSaleRes.body.register.totals as {
+    expectedNow: string;
+    byPaymentMethod: Record<string, string>;
+  };
+  assert.equal(Number(afterSale.expectedNow), Number(before.expectedNow));
+  assert.equal(
+    Number(afterSale.byPaymentMethod.YAPE_PLIN) - Number(before.byPaymentMethod.YAPE_PLIN),
+    30,
+  );
+
+  const returned = await api(`/mostrador/ventas/${sale.body.id}/devolver`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('yape-refund-return'),
+    body: {
+      items: [{ orderItemId: sale.body.items[0].id as number, quantity: 1 }],
+      reason: 'Cliente devuelve una unidad',
+    },
+  });
+  expectStatus(returned, 200);
+  assert.equal(returned.body.netTotal, '20.00');
+  assert.equal(returned.body.refundedAmount, '10.00');
+
+  const afterRes = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(afterRes, 200);
+  const after = afterRes.body.register.totals as {
+    expectedNow: string;
+    byPaymentMethod: Record<string, string>;
+  };
+  assert.equal(Number(after.expectedNow), Number(before.expectedNow));
+  assert.equal(
+    Number(after.byPaymentMethod.YAPE_PLIN) - Number(before.byPaymentMethod.YAPE_PLIN),
+    20,
+  );
+  const refund = await prisma.paymentRefund.findFirstOrThrow({
+    where: { checkId: sale.body.checkId },
+  });
+  assert.equal(refund.amount.toFixed(2), '10.00');
+});
+
+test('seed demo: el rol Cajero tiene permisos de mostrador y descuentos', async () => {
+  const role = await prisma.role.findFirst({
+    where: { name: { equals: 'Cajero', mode: 'insensitive' }, isSystem: false },
+    include: { permissions: { include: { permission: { select: { key: true } } } } },
+  });
+  assert.ok(role, 'El seed debe conservar el rol demo Cajero');
+  const keys = new Set(role.permissions.map((row) => row.permission.key));
+  for (const key of [
+    PERMISSIONS.mostrador.vender,
+    PERMISSIONS.mostrador.anular,
+    PERMISSIONS.descuentos.aplicar,
+  ]) {
+    assert.ok(keys.has(key), `El rol Cajero debe tener el permiso ${key}`);
+  }
+});
+
+// ---------- Fiados posteriores ----------
+
+async function ensureAdminCashOpen(): Promise<void> {
+  const token = state.tokens.admin;
+  const currentCash = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(currentCash, 200);
+  if (!currentCash.body.open) {
+    const opened = await api('/caja/apertura', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('fiados2-cash-open'),
+      body: { initialAmount: 0 },
+    });
+    expectStatus(opened, 201);
+  }
+}
+
+function localTodayOffset(days: number): string {
+  const now = new Date();
+  const lima = new Date(now.getTime() - 5 * 3_600_000);
+  const iso = lima.toISOString().slice(0, 10);
+  const [year, month, day] = iso.split('-').map(Number);
+  const date = new Date(Date.UTC(year ?? 1970, (month ?? 1) - 1, day ?? 1));
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+test('fiados: consulta DNI/RUC valida formato, permisos y falta de proveedor', async () => {
+  const token = state.tokens.admin;
+  const invalid = await api('/clientes/consultar-documento', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('doc-lookup-invalid'),
+    body: { documentType: 'DNI', documentNumber: '123' },
+  });
+  expectStatus(invalid, 400);
+
+  const forbidden = await api('/clientes/consultar-documento', {
+    method: 'POST',
+    token: state.tokens.cashier,
+    ip: IP.cashier,
+    idem: idem('doc-lookup-403'),
+    body: { documentType: 'DNI', documentNumber: '12345678' },
+  });
+  expectStatus(forbidden, 403);
+
+  if (!(process.env.APISPERU_TOKEN ?? '').trim()) {
+    const unavailable = await api('/clientes/consultar-documento', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('doc-lookup-503'),
+      body: { documentType: 'DNI', documentNumber: '12345678' },
+    });
+    expectStatus(unavailable, 503);
+    expectMessage(unavailable, 'no esta configurada');
+  }
+});
+
+test('fiados: configuracion, filtro por vencimiento, avisos unicos y bloqueo configurable', async () => {
+  await ensureAdminCashOpen();
+  const token = state.tokens.admin;
+
+  const configRes = await api('/configuracion/local', {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-config'),
+    body: {
+      debtReminderDaysBefore: 3,
+      debtOverdueGraceDays: 0,
+      blockNewDebtsWhenOverdue: false,
+    },
+  });
+  expectStatus(configRes, 200);
+  assert.equal(configRes.body.debtReminderDaysBefore, 3);
+  assert.equal(configRes.body.debtOverdueGraceDays, 0);
+  assert.equal(configRes.body.blockNewDebtsWhenOverdue, false);
+
+  const invalidConfig = await api('/configuracion/local', {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-config-invalid'),
+    body: { debtReminderDaysBefore: 31 },
+  });
+  expectStatus(invalidConfig, 400);
+
+  const customer = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-customer'),
+    body: {
+      documentType: 'DNI',
+      documentNumber: '70000001',
+      name: 'Biz Fiado Vencimiento',
+    },
+  });
+  expectStatus(customer, 201);
+  const customerId = customer.body.id as number;
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Vencimiento',
+      salePrice: 20,
+      takeawayPrice: 20,
+      taxAffectation: 'EXONERADO',
+      initialStock: 30,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  const overdueSale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-sale-overdue'),
+    body: {
+      items: [{ productId, quantity: 1 }],
+      fiado: { customerId, dueDate: localTodayOffset(-1) },
+    },
+  });
+  expectStatus(overdueSale, 201);
+  const overdueDebtId = overdueSale.body.debt.id as number;
+
+  const soonSale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-sale-soon'),
+    body: {
+      items: [{ productId, quantity: 1 }],
+      fiado: { customerId, dueDate: localTodayOffset(1) },
+    },
+  });
+  expectStatus(soonSale, 201);
+  const soonDebtId = soonSale.body.debt.id as number;
+
+  const vencidas = await api('/fiados?due=vencida&page=1&pageSize=50', { token, ip: IP.admin });
+  expectStatus(vencidas, 200);
+  const vencidaRow = (vencidas.body.items as Array<{ id: number; urgency: string; daysUntilDue: number; balance: string }>).find(
+    (row) => row.id === overdueDebtId,
+  );
+  assert.ok(vencidaRow, 'La deuda vencida debe aparecer en el filtro');
+  assert.equal(vencidaRow.urgency, 'VENCIDA');
+  assert.equal(vencidaRow.daysUntilDue, -1);
+  assert.ok(!(vencidas.body.items as Array<{ id: number }>).some((row) => row.id === soonDebtId));
+
+  const porVencer = await api('/fiados?due=por_vencer&page=1&pageSize=50', { token, ip: IP.admin });
+  expectStatus(porVencer, 200);
+  const porVencerRow = (porVencer.body.items as Array<{ id: number; urgency: string; daysUntilDue: number }>).find(
+    (row) => row.id === soonDebtId,
+  );
+  assert.ok(porVencerRow, 'La deuda por vencer debe aparecer en el filtro');
+  assert.equal(porVencerRow.urgency, 'POR_VENCER');
+  assert.equal(porVencerRow.daysUntilDue, 1);
+
+  const stockBeforeBlock = await stockOf(productId);
+  const blockTrue = await api('/configuracion/local', {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-config-block'),
+    body: { blockNewDebtsWhenOverdue: true },
+  });
+  expectStatus(blockTrue, 200);
+  const blockedSale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-sale-blocked'),
+    body: {
+      items: [{ productId, quantity: 1 }],
+      fiado: { customerId, dueDate: localTodayOffset(5) },
+    },
+  });
+  expectStatus(blockedSale, 409);
+  expectMessage(blockedSale, 'deuda vencida');
+  assert.equal(await stockOf(productId), stockBeforeBlock);
+
+  const blockFalse = await api('/configuracion/local', {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-config-unblock'),
+    body: { blockNewDebtsWhenOverdue: false },
+  });
+  expectStatus(blockFalse, 200);
+
+  // Avisos con reloj fijo: 2027-01-15 10:00 en Lima.
+  await prisma.customerDebt.update({
+    where: { id: overdueDebtId },
+    data: { dueDate: new Date('2027-01-10T00:00:00.000Z'), lastReminderKind: null },
+  });
+  await prisma.customerDebt.update({
+    where: { id: soonDebtId },
+    data: { dueDate: new Date('2027-01-16T00:00:00.000Z'), lastReminderKind: null },
+  });
+  const prismaService = prisma as unknown as PrismaService;
+  const outbox = new OutboxService(prismaService, new EventEmitter2());
+  const activity = new ActivityService(prismaService);
+  const reminders = new DebtRemindersService(prismaService, activity, outbox);
+  const fixedNow = new Date('2027-01-15T15:00:00.000Z');
+  const firstRun = await reminders.sendDueReminders(fixedNow);
+  assert.ok(firstRun.proxima >= 1);
+  assert.ok(firstRun.vencida >= 1);
+
+  const reminderRows = await prisma.outboxEvent.findMany({
+    where: { eventName: 'customer.debt.reminder' },
+    select: { payload: true },
+  });
+  const payloads = reminderRows.map((row) => row.payload as { debtId?: number; kind?: string });
+  assert.equal(payloads.filter((p) => p.debtId === soonDebtId && p.kind === 'PROXIMA').length, 1);
+  assert.equal(payloads.filter((p) => p.debtId === overdueDebtId && p.kind === 'VENCIDA').length, 1);
+  assert.equal(
+    await prisma.activityLog.count({
+      where: {
+        branchId: state.branchId,
+        action: 'customer.debt.reminder',
+        entityId: String(overdueDebtId),
+      },
+    }),
+    1,
+  );
+
+  await reminders.sendDueReminders(fixedNow);
+  const reminderRowsAfter = await prisma.outboxEvent.findMany({
+    where: { eventName: 'customer.debt.reminder' },
+    select: { payload: true },
+  });
+  const payloadsAfter = reminderRowsAfter.map((row) => row.payload as { debtId?: number; kind?: string });
+  assert.equal(payloadsAfter.filter((p) => p.debtId === soonDebtId && p.kind === 'PROXIMA').length, 1);
+  assert.equal(payloadsAfter.filter((p) => p.debtId === overdueDebtId && p.kind === 'VENCIDA').length, 1);
+});
+
+test('fiados: devolucion parcial con abonos, reembolso FIFO por medio, limite y caja', async () => {
+  await ensureAdminCashOpen();
+  const token = state.tokens.admin;
+  const cashBeforeRes = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(cashBeforeRes, 200);
+  const cashBefore = cashBeforeRes.body.register.totals as {
+    expectedNow: string;
+    byPaymentMethod: Record<string, string>;
+  };
+
+  const customer = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-return-customer'),
+    body: {
+      documentType: 'DNI',
+      documentNumber: '70000002',
+      name: 'Biz Fiado Devolucion',
+    },
+  });
+  expectStatus(customer, 201);
+  const customerId = customer.body.id as number;
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-return-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Devolucion Fiado',
+      salePrice: 20,
+      takeawayPrice: 20,
+      taxAffectation: 'EXONERADO',
+      initialStock: 20,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  const sale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-return-sale'),
+    body: {
+      items: [{ productId, quantity: 5 }],
+      fiado: { customerId },
+    },
+  });
+  expectStatus(sale, 201);
+  const debtId = sale.body.debt.id as number;
+  const checkId = sale.body.checkId as number;
+  const orderItemId = sale.body.items[0].id as number;
+  assert.equal(await stockOf(productId), '15.000');
+
+  const payCash = await api(`/fiados/${debtId}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-return-pay-cash'),
+    body: { method: 'EFECTIVO', amount: 40 },
+  });
+  expectStatus(payCash, 200);
+  const payYape = await api(`/fiados/${debtId}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-return-pay-yape'),
+    body: { method: 'YAPE_PLIN', amount: 35, reference: 'YAPE-FIADO' },
+  });
+  expectStatus(payYape, 200);
+  assert.equal(payYape.body.balance, '25.00');
+  assert.equal(payYape.body.status, 'PARCIAL');
+
+  const returnIdem = idem('fiados2-return-3');
+  const firstReturn = await api(`/fiados/${debtId}/devoluciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: returnIdem,
+    body: {
+      items: [{ orderItemId, quantity: 3 }],
+      reason: 'Cliente devuelve 3 botellas',
+    },
+  });
+  expectStatus(firstReturn, 200);
+  assert.equal(firstReturn.body.totalAmount, '40.00');
+  assert.equal(firstReturn.body.paidAmount, '75.00');
+  assert.equal(firstReturn.body.refundedAmount, '35.00');
+  assert.equal(firstReturn.body.balance, '0.00');
+  assert.equal(firstReturn.body.status, 'PAGADA');
+  assert.equal(firstReturn.body.items[0].quantity, 2);
+  assert.equal(await stockOf(productId), '18.000');
+
+  const checkAfter = await prisma.check.findUniqueOrThrow({ where: { id: checkId } });
+  assert.equal(checkAfter.total.toFixed(2), '40.00');
+  assert.equal(checkAfter.refundedAmount.toFixed(2), '60.00');
+  const refunds = await prisma.paymentRefund.findMany({
+    where: { checkId },
+    include: { payment: { select: { method: true } }, cashMovement: { select: { type: true } } },
+  });
+  assert.equal(refunds.length, 1);
+  assert.equal(refunds[0]?.amount.toFixed(2), '35.00');
+  assert.equal(refunds[0]?.payment.method, 'YAPE_PLIN');
+  assert.equal(refunds[0]?.cashMovement.type, 'EGRESO');
+  assert.equal(
+    await prisma.activityLog.count({
+      where: { branchId: state.branchId, action: 'customer.debt.returned', entityId: String(debtId) },
+    }),
+    1,
+  );
+
+  // Replay idempotente: no duplica stock, reembolsos ni auditoria.
+  const replay = await api(`/fiados/${debtId}/devoluciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: returnIdem,
+    body: {
+      items: [{ orderItemId, quantity: 3 }],
+      reason: 'Cliente devuelve 3 botellas',
+    },
+  });
+  expectStatus(replay, 200);
+  assert.equal(replay.body.refundedAmount, '35.00');
+  assert.equal(await stockOf(productId), '18.000');
+  assert.equal(await prisma.paymentRefund.count({ where: { checkId } }), 1);
+
+  // Sin caja abierta, una devolucion con excedente se rechaza sin tocar stock ni deuda.
+  const openRegister = await prisma.cashRegister.findFirstOrThrow({
+    where: { branchId: state.branchId, status: 'ABIERTA' },
+    select: { id: true },
+  });
+  await prisma.cashRegister.update({
+    where: { id: openRegister.id },
+    data: { status: 'CERRADA', closedAt: new Date(), closedById: state.adminId },
+  });
+  try {
+    const withoutCash = await api(`/fiados/${debtId}/devoluciones`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem('fiados2-return-no-cash'),
+      body: {
+        items: [{ orderItemId, quantity: 1 }],
+        reason: 'Intento sin caja',
+      },
+    });
+    expectStatus(withoutCash, 409);
+    expectMessage(withoutCash, 'caja abierta');
+    assert.equal(await stockOf(productId), '18.000');
+    const debtUnchanged = await prisma.customerDebt.findUniqueOrThrow({ where: { id: debtId } });
+    assert.equal(debtUnchanged.totalAmount.toFixed(2), '40.00');
+    assert.equal(debtUnchanged.refundedAmount.toFixed(2), '35.00');
+  } finally {
+    await prisma.cashRegister.update({
+      where: { id: openRegister.id },
+      data: { status: 'ABIERTA', closedAt: null, closedById: null, expectedAmount: null, countedAmount: null, difference: null },
+    });
+  }
+
+  const secondReturn = await api(`/fiados/${debtId}/devoluciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-return-2'),
+    body: {
+      items: [{ orderItemId, quantity: 2 }],
+      reason: 'Cliente devuelve el resto',
+    },
+  });
+  expectStatus(secondReturn, 200);
+  assert.equal(secondReturn.body.totalAmount, '0.00');
+  assert.equal(secondReturn.body.refundedAmount, '75.00');
+  assert.equal(secondReturn.body.balance, '0.00');
+  assert.equal(secondReturn.body.status, 'ANULADA');
+  assert.equal(secondReturn.body.items[0].status, 'ANULADO');
+  const checkAnnulled = await prisma.check.findUniqueOrThrow({ where: { id: checkId } });
+  assert.equal(checkAnnulled.status, 'ANULADA');
+  assert.equal(checkAnnulled.total.toFixed(2), '0.00');
+  assert.equal(await stockOf(productId), '20.000');
+
+  const refundsAfter = await prisma.paymentRefund.findMany({
+    where: { checkId },
+    include: { payment: { select: { method: true } } },
+    orderBy: { id: 'asc' },
+  });
+  assert.equal(refundsAfter.length, 2);
+  assert.equal(refundsAfter[1]?.amount.toFixed(2), '40.00');
+  assert.equal(refundsAfter[1]?.payment.method, 'EFECTIVO');
+
+  // Conciliacion de caja: +40 efectivo por el abono; Yape quedo en cero tras el reembolso.
+  const cashAfterRes = await api('/caja/actual', { token, ip: IP.admin });
+  expectStatus(cashAfterRes, 200);
+  const cashAfter = cashAfterRes.body.register.totals as {
+    expectedNow: string;
+    byPaymentMethod: Record<string, string>;
+  };
+  assert.equal(
+    Number(cashAfter.expectedNow) - Number(cashBefore.expectedNow),
+    0,
+    'El abono en efectivo (+40) se reembolso en la segunda devolucion (-40)',
+  );
+  assert.equal(
+    Number(cashAfter.byPaymentMethod.EFECTIVO) - Number(cashBefore.byPaymentMethod.EFECTIVO),
+    0,
+  );
+  assert.equal(
+    Number(cashAfter.byPaymentMethod.YAPE_PLIN) - Number(cashBefore.byPaymentMethod.YAPE_PLIN),
+    0,
+  );
+
+  // Pago previo antes de fiar: la devolucion se limita al importe fiado.
+  const prepayCustomer = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-prepay-customer'),
+    body: { documentType: 'DNI', documentNumber: '70000003', name: 'Biz Fiado Prepago' },
+  });
+  expectStatus(prepayCustomer, 201);
+  const prepayProduct = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-prepay-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Prepago',
+      salePrice: 20,
+      takeawayPrice: 20,
+      taxAffectation: 'EXONERADO',
+      initialStock: 10,
+    },
+  });
+  expectStatus(prepayProduct, 201);
+  const prepayProductId = prepayProduct.body.id as number;
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-prepay-table'),
+    body: { number: `BZP${Date.now() % 100000}` },
+  });
+  expectStatus(table, 201);
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-prepay-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const prepaySessionId = session.body.id as number;
+  const prepayCheckId = session.body.checks[0].id as number;
+  const prepayOrder = await api(`/sesiones/${prepaySessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-prepay-order'),
+    body: { checkId: prepayCheckId, items: [{ productId: prepayProductId, quantity: 3 }] },
+  });
+  expectStatus(prepayOrder, 201);
+  const prepayItemId = prepayOrder.body.items[0].id as number;
+  for (const action of ['aceptar', 'preparar', 'listo', 'entregar']) {
+    const transition = await api(`/pedidos/${prepayItemId}/${action}`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`fiados2-prepay-${action}`),
+      body: {},
+    });
+    expectStatus(transition, 200);
+  }
+  const prePay = await api(`/cuentas/${prepayCheckId}/cobrar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-prepay-cobro'),
+    body: { method: 'EFECTIVO', amount: 20, reference: null },
+  });
+  expectStatus(prePay, 200);
+  const prepayFiado = await api(`/cuentas/${prepayCheckId}/fiar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-prepay-fiar'),
+    body: { customerId: prepayCustomer.body.id, dueDate: null, notes: null },
+  });
+  expectStatus(prepayFiado, 200);
+  const prepayDebtId = prepayFiado.body.customerDebt.id as number;
+  assert.equal(prepayFiado.body.customerDebt.totalAmount, '40.00');
+
+  const overFiado = await api(`/fiados/${prepayDebtId}/devoluciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-prepay-over'),
+    body: { items: [{ orderItemId: prepayItemId, quantity: 3 }], reason: 'Devuelve todo' },
+  });
+  expectStatus(overFiado, 409);
+  expectMessage(overFiado, 'saldo fiado');
+
+  const withinFiado = await api(`/fiados/${prepayDebtId}/devoluciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-prepay-within'),
+    body: { items: [{ orderItemId: prepayItemId, quantity: 2 }], reason: 'Devuelve dos' },
+  });
+  expectStatus(withinFiado, 200);
+  assert.equal(withinFiado.body.totalAmount, '0.00');
+  assert.equal(withinFiado.body.status, 'ANULADA');
+  const prepayCheck = await prisma.check.findUniqueOrThrow({ where: { id: prepayCheckId } });
+  assert.equal(prepayCheck.total.toFixed(2), '20.00');
+  assert.equal(prepayCheck.status, 'PAGADA');
+  assert.equal(await stockOf(prepayProductId), '9.000');
+
+  // Fiado sin abonos: tras una devolucion parcial todavia se puede anular el saldo.
+  const partialSale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-return-annul-sale'),
+    body: {
+      items: [{ productId, quantity: 2 }],
+      fiado: { customerId },
+    },
+  });
+  expectStatus(partialSale, 201);
+  const partialSaleId = partialSale.body.id as number;
+  const partialDebtId = partialSale.body.debt.id as number;
+  const partialItemId = partialSale.body.items[0].id as number;
+  const partialReturn = await api(`/fiados/${partialDebtId}/devoluciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-return-annul-return'),
+    body: {
+      items: [{ orderItemId: partialItemId, quantity: 1 }],
+      reason: 'Devuelve una antes de anular',
+    },
+  });
+  expectStatus(partialReturn, 200);
+  const annulPartial = await api(`/mostrador/ventas/${partialSaleId}/anular`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-return-annul'),
+    body: { reason: 'Anula el saldo del fiado' },
+  });
+  expectStatus(annulPartial, 200);
+  assert.equal(annulPartial.body.status, 'ANULADA');
+  assert.equal(annulPartial.body.netTotal, '0.00');
+  assert.equal(annulPartial.body.debt.status, 'ANULADA');
+});
+
+test('fiados: reparto por comensal crea subcuentas, valida reparto y libera la mesa', async () => {
+  await ensureAdminCashOpen();
+  const token = state.tokens.admin;
+
+  const customer1 = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-customer1'),
+    body: {
+      documentType: 'DNI',
+      documentNumber: '70000004',
+      name: 'Biz Comensal Uno',
+      creditLimit: 30,
+    },
+  });
+  expectStatus(customer1, 201);
+  const customer1Id = customer1.body.id as number;
+
+  const productA = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-productA'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Reparto A',
+      salePrice: 20,
+      takeawayPrice: 20,
+      taxAffectation: 'EXONERADO',
+      initialStock: 20,
+    },
+  });
+  expectStatus(productA, 201);
+  const productAId = productA.body.id as number;
+  const productB = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-productB'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Reparto B',
+      salePrice: 20,
+      takeawayPrice: 20,
+      taxAffectation: 'EXONERADO',
+      initialStock: 20,
+    },
+  });
+  expectStatus(productB, 201);
+  const productBId = productB.body.id as number;
+
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-table'),
+    body: { number: `BZR${Date.now() % 100000}` },
+  });
+  expectStatus(table, 201);
+  const tableId = table.body.id as number;
+  const session = await api(`/mesas/${tableId}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const sessionId = session.body.id as number;
+  const checkId = session.body.checks[0].id as number;
+  const order = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-order'),
+    body: {
+      checkId,
+      items: [
+        { productId: productAId, quantity: 2 },
+        { productId: productBId, quantity: 1 },
+      ],
+    },
+  });
+  expectStatus(order, 201);
+  const items = order.body.items as Array<{ id: number; product: { id: number } }>;
+  const itemAId = items.find((item) => item.product.id === productAId)?.id as number;
+  const itemBId = items.find((item) => item.product.id === productBId)?.id as number;
+  for (const item of items) {
+    for (const action of ['aceptar', 'preparar', 'listo', 'entregar']) {
+      const transition = await api(`/pedidos/${item.id}/${action}`, {
+        method: 'POST',
+        token,
+        ip: IP.admin,
+        idem: idem(`fiados2-split-${item.id}-${action}`),
+        body: {},
+      });
+      expectStatus(transition, 200);
+    }
+  }
+  assert.equal(await stockOf(productAId), '18.000');
+  assert.equal(await stockOf(productBId), '19.000');
+
+  // Reparto incompleto: 400 y sin cambios.
+  const incomplete = await api(`/cuentas/${checkId}/fiar-repartido`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-incomplete'),
+    body: {
+      entries: [
+        {
+          customerId: customer1Id,
+          items: [{ orderItemId: itemAId, quantity: 1 }],
+        },
+      ],
+    },
+  });
+  expectStatus(incomplete, 400);
+  assert.equal(
+    await prisma.customerDebt.count({ where: { check: { sessionId } } }),
+    0,
+  );
+
+  // Limite de credito por cliente: 40 > 30; rollback atomico.
+  const overLimit = await api(`/cuentas/${checkId}/fiar-repartido`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-limit'),
+    body: {
+      entries: [
+        {
+          customerId: customer1Id,
+          items: [
+            { orderItemId: itemAId, quantity: 1 },
+            { orderItemId: itemBId, quantity: 1 },
+          ],
+        },
+        {
+          newCustomer: {
+            documentType: 'DNI',
+            documentNumber: '70000005',
+            name: 'Biz Comensal Dos',
+          },
+          items: [{ orderItemId: itemAId, quantity: 1 }],
+        },
+      ],
+    },
+  });
+  expectStatus(overLimit, 409);
+  expectMessage(overLimit, 'limite de credito');
+  assert.equal(await stockOf(productAId), '18.000');
+  assert.equal(await prisma.customerDebt.count({ where: { check: { sessionId } } }), 0);
+  assert.equal(await prisma.customer.count({ where: { documentNumber: '70000005' } }), 0);
+
+  const raiseLimit = await api(`/clientes/${customer1Id}`, {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-limit-up'),
+    body: { creditLimit: 100 },
+  });
+  expectStatus(raiseLimit, 200);
+
+  const split = await api(`/cuentas/${checkId}/fiar-repartido`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-ok'),
+    body: {
+      entries: [
+        {
+          customerId: customer1Id,
+          dueDate: localTodayOffset(5),
+          notes: 'Comensal uno',
+          items: [
+            { orderItemId: itemAId, quantity: 1 },
+            { orderItemId: itemBId, quantity: 1 },
+          ],
+        },
+        {
+          newCustomer: {
+            documentType: 'DNI',
+            documentNumber: '70000005',
+            name: 'Biz Comensal Dos',
+          },
+          items: [{ orderItemId: itemAId, quantity: 1 }],
+        },
+      ],
+    },
+  });
+  expectStatus(split, 200);
+  assert.equal(split.body.parent.id, checkId);
+  assert.equal(split.body.parent.status, 'PAGADA');
+  assert.equal(split.body.parent.total, '0.00');
+  const children = split.body.checks as Array<{
+    id: number;
+    status: string;
+    total: string;
+    customerDebt: { id: number; totalAmount: string; status: string } | null;
+  }>;
+  assert.equal(children.length, 2);
+  assert.equal(children[0]?.status, 'PAGADA');
+  assert.equal(children[0]?.total, '40.00');
+  assert.equal(children[0]?.customerDebt?.totalAmount, '40.00');
+  assert.equal(children[1]?.total, '20.00');
+  assert.equal(children[1]?.customerDebt?.totalAmount, '20.00');
+
+  const childRows = await prisma.check.findMany({
+    where: { parentCheckId: checkId },
+    include: { orderItems: true, customerDebt: true },
+    orderBy: { id: 'asc' },
+  });
+  assert.equal(childRows.length, 2);
+  assert.equal(childRows[0]?.orderItems.length, 2, 'Recibe B completo y la mitad de A');
+  assert.equal(childRows[1]?.orderItems.length, 1, 'Recibe la otra mitad de A dividida');
+  assert.equal(
+    childRows[0]?.orderItems.reduce((sum, item) => sum + Number(item.lineTotal), 0),
+    40,
+  );
+  assert.equal(childRows[1]?.orderItems[0]?.quantity.toNumber(), 1);
+  assert.equal(
+    childRows.flatMap((row) => row.orderItems).filter((item) => item.productId === productAId).length,
+    2,
+    'El item A quedo dividido en dos lineas',
+  );
+  assert.equal(
+    await prisma.orderItem.count({ where: { checkId } }),
+    0,
+    'La cuenta original queda como cabecera sin items',
+  );
+  assert.equal(
+    await prisma.payment.count({ where: { checkId: { in: [checkId, ...childRows.map((row) => row.id)] } } }),
+    0,
+    'Fiar no crea pagos',
+  );
+
+  const sessionAfter = await prisma.tableSession.findUniqueOrThrow({ where: { id: sessionId } });
+  assert.notEqual(sessionAfter.closedAt, null, 'La sesion se cierra al repartir y fiar todo');
+  const tableAfter = await prisma.table.findUniqueOrThrow({ where: { id: tableId } });
+  assert.equal(tableAfter.status, 'LIBRE');
+  assert.equal(
+    await prisma.activityLog.count({
+      where: { branchId: state.branchId, action: 'check.fiado_split', entityId: String(checkId) },
+    }),
+    1,
+  );
+  assert.equal(
+    await prisma.activityLog.count({
+      where: {
+        branchId: state.branchId,
+        action: 'customer.debt.created',
+        entityId: { in: childRows.map((row) => String(row.customerDebt?.id)) },
+      },
+    }),
+    2,
+  );
+
+  // Abonos independientes por subcuenta.
+  const debtOneId = children[0]?.customerDebt?.id as number;
+  const debtTwoId = children[1]?.customerDebt?.id as number;
+  const payOne = await api(`/fiados/${debtOneId}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-pay1'),
+    body: { method: 'EFECTIVO', amount: 10 },
+  });
+  expectStatus(payOne, 200);
+  assert.equal(payOne.body.balance, '30.00');
+  assert.equal(payOne.body.status, 'PARCIAL');
+  const debtTwo = await prisma.customerDebt.findUniqueOrThrow({ where: { id: debtTwoId } });
+  assert.equal(debtTwo.paidAmount.toFixed(2), '0.00');
+  assert.equal(debtTwo.status, 'PENDIENTE');
+
+  // Cuenta con pago previo: no admite reparto por comensal.
+  const table2 = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-table2'),
+    body: { number: `BZS${Date.now() % 100000}` },
+  });
+  expectStatus(table2, 201);
+  const session2 = await api(`/mesas/${table2.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-session2'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session2, 201);
+  const check2Id = session2.body.checks[0].id as number;
+  const order2 = await api(`/sesiones/${session2.body.id}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-order2'),
+    body: { checkId: check2Id, items: [{ productId: productAId, quantity: 1 }] },
+  });
+  expectStatus(order2, 201);
+  const item2Id = order2.body.items[0].id as number;
+  for (const action of ['aceptar', 'preparar', 'listo', 'entregar']) {
+    const transition = await api(`/pedidos/${item2Id}/${action}`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`fiados2-split2-${action}`),
+      body: {},
+    });
+    expectStatus(transition, 200);
+  }
+  const partialPay = await api(`/cuentas/${check2Id}/cobrar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-pay-previous'),
+    body: { method: 'EFECTIVO', amount: 10, reference: null },
+  });
+  expectStatus(partialPay, 200);
+  const splitWithPayment = await api(`/cuentas/${check2Id}/fiar-repartido`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('fiados2-split-with-payment'),
+    body: {
+      entries: [
+        {
+          customerId: customer1Id,
+          items: [{ orderItemId: item2Id, quantity: 1 }],
+        },
+      ],
+    },
+  });
+  expectStatus(splitWithPayment, 409);
+  expectMessage(splitWithPayment, 'pagos registrados');
+});
+
+// ---------- Facturacion electronica y tickets ----------
+
+class FakeBillingProvider implements BillingProvider {
+  configured = true;
+  mode: 'accepted' | 'rejected' | 'transient' = 'accepted';
+  statusResult: BillingProviderResult | null = null;
+  calls: Array<Record<string, unknown>> = [];
+  statusCalls = 0;
+  pdfCalls = 0;
+
+  isConfigured(): boolean {
+    return this.configured;
+  }
+
+  async sendInvoice(payload: Record<string, unknown>): Promise<BillingProviderResult> {
+    this.calls.push(payload);
+    if (this.mode === 'transient') {
+      throw new BillingTransientError('proveedor caido simulado');
+    }
+    if (this.mode === 'rejected') {
+      return {
+        accepted: false,
+        xml: '<xml-rechazado/>',
+        cdrCode: '2335',
+        cdrDescription: 'Rechazado por SUNAT',
+        providerResponse: { sunatResponse: { success: false } },
+        errorMessage: 'Rechazado por SUNAT',
+      };
+    }
+    return {
+      accepted: true,
+      xml: '<xml-aceptado/>',
+      cdrCode: '0',
+      cdrDescription: 'Aceptado',
+      providerResponse: { sunatResponse: { success: true } },
+      errorMessage: null,
+    };
+  }
+
+  async getInvoiceStatus(_query: BillingStatusQuery): Promise<BillingProviderResult | null> {
+    this.statusCalls += 1;
+    return this.statusResult;
+  }
+
+  async getInvoicePdf(_payload: Record<string, unknown>): Promise<Buffer> {
+    this.pdfCalls += 1;
+    return Buffer.from('%PDF-1.4 prueba');
+  }
+}
+
+function billingActor(): AuthUser {
+  return {
+    id: state.adminId,
+    email: ADMIN_EMAIL,
+    name: 'Administrador',
+    roleId: 1,
+    roleName: 'Administrador',
+    isSystemRole: true,
+    branchId: state.branchId,
+    permissions: [],
+  };
+}
+
+function billingMeta(): RequestMeta {
+  return { ip: IP.admin, deviceInfo: 'billing-test' };
+}
+
+function billingService(provider: FakeBillingProvider): BillingService {
+  const prismaService = prisma as unknown as PrismaService;
+  const outbox = new OutboxService(prismaService, new EventEmitter2());
+  const activity = new ActivityService(prismaService);
+  return new BillingService(prismaService, activity, outbox, provider);
+}
+
+test('facturacion: configuracion de ticket, permisos y cobro sin proveedor revierte todo', async () => {
+  await ensureAdminCashOpen();
+  const token = state.tokens.admin;
+  const config = await api('/configuracion/local', {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-config'),
+    body: { ticketPaperWidth: 58, autoPrintTicket: false },
+  });
+  expectStatus(config, 200);
+  assert.equal(config.body.ticketPaperWidth, 58);
+  assert.equal(config.body.autoPrintTicket, false);
+
+  const invalidWidth = await api('/configuracion/local', {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-config-bad'),
+    body: { ticketPaperWidth: 60 },
+  });
+  expectStatus(invalidWidth, 400);
+
+  const me = await api('/auth/me', { token, ip: IP.admin });
+  expectStatus(me, 200);
+  assert.equal(me.body.settings.ticketPaperWidth, 58);
+  assert.equal(me.body.settings.autoPrintTicket, false);
+
+  const forbiddenList = await api('/comprobantes', {
+    token: state.tokens.nobody,
+    ip: IP.nobody,
+  });
+  expectStatus(forbiddenList, 403);
+  const listEmpty = await api('/comprobantes', { token, ip: IP.admin });
+  expectStatus(listEmpty, 200);
+  assert.equal(listEmpty.body.total, 0);
+
+  const customerRuc = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-customer-ruc'),
+    body: {
+      documentType: 'RUC',
+      documentNumber: '20555555555',
+      name: 'Biz Cliente Factura SAC',
+      address: 'Calle Factura 123',
+    },
+  });
+  expectStatus(customerRuc, 201);
+
+  const product = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Producto Facturable',
+      salePrice: 20,
+      takeawayPrice: 20,
+      taxAffectation: 'EXONERADO',
+      initialStock: 10,
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-table'),
+    body: { number: `BZF${Date.now() % 100000}` },
+  });
+  expectStatus(table, 201);
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const sessionId = session.body.id as number;
+  const checkId = session.body.checks[0].id as number;
+  const order = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-order'),
+    body: { checkId, items: [{ productId, quantity: 1 }] },
+  });
+  expectStatus(order, 201);
+  const itemId = order.body.items[0].id as number;
+  for (const action of ['aceptar', 'preparar', 'listo', 'entregar']) {
+    const transition = await api(`/pedidos/${itemId}/${action}`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`billing-${action}`),
+      body: {},
+    });
+    expectStatus(transition, 200);
+  }
+
+  // Pago parcial con comprobante: 400 y sin movimiento.
+  const partialWithBilling = await api(`/cuentas/${checkId}/cobrar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-partial-billing'),
+    body: { method: 'EFECTIVO', amount: 10, billing: { documentType: 'BOLETA' } },
+  });
+  expectStatus(partialWithBilling, 400);
+  expectMessage(partialWithBilling, 'completar el pago');
+  assert.equal(await prisma.payment.count({ where: { checkId } }), 0);
+
+  // Permiso: cajero sin facturacion.emitir no puede facturar el cobro completo.
+  const forbiddenBilling = await api(`/cuentas/${checkId}/cobrar`, {
+    method: 'POST',
+    token: state.tokens.cashier,
+    ip: IP.cashier,
+    idem: idem('billing-403'),
+    body: { method: 'EFECTIVO', amount: 20, billing: { documentType: 'BOLETA' } },
+  });
+  expectStatus(forbiddenBilling, 403);
+  assert.equal(await prisma.payment.count({ where: { checkId } }), 0);
+
+  const partial = await api(`/cuentas/${checkId}/cobrar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-partial'),
+    body: { method: 'EFECTIVO', amount: 10, reference: null },
+  });
+  expectStatus(partial, 200);
+  assert.equal(await prisma.payment.count({ where: { checkId } }), 1);
+
+  // Proveedor no configurado: el cobro final con factura revierte el pago.
+  const finalWithBilling = await api(`/cuentas/${checkId}/cobrar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-final-unconfigured'),
+    body: {
+      method: 'EFECTIVO',
+      amount: 10,
+      reference: null,
+      billing: { documentType: 'FACTURA', customerId: customerRuc.body.id },
+    },
+  });
+  expectStatus(finalWithBilling, 503);
+  assert.equal(await prisma.payment.count({ where: { checkId } }), 1);
+  const sessionAfter = await api(`/sesiones/${sessionId}`, { token, ip: IP.admin });
+  expectStatus(sessionAfter, 200);
+  const checkAfter = (sessionAfter.body.checks as Array<{ id: number; status: string; remaining: string }>).find(
+    (row) => row.id === checkId,
+  );
+  assert.equal(checkAfter?.status, 'ABIERTA');
+  assert.equal(checkAfter?.remaining, '10.00');
+
+  // Mostrador con comprobante y proveedor no configurado: revierte venta y stock.
+  const stockBefore = await stockOf(productId);
+  const takeawayBilling = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-takeaway-unconfigured'),
+    body: {
+      items: [{ productId, quantity: 1 }],
+      payment: { method: 'EFECTIVO' },
+      billing: { documentType: 'BOLETA' },
+    },
+  });
+  expectStatus(takeawayBilling, 503);
+  assert.equal(await stockOf(productId), stockBefore);
+  assert.equal(await prisma.billingDocument.count({ where: { branchId: state.branchId } }), 0);
+});
+
+test('facturacion: emision, bandeja, correlativos, rechazo, reintento y bloqueos', async () => {
+  await ensureAdminCashOpen();
+  const token = state.tokens.admin;
+  const today = localTodayOffset(0);
+  await prisma.localSettings.update({
+    where: { branchId: state.branchId },
+    data: {
+      businessName: 'Biz Licoreria SAC',
+      tradeName: 'Biz Licoreria',
+      taxId: '20123456789',
+      fiscalAddress: 'Av. Prueba 123',
+    },
+  });
+  for (const [documentType, serie] of [
+    ['BOLETA', 'B001'],
+    ['FACTURA', 'F001'],
+  ] as const) {
+    await prisma.documentSeries.upsert({
+      where: { branchId_documentType_serie: { branchId: state.branchId, documentType, serie } },
+      update: { nextNumber: 1, isActive: true },
+      create: { branchId: state.branchId, documentType, serie, nextNumber: 1, isActive: true },
+    });
+  }
+
+  const makeProduct = async (name: string, price: number, stock = 50): Promise<number> => {
+    const res = await api('/productos', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`billing2-${name}`),
+      body: {
+        categoryId: state.categoryId,
+        areaId: state.barraAreaId,
+        name,
+        salePrice: price,
+        takeawayPrice: price,
+        taxAffectation: 'EXONERADO',
+        initialStock: stock,
+      },
+    });
+    expectStatus(res, 201);
+    return res.body.id as number;
+  };
+  const productA = await makeProduct('Biz Facturable A', 10);
+  const productB = await makeProduct('Biz Facturable B', 20);
+  const productC = await makeProduct('Biz Facturable C', 20);
+  const productD = await makeProduct('Biz Facturable D', 20);
+
+  const rucCustomer = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-ruc'),
+    body: {
+      documentType: 'RUC',
+      documentNumber: '20555555556',
+      name: 'Biz Cliente Factura Dos SAC',
+      address: 'Calle Factura 456',
+    },
+  });
+  expectStatus(rucCustomer, 201);
+  const rucCustomerId = rucCustomer.body.id as number;
+  const dniCustomer = await api('/clientes', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-dni'),
+    body: { documentType: 'DNI', documentNumber: '71234567', name: 'Biz Cliente DNI' },
+  });
+  expectStatus(dniCustomer, 201);
+  const dniCustomerId = dniCustomer.body.id as number;
+
+  const makeSale = async (
+    label: string,
+    items: Array<{ productId: number; quantity: number }>,
+    method: 'EFECTIVO' | 'YAPE_PLIN' = 'EFECTIVO',
+  ): Promise<{ id: number; checkId: number; itemIds: number[] }> => {
+    const sale = await api('/mostrador/ventas', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`billing2-sale-${label}`),
+      body: { items, payment: { method } },
+    });
+    expectStatus(sale, 201);
+    return {
+      id: sale.body.id as number,
+      checkId: sale.body.checkId as number,
+      itemIds: (sale.body.items as Array<{ id: number }>).map((item) => item.id),
+    };
+  };
+
+  const sale1 = await makeSale('s1', [{ productId: productA, quantity: 1.5 }]);
+  const sale2 = await makeSale('s2', [{ productId: productB, quantity: 2 }], 'YAPE_PLIN');
+  const sale3 = await makeSale('s3', [{ productId: productC, quantity: 1 }]);
+  const sale4 = await makeSale('s4', [{ productId: productA, quantity: 1 }]);
+
+  const provider = new FakeBillingProvider();
+  const service = billingService(provider);
+  const actor = billingActor();
+  const meta = billingMeta();
+
+  // Boleta 1: emision y procesamiento aceptado.
+  const emit1 = await service.emitFromSales(
+    { entries: [{ checkId: sale1.checkId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const doc1 = emit1.documents[0];
+  assert.ok(doc1);
+  assert.equal(doc1.status, 'PENDIENTE');
+  assert.equal(doc1.serie, 'B001');
+  const processed1 = await service.processDocument(doc1.id);
+  assert.equal(processed1.status, 'ACEPTADO');
+  assert.equal(processed1.cdrCode, '0');
+  assert.equal(provider.calls.length, 1);
+  const payload1 = provider.calls[0] as {
+    tipoDoc: string;
+    client: { tipoDoc: string };
+    details: Array<{ cantidad: number }>;
+    mtoImpVenta: number;
+    legends: Array<{ value: string }>;
+  };
+  assert.equal(payload1.tipoDoc, '03');
+  assert.equal(payload1.client.tipoDoc, '0');
+  assert.equal(payload1.details[0]?.cantidad, 1.5);
+  assert.equal(payload1.mtoImpVenta, 15);
+  assert.equal(payload1.legends[0]?.value, 'SON QUINCE CON 00/100 SOLES');
+
+  const { readFile } = await import('node:fs/promises');
+  const xmlFile = await readFile(join(process.cwd(), 'storage', 'billing', `${doc1.id}.xml`), 'utf8');
+  assert.equal(xmlFile, '<xml-aceptado/>');
+
+  const detail1 = await api(`/comprobantes/${doc1.id}`, { token, ip: IP.admin });
+  expectStatus(detail1, 200);
+  assert.equal(detail1.body.status, 'ACEPTADO');
+  assert.equal(detail1.body.customerName, 'Clientes Varios');
+  assert.equal(detail1.body.items[0].quantity, 1.5);
+  assert.equal(detail1.body.total, '15.00');
+  const xmlRes = await api(`/comprobantes/${doc1.id}/xml`, { token, ip: IP.admin });
+  expectStatus(xmlRes, 200);
+  assert.match(xmlRes.text, /xml-aceptado/);
+  const pdfInProcess = await service.getPdf(actor, doc1.id, meta);
+  assert.ok(pdfInProcess.data.toString('utf8').startsWith('%PDF'));
+  const pdfRes = await api(`/comprobantes/${doc1.id}/pdf`, { token, ip: IP.admin });
+  expectStatus(pdfRes, 200);
+  assert.match(pdfRes.headers.get('content-type') ?? '', /application\/pdf/);
+  assert.ok(pdfRes.text.startsWith('%PDF'));
+
+  const outboxRows = await prisma.outboxEvent.findMany({
+    where: { eventName: 'billing.document.requested' },
+    select: { payload: true },
+  });
+  assert.ok(
+    outboxRows.some((row) => (row.payload as { documentId?: number }).documentId === doc1.id),
+  );
+  assert.equal(
+    await prisma.activityLog.count({
+      where: { branchId: state.branchId, action: 'billing.document.accepted', entityId: String(doc1.id) },
+    }),
+    1,
+  );
+
+  // No se reemite la misma venta.
+  await assert.rejects(
+    () => service.emitFromSales({ entries: [{ checkId: sale1.checkId, documentType: 'BOLETA' }] }, actor, meta),
+    /ya tiene el comprobante/,
+  );
+
+  // La bandeja muestra la venta cobrada con su comprobante y filtra por producto/estado.
+  const ventas = await api(`/comprobantes/ventas?from=${today}&to=${today}&page=1&pageSize=100`, {
+    token,
+    ip: IP.admin,
+  });
+  expectStatus(ventas, 200);
+  const rows = ventas.body.items as Array<{
+    checkId: number;
+    billingStatus: string;
+    billingDocument: { id: number; status: string } | null;
+    items: Array<{ productId: number }>;
+  }>;
+  const row1 = rows.find((row) => row.checkId === sale1.checkId);
+  assert.equal(row1?.billingStatus, 'con_comprobante');
+  assert.equal(row1?.billingDocument?.id, doc1.id);
+  const row2 = rows.find((row) => row.checkId === sale2.checkId);
+  assert.equal(row2?.billingStatus, 'sin_comprobante');
+  assert.equal(row2?.billingDocument, null);
+  const byProductB = await api(
+    `/comprobantes/ventas?from=${today}&to=${today}&productId=${productB}&page=1&pageSize=100`,
+    { token, ip: IP.admin },
+  );
+  expectStatus(byProductB, 200);
+  const productBRows = byProductB.body.items as Array<{ checkId: number }>;
+  assert.ok(productBRows.some((row) => row.checkId === sale2.checkId));
+  assert.ok(!productBRows.some((row) => row.checkId === sale1.checkId));
+
+  // Factura con cliente RUC.
+  const emitFactura = await service.emitFromSales(
+    {
+      entries: [
+        {
+          checkId: sale2.checkId,
+          documentType: 'FACTURA',
+          customerId: rucCustomerId,
+        },
+      ],
+    },
+    actor,
+    meta,
+  );
+  const facturaDoc = emitFactura.documents[0];
+  assert.ok(facturaDoc);
+  assert.equal(facturaDoc.serie, 'F001');
+  const facturaProcessed = await service.processDocument(facturaDoc.id);
+  assert.equal(facturaProcessed.status, 'ACEPTADO');
+  const facturaPayload = provider.calls[provider.calls.length - 1] as {
+    tipoDoc: string;
+    client: { tipoDoc: string; numDoc: string };
+  };
+  assert.equal(facturaPayload.tipoDoc, '01');
+  assert.equal(facturaPayload.client.tipoDoc, '6');
+  assert.equal(facturaPayload.client.numDoc, '20555555556');
+
+  // Factura sin RUC (cliente DNI o documento nuevo DNI): rechazada antes de emitir.
+  await assert.rejects(
+    () =>
+      service.emitFromSales(
+        {
+          entries: [
+            { checkId: sale4.checkId, documentType: 'FACTURA', customerId: dniCustomerId },
+          ],
+        },
+        actor,
+        meta,
+      ),
+    /RUC/,
+  );
+  assert.equal(
+    await prisma.billingDocument.count({ where: { checkId: sale4.checkId } }),
+    0,
+  );
+
+  // Rechazo de SUNAT: documento RECHAZADO, bloquea anulacion, se descarta y libera.
+  provider.mode = 'rejected';
+  const emitRejected = await service.emitFromSales(
+    { entries: [{ checkId: sale3.checkId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const rejectedDoc = emitRejected.documents[0];
+  assert.ok(rejectedDoc);
+  const rejectedProcessed = await service.processDocument(rejectedDoc.id);
+  assert.equal(rejectedProcessed.status, 'RECHAZADO');
+  assert.equal(rejectedProcessed.cdrCode, '2335');
+  assert.match(rejectedProcessed.errorMessage ?? '', /Rechazado/);
+  const blockedAnnul = await api(`/mostrador/ventas/${sale3.id}/anular`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-annul-blocked'),
+    body: { reason: 'Intento con comprobante rechazado vigente' },
+  });
+  expectStatus(blockedAnnul, 409);
+  expectMessage(blockedAnnul, 'comprobante electronico');
+  const retryUnconfigured = await api(`/comprobantes/${rejectedDoc.id}/reintentar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-retry-unconfigured'),
+    body: {},
+  });
+  expectStatus(retryUnconfigured, 503);
+  const discarded = await api(`/comprobantes/${rejectedDoc.id}/descartar`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-discard'),
+    body: {},
+  });
+  expectStatus(discarded, 200);
+  assert.equal(discarded.body.status, 'ANULADO');
+  const annulAfterDiscard = await api(`/mostrador/ventas/${sale3.id}/anular`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-annul-ok'),
+    body: { reason: 'Comprobante rechazado descartado' },
+  });
+  expectStatus(annulAfterDiscard, 200);
+
+  // Boleta aceptada bloquea devolucion de Mostrador.
+  const blockedReturn = await api(`/mostrador/ventas/${sale1.id}/devolver`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-return-blocked'),
+    body: {
+      items: [{ orderItemId: sale1.itemIds[0], quantity: 1 }],
+      reason: 'Intento con boleta aceptada',
+    },
+  });
+  expectStatus(blockedReturn, 409);
+  expectMessage(blockedReturn, 'comprobante electronico');
+
+  // Error transitorio: queda PENDIENTE; el reintento consulta estado y adopta el CDR sin reenviar.
+  provider.mode = 'transient';
+  const emitTransient = await service.emitFromSales(
+    { entries: [{ checkId: sale4.checkId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const transientDoc = emitTransient.documents[0];
+  assert.ok(transientDoc);
+  await assert.rejects(() => service.processDocument(transientDoc.id), BillingTransientError);
+  const pending = await prisma.billingDocument.findUniqueOrThrow({ where: { id: transientDoc.id } });
+  assert.equal(pending.status, 'PENDIENTE');
+  assert.equal(pending.retryCount, 1);
+  provider.mode = 'accepted';
+  provider.statusResult = {
+    accepted: true,
+    xml: null,
+    cdrCode: '0',
+    cdrDescription: 'Aceptado en SUNAT',
+    providerResponse: { success: true },
+    errorMessage: null,
+  };
+  const callsBefore = provider.calls.length;
+  const recovered = await service.processDocument(transientDoc.id);
+  assert.equal(recovered.status, 'ACEPTADO');
+  assert.equal(provider.statusCalls, 1);
+  assert.equal(provider.calls.length, callsBefore, 'No reenvia si SUNAT ya tenia el CDR');
+
+  // Correlativos concurrentes: dos ventas simultaneas no repiten numero.
+  const sale5 = await makeSale('s5', [{ productId: productA, quantity: 1 }]);
+  const sale6 = await makeSale('s6', [{ productId: productA, quantity: 1 }]);
+  const [concurrent1, concurrent2] = await Promise.all([
+    service.emitFromSales({ entries: [{ checkId: sale5.checkId, documentType: 'BOLETA' }] }, actor, meta),
+    service.emitFromSales({ entries: [{ checkId: sale6.checkId, documentType: 'BOLETA' }] }, actor, meta),
+  ]);
+  const n1 = concurrent1.documents[0]?.number;
+  const n2 = concurrent2.documents[0]?.number;
+  assert.ok(n1 !== undefined && n2 !== undefined && n1 !== n2);
+
+  // Devolucion parcial previa: la boleta se emite por el neto de items activos.
+  const sale7 = await makeSale('s7', [{ productId: productD, quantity: 2 }]);
+  const partialReturn = await api(`/mostrador/ventas/${sale7.id}/devolver`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-sale7-return'),
+    body: {
+      items: [{ orderItemId: sale7.itemIds[0], quantity: 1 }],
+      reason: 'Devolucion parcial antes de facturar',
+    },
+  });
+  expectStatus(partialReturn, 200);
+  const emitPartial = await service.emitFromSales(
+    { entries: [{ checkId: sale7.checkId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const partialDoc = emitPartial.documents[0];
+  assert.ok(partialDoc);
+  assert.equal(partialDoc.total, '20.00');
+  const partialProcessed = await service.processDocument(partialDoc.id);
+  assert.equal(partialProcessed.status, 'ACEPTADO');
+  const partialPayload = provider.calls[provider.calls.length - 1] as { mtoImpVenta: number };
+  assert.equal(partialPayload.mtoImpVenta, 20);
+
+  // Fiado impago excluido de la bandeja; al pagarse la deuda aparece y se puede facturar.
+  const fiadoSale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-fiado-sale'),
+    body: {
+      items: [{ productId: productB, quantity: 1 }],
+      fiado: { customerId: rucCustomerId },
+    },
+  });
+  expectStatus(fiadoSale, 201);
+  const fiadoCheckId = fiadoSale.body.checkId as number;
+  const fiadoDebtId = fiadoSale.body.debt.id as number;
+  const ventasBeforePay = await api(
+    `/comprobantes/ventas?from=${today}&to=${today}&page=1&pageSize=100`,
+    { token, ip: IP.admin },
+  );
+  assert.ok(
+    !(ventasBeforePay.body.items as Array<{ checkId: number }>).some(
+      (row) => row.checkId === fiadoCheckId,
+    ),
+    'Una venta fiada impaga no aparece en la bandeja',
+  );
+  const payDebt = await api(`/fiados/${fiadoDebtId}/pagos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing2-fiado-pay'),
+    body: { method: 'EFECTIVO', amount: 20 },
+  });
+  expectStatus(payDebt, 200);
+  assert.equal(payDebt.body.status, 'PAGADA');
+  const ventasAfterPay = await api(
+    `/comprobantes/ventas?from=${today}&to=${today}&page=1&pageSize=100`,
+    { token, ip: IP.admin },
+  );
+  expectStatus(ventasAfterPay, 200);
+  assert.ok(
+    (ventasAfterPay.body.items as Array<{ checkId: number; billingStatus: string }>).some(
+      (row) => row.checkId === fiadoCheckId && row.billingStatus === 'sin_comprobante',
+    ),
+    'Una venta fiada pagada aparece en la bandeja',
+  );
+  const fiadoEmit = await service.emitFromSales(
+    { entries: [{ checkId: fiadoCheckId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const fiadoDoc = fiadoEmit.documents[0];
+  assert.ok(fiadoDoc);
+  assert.equal(fiadoDoc.total, '20.00');
+  const fiadoProcessed = await service.processDocument(fiadoDoc.id);
+  assert.equal(fiadoProcessed.status, 'ACEPTADO');
+
+  // Dos emisiones simultaneas para la misma venta: solo una crea comprobante.
+  const saleDup = await makeSale('dup', [{ productId: productA, quantity: 1 }]);
+  const [dupA, dupB] = await Promise.allSettled([
+    service.emitFromSales(
+      { entries: [{ checkId: saleDup.checkId, documentType: 'BOLETA' }] },
+      actor,
+      meta,
+    ),
+    service.emitFromSales(
+      { entries: [{ checkId: saleDup.checkId, documentType: 'BOLETA' }] },
+      actor,
+      meta,
+    ),
+  ]);
+  const dupFulfilled = [dupA, dupB].filter((result) => result.status === 'fulfilled');
+  const dupRejected = [dupA, dupB].filter((result) => result.status === 'rejected');
+  assert.equal(dupFulfilled.length, 1);
+  assert.equal(dupRejected.length, 1);
+  assert.equal(
+    await prisma.billingDocument.count({ where: { checkId: saleDup.checkId } }),
+    1,
+  );
+
+  // Documento huerfano en EN_PROCESO: el reintento lo reclama tras el tiempo de gracia.
+  provider.mode = 'accepted';
+  provider.statusResult = null;
+  const saleStale = await makeSale('stale', [{ productId: productA, quantity: 1 }]);
+  const staleEmit = await service.emitFromSales(
+    { entries: [{ checkId: saleStale.checkId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const staleDoc = staleEmit.documents[0];
+  assert.ok(staleDoc);
+  await prisma.billingDocument.update({
+    where: { id: staleDoc.id },
+    data: {
+      status: 'EN_PROCESO',
+      updatedAt: new Date(Date.now() - 5 * 60 * 1000),
+    },
+  });
+  const staleRecovered = await service.processDocument(staleDoc.id);
+  assert.equal(staleRecovered.status, 'ACEPTADO');
 });

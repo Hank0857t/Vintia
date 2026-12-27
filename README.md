@@ -138,7 +138,7 @@ Incluido:
   revoca el refresh indicado (o todos si no se envía), actualiza `User.tokensValidAfter` e
   invalida de inmediato los access tokens ya emitidos; `GET /me` (perfil, local, rol y
   permisos), bloqueo temporal de 15 min tras 5 intentos fallidos registrado de forma atómica
-  y límites de peticiones (login 10/min, refresh 30/min, general 120/min por IP).
+  y límites de peticiones (login 10/min, refresh 30/min, general 1200/min por IP).
 - **Control de acceso en el backend**: `JwtAuthGuard` y `PermissionsGuard` globales,
   `@Public()`, `@RequirePermissions(...)` y `@CurrentUser()`. Recarga usuario y rol en cada
   petición y cachea los permisos por rol (caché en memoria por proceso: el diseño asume una
@@ -218,8 +218,9 @@ idempotencia (`Idempotency-Key`) en todas las escrituras del personal. No hubo c
   `SHARED`/`SPLIT`, cambio de modo mientras no haya cuentas pagadas, división de cuenta,
   movimiento de ítems entre cuentas de la misma sesión y cobro parcial o total con
   `Payment` + `CashMovement` (`INGRESO`) en la caja abierta. La mesa pasa a `OCUPADA` al abrir,
-  a `POR_COBRAR` cuando ya no quedan cuentas abiertas y vuelve a `LIBRE` al cerrarse (las
-  cuentas abiertas sin consumos se anulan automáticamente).
+  sigue abierta incluso cuando todas las cuentas están pagadas y vuelve a `LIBRE` al cerrarse (las
+  cuentas abiertas sin consumos se anulan automáticamente). División y movimiento aceptan
+  cantidades parciales por producto (ADR-029).
 - **Pedidos (`/api/sesiones/:id/pedidos`, `/api/pedidos/...`)**: registro por el personal con
   snapshot de precio, tasa de IGV y desglose `taxableBase`/`igvAmount`/`lineTotal`; creación y
   aceptación exigen caja abierta (con lock de la caja para serializarse con el cierre); aceptación
@@ -239,7 +240,7 @@ idempotencia (`Idempotency-Key`) en todas las escrituras del personal. No hubo c
   `test/api.test.ts` cubre el endurecimiento; `test/guest.test.ts` cubre Hito 2, solicitud de
   apertura y C-15; `test/reports.test.ts` cubre dashboard/historial/configuración/marca;
   `test/hito3.test.ts` cubre C-11/C-13/C-16 y `test/e2e.test.ts` el flujo completo.
-  `pnpm --filter @vintia/api test` ejecuta las suites (43 pruebas) en secuencia con
+  `pnpm --filter @vintia/api test` ejecuta las suites (52 pruebas) en secuencia con
   `--test-concurrency=1`; requiere la API levantada y la base con el seed.
 - **Pendiente para fases posteriores**: `POST /api/pedidos/:id/confirmar` (confirmación de
   pedidos QR) y los pedidos de invitados llegan con la app del cliente (Fase 7), donde se
@@ -306,7 +307,7 @@ escalamiento, asistencia/QR, guías); `/auth/me` expone `settings` y `/asistenci
 métodos de marcación activos (App/QR). Ver ADR-013.
 
 **Marca local y carta directa por QR (2026-12-21):** cada local configura nombre comercial, logo
-(PNG/JPG/WebP, máx. 2 MB, guardado en `apps/api/storage/branding/`) y color de marca en
+(PNG/JPG/WebP/GIF, máx. 2 MB, guardado en `apps/api/storage/branding/`) y color de marca en
 `/configuracion`; la app del cliente es white-label y muestra la carta al escanear el QR de la
 mesa; al confirmar el primer pedido solo pide alias + mayoría de edad (sin PIN, ADR-015). Cada
 mesa tiene su QR SVG en `/mesas/:id` con tarjeta A6 imprimible. Ver ADR-014.
@@ -349,6 +350,172 @@ Catálogo → Áreas de preparación (`/inventario/catalogo/areas`) y Personal �
 **Ayuda en la app del cliente (2026-12-21):** botón «?» en la carta con hoja «¿Cómo funciona?»
 (pasos para pedir, estados del pedido, cancelación, cuentas compartidas/separadas y avisos).
 
-**Pendiente:** fotos de producto si se confirma y despliegue real en VPS con dominio/accesos.
+**Fotos de producto (2026-12-26):** `Product.imageUrl` (migración
+`20261226000000_product_image_url`) guarda la foto opcional en `apps/api/storage/products/`,
+servida en `/api/uploads/products/:filename`. `POST/DELETE /api/productos/:id/imagen`
+(permiso `inventario.productos.editar`, idempotentes, auditoría `product.image_*`) suben,
+reemplazan o quitan la foto (PNG/JPG/WebP/GIF, máximo 2 MB). El panel la muestra en el formulario y
+las tarjetas; la carta pública expone `imageUrl` y la app del cliente la muestra en productos y
+sugerencias. Ver ADR-026.
+
+**Afectación tributaria del IGV (2026-12-26):** migración
+`20261226000001_tax_affectation` con `TaxAffectation` (`GRAVADO`, `EXONERADO`, `INAFECTO`,
+`EXPORTACION`, `GRATUITO`) en `Product`, `OrderItem` (snapshot) y `LocalSettings`. Los productos
+existentes quedaron en **Exonerado** con tasa 0; `Configuración` permite elegir la afectación por
+defecto (y la tasa solo si es Gravado), y `Productos` permite cambiar la afectación por producto.
+Para Exonerado/Inafecto/Exportación el precio de venta es final y el IGV es 0; Gratuito fuerza
+precio 0. Ver ADR-027 y `docs/permisos.md`.
+
+**Unidades de medida (2026-12-26):** migración `20261226000002_units_catalog` con el catálogo
+global `Unit` (`name` único, `abbreviation` única, `isActive`) y `Product.unitId` obligatorio; los
+textos históricos se migraron a `UND`, `BOT`, `CJA`, `VAS`, `POR`, `KG` y la columna `Product.unit`
+se eliminó. Sin conversiones entre unidades. La API expone `/api/unidades` con permisos
+`inventario.unidades.ver/gestionar`, `@Idempotent()` y auditoría `unit.*`; Productos acepta
+`unitId` y responde `unit` como abreviatura para stock, compras, pedidos y carta. El panel
+administra el catálogo en `/inventario/catalogo/unidades` y lo selecciona desde Productos con
+`CatalogQuickSelect`. Ver ADR-028 y `docs/permisos.md`.
+
+**Cuentas parciales y mesa abierta tras el pago (2026-12-26):** migración
+`20261226000003_order_item_split` con `OrderItem.splitFromId` para trazar líneas hijas. «Dividir
+cuenta» acepta `{ label?, items?: [{ orderItemId, quantity }] }` y «Mover ítems» ahora recibe
+`{ fromCheckId, toCheckId, items: [{ orderItemId, quantity }] }`: una cantidad parcial reduce la
+línea origen y crea una hija con el mismo snapshot fiscal, estado y marcas de tiempo; se rechaza
+una cantidad mayor a la línea y un origen bajo lo pagado. En el panel se eligen productos y
+cantidades en ambos diálogos. Al pagar todas las cuentas la mesa sigue `OCUPADA` hasta
+«Cerrar mesa»; los pedidos nuevos van a la cuenta abierta o crean una nueva (`createNewCheck` en
+`POST /api/sesiones/:id/pedidos`, automático si no quedan cuentas abiertas, y también en la app del
+cliente en modo compartido). Ver ADR-029 y `docs/permisos.md`.
+
+**Perfil, fotos, agenda y catálogos editables (2026-12-26):** migración
+`20261226000004_user_avatar` (`User.avatarUrl`). `PATCH /api/auth/me`, `POST/DELETE
+/api/auth/me/avatar` permiten editar nombre/correo y subir foto opcional (PNG/JPG/WebP/GIF hasta
+2 MB en `apps/api/storage/avatars/`, servida en `/api/uploads/avatars/:filename`); el panel agrega
+`/perfil` desde el bloque de usuario. Logos y productos también aceptan GIF. Categorías, marcas y
+proveedores ahora tienen «Editar». En Turnos se pueden seleccionar varios empleados y las horas
+usan `TimePicker` tipo `DatePicker`; los rangos Desde/Hasta de caja, asistencia, compras, ajustes e
+historial usan `DateRangePicker`. Ver ADR-030 y `docs/permisos.md`.
+
+**Presentaciones por producto (2026-12-26):** migracion
+`20261226000005_product_presentations` (`ProductPresentation`, y snapshot `presentationId`,
+`presentationName`, `factor`, `baseQuantity` en `OrderItem`/`PurchaseItem`; ADR-031). Un producto
+puede venderse/comprarse en Six Pack, Docena u otra presentacion con precio propio y factor a la
+unidad base; el stock siempre se descuenta/suma en unidad base. API: `POST/PATCH/DELETE
+/api/productos/:id/presentaciones[/:presentationId]` y `presentationId` opcional en pedidos,
+compras, solicitudes de apertura y carta publica. Panel: gesti?n de presentaciones en Productos,
+selector en Registrar pedido y Compras; cliente: selector de presentacion en la carta con stock y
+precio propios. Suite de integracion **55/55 OK**. Ver ADR-031 y `docs/permisos.md`.
+
+**Precios local / para llevar y venta de mostrador (2026-12-26):** migracion
+`20261226000006_takeaway_prices`: `Product.takeawayPrice`, `ProductPresentation.takeawayPrice`,
+`OrderItem.saleChannel` (`LOCAL`/`PARA_LLEVAR`) y `Table.isVirtual`. La carta y el panel
+muestran los dos precios y permiten elegir canal por linea; el panel agrega `/mostrador` para
+ventas para llevar con cobro inmediato en caja (stock, `Payment`, `CashMovement` y auditoria
+`takeaway.sale.created`), con `POST/GET /api/mostrador/ventas` y permiso `mostrador.vender`.
+Suite de integracion **56/56 OK**. Ver ADR-032 y `docs/permisos.md`.
+
+**Descuentos manuales (2026-12-26):** migracion `20261226000007_discounts` (`DiscountType`,
+campos de descuento en `OrderItem` y `Check`) y permiso `descuentos.aplicar`. En cuentas de
+mesa se aplica descuento por producto (% o monto fijo, con cantidad opcional de unidades), por
+cuenta (% o monto fijo repartido proporcionalmente) y motivo; recalcula IGV/totales, valida que
+no baje de lo ya pagado y audita `check.discount_applied`. Panel: boton ?Descuento? en la
+cuenta de mesa. Tambien se aplican en Mostrador al cobrar. Suite de integracion **59/59 OK**. Ver ADR-033 y `docs/permisos.md`.
+
+**Mejoras opcionales (2026-12-26):** migracion `20261226000008_optional_improvements`:
+`Product.volumeDiscountMinQuantity/Percent` para descuento automatico por volumen (unidad
+base, si la linea no tiene descuento manual), `OrderItem.quantity`/`discountQuantity` a
+`DECIMAL(14,3)` para cantidades fraccionarias en pedidos, division/movimiento y descuentos,
+y `Payment.cashReceived/changeAmount` para vuelto en efectivo. `POST /api/mostrador/ventas/:id/anular`
+(`mostrador.anular`, `@Idempotent()`, motivo) devuelve stock, marca la venta `ANULADA` y
+registra egreso en caja; `/mostrador` permite anular, calcular vuelto e imprimir ticket de
+80 mm (tambien reimprimible). Panel y app cliente aceptan cantidades decimales. Suite de
+integracion **60/60 OK**. Ver ADR-034 y `docs/permisos.md`.
+
+**Fiados / deudores (2026-12-27):** migraciones `20261227000000_customer_debts` y
+`20261227000001_customer_debt_annulled`. `Customer.creditLimit/isActive`, `CustomerDebt`
+(`PENDIENTE`/`PARCIAL`/`PAGADA`/`ANULADA`) y `CustomerDebtPayment`. `GET/POST/PATCH
+/api/clientes` (DNI/RUC/contacto/limite), `POST /api/cuentas/:id/fiar`,
+`POST /api/mostrador/ventas` con `fiado` (sin `Payment`/`CashMovement`), `GET /api/fiados`
+y `POST /api/fiados/:id/pagos` (abonos parciales/totales con caja, vuelto y auditoria;
+limite de credito bajo lock; fiar mesa permite cerrarla; anular venta fiada sin abonos
+devuelve stock y marca la deuda `ANULADA`). Permisos `fiados.ver/autorizar/cobrar` y
+`fiados.clientes.ver/gestionar` (seed: 109 nodos, 71 hojas). Panel: ruta `/fiados` con
+Deudas/Clientes (menu **Deudas**), boton Fiar en `/mesas/:id` con alta de cliente nuevo y
+opcion Fiar en `/mostrador`. Suite de
+integracion **62/62 OK**. Ver ADR-035 y `docs/permisos.md`.
+
+**Devoluciones parciales, conciliacion y volumen por presentacion (2026-12-27):** migracion
+`20261227000002_returns_presentation_discounts` (`ProductPresentation.volumeDiscountMinQuantity/Percent`,
+`Check.refundedAmount` y `PaymentRefund`). `POST /api/mostrador/ventas/:id/devolver`
+(`mostrador.anular`, `@Idempotent()`, motivo e items con cantidad) devuelve productos de una
+venta pagada, restaura stock con `REVERSA`, escala importes/IGV de las lineas restantes y
+registra `EGRESO` + `PaymentRefund`; la anulacion reembolsa solo el saldo pendiente. Caja y
+dashboard netean `byPaymentMethod` por medio de pago y el efectivo esperado solo baja por
+devoluciones de pagos en efectivo. Las presentaciones pueden tener su propio descuento
+automatico por volumen (umbral en unidades de presentacion; si no, se usa el del producto por
+unidades base). El seed asigna al rol demo `Cajero` `mostrador.vender`, `mostrador.anular` y
+`descuentos.aplicar`. Panel: dialogo **Devolver** en `/mostrador`, campos de volumen en
+presentaciones y ticket con neto/devuelto. Suite de integracion **66/66 OK**. Ver ADR-036 y
+`docs/permisos.md`.
+
+**Escalabilidad, outbox, indice de caja y pulido (2026-12-27):** migraciones
+`20261227000003_single_open_cash_register` (indice unico parcial de una sola caja `ABIERTA`
+por local) y `20261227000004_outbox_events` (`OutboxEvent` + poller con reintentos). Con
+`REDIS_URL` opcional se comparten entre instancias el rate limit, la invalidacion de la cache
+de permisos, el adaptador Socket.IO, los intentos fallidos de PIN/QR y los locks de cron
+(dependencias aprobadas `ioredis` y `@socket.io/redis-adapter`). La carta publica y la app del
+cliente muestran vista previa del descuento por volumen; se agregaron guias para `/mostrador`,
+`/fiados` y `/perfil`; el login limita por IP + correo y la suite se puede repetir sin esperar;
+los tests de integracion entran en `tsc` (`tsconfig.test.json`). Suite de integracion
+**69/69 OK**. Ver ADR-037 y `docs/permisos.md`.
+
+**Imagenes: subida, sharp y recorte en el panel (2026-12-27):** se corrigio el limite de
+cuerpo JSON de la API (`4mb` en lugar de los 100 KB por defecto de Express, que causaba `413`)
+y Caddy permite hasta `8MB` en panel/carta/API. Al guardar, `sharp` normaliza la imagen:
+producto `800x800` con recorte centrado, logo contenido en `512x512`, avatar `512x512`, misma
+extension (PNG/JPG/WebP/GIF), JPEG/WebP calidad 84 y sin ampliar imagenes pequenas. En el
+panel, `react-easy-crop` permite arrastrar, hacer zoom y recortar antes de subir
+(`ImageCropDialog` en producto, logo y perfil). Suite **69/69 OK**. Ver ADR-038.
+
+**Outbox transaccional, GIF animado y calidad (2026-12-27):** los eventos criticos de
+pedidos, cuentas, mesas, asistencia, Mostrador y apertura QR se encolan dentro de la misma
+transaccion (`OutboxService.enqueueInTx`). El recorte de GIF en el panel conserva la
+animacion enviando el GIF original + coordenadas a `sharp`. Se agrego ESLint 10
+(`pnpm lint`, flat config `eslint.config.mjs`, paso en CI) y cobertura con
+`pnpm --filter @vintia/api test:coverage`; suite **70/70 OK**. Se valido en navegador local
+el dialogo de recorte de producto y la vista previa de descuento por volumen en la carta y
+carrito del cliente. El diseno de fiados posteriores quedo en
+`docs/superpowers/specs/2026-12-27-fiados-posteriores-design.md` para aprobacion.
+
+**Fiados posteriores (2026-12-27):** migracion `20261227000005_fiados_posteriores`.
+Consulta DNI/RUC con Apisperu (`APISPERU_TOKEN`, `APISPERU_BASE_URL` en `.env`; si falta el
+token el panel permite cargar los datos a mano), cache de 24 h por local por hash del
+documento, avisos unicos de deudas por vencer/vencidas por outbox + WebSocket/Web Push con
+`debtReminderDaysBefore`/`debtOverdueGraceDays` y bloqueo opcional
+`blockNewDebtsWhenOverdue`, filtro `due=por_vencer|vencida` en `/fiados`, devolucion
+parcial de ventas fiadas con reembolso del excedente en caja por el mismo medio (FIFO
+inverso), y reparto de cuenta compartida en subcuentas fiadas por comensal (`Check.parentCheckId`,
+cierre y liberacion de mesa). Panel: filtro y chips de vencimiento, **Devolver productos**,
+**Consultar DNI/RUC**, tarjeta **Fiados y vencimientos** en `/configuracion` y **Fiar por
+comensal** en el detalle de mesa. Suite **75/75 OK**. Ver ADR-039.
+
+**Facturación electrónica y tickets internos (2026-12-27):** migración
+`20261227000006_billing_electronica`. Al cobrar una cuenta de mesa (pago final) o venta de
+Mostrador se puede pedir **boleta** o **factura** (se emite por Apisperu Facturación:
+configura `APISPERU_BILLING_TOKEN` o usuario/clave; si falta, solo funciona el ticket
+interno); sin comprobante se imprime el ticket interno de 58/80 mm según
+`ticketPaperWidth`/`autoPrintTicket` en Configuración. La ruta `/comprobantes` tiene la
+bandeja **Ventas para SUNAT** (día/semana/mes por fecha de cobro, filtro por producto,
+emisión de boletas en lote y factura con RUC) y **Comprobantes** (detalle, XML/PDF,
+reintentar/descartar). Las anulaciones/devoluciones con comprobante vigente quedan
+bloqueadas hasta implementar notas de crédito. Suite **78/78 OK**. Ver ADR-040.
+
+**Pendientes del negocio evaluados (no implementados):** notas de crédito/débito y
+comunicación de bajas SUNAT, impresión ESC/POS silenciosa y pagos con tarjeta/Yape/Plin
+mediante pasarela. Detalle y preguntas abiertas en `docs/pendientes.md`.
+
+**Pendiente:** despliegue real en VPS con dominio/accesos. Las plantillas `deploy/Caddyfile`
+(proxy de `/api` y `/socket.io` en panel y carta) y `deploy/vintia.env.example` (refresh 3d) ya
+están corregidas.
+
 Configura `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY` en `.env` para Web Push real
 (HTTPS + PWA instalada; iOS 16.4+ requiere añadir a pantalla de inicio).

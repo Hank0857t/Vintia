@@ -1,6 +1,6 @@
 # Estado del proyecto Vintia
 
-Última actualización: 2026-12-22.
+Última actualización: 2026-12-27.
 Rama de trabajo: `vintia-demo`.
 
 ## Fases
@@ -28,16 +28,164 @@ Rama de trabajo: `vintia-demo`.
   `Salón`, `Barra`, `Cocina`, `Caja` con conteos. Suite de integración **48/48 OK** (incluye CRUD
   de áreas de preparación y de trabajo y avisos por coincidencia de nombre con prioridad del turno).
   Ver ADR-024 y ADR-025.
+- **Fotos de producto (2026-12-26):** migración `20261226000000_product_image_url` aplicada;
+  `pnpm check:fast` OK (180 archivos de producción, 131 rutas); builds de API/admin/customer OK;
+  prueba de integración de subida/reemplazo/eliminación/servido público agregada en
+  `test/business.test.ts`. Suite de integración **49/49 OK**. Ver ADR-026.
+- **Afectación tributaria del IGV (2026-12-26):** migración `20261226000001_tax_affectation`
+  aplicada (productos existentes en `EXONERADO`, tasa 0; pedidos históricos en `GRAVADO`);
+  `pnpm check:fast` OK (180 archivos, 131 rutas); builds de API/admin/customer OK; suite de
+  integración **50/50 OK** con prueba de cálculo/precio final y gratuitos. Ver ADR-027.
+- **Unidades de medida (2026-12-26):** migración `20261226000002_units_catalog` aplicada;
+  `pnpm check:fast` OK (182 archivos de producción, 135 rutas); builds de API/admin/customer OK;
+  suite de integración **51/51 OK** con prueba CRUD de `/unidades`, validaciones, auditoría y
+  asignación/bloqueo de unidad inactiva en producto. Ver ADR-028.
+- **Cuentas parciales y mesa abierta (2026-12-26):** migración `20261226000003_order_item_split`
+  aplicada; `pnpm check:fast` OK; builds OK; prueba de división parcial (`items` + `splitFromId`),
+  movimiento parcial por cantidad, rechazo de excesos y pedidos nuevos tras pagar todas las
+  cuentas (cuenta actual o nueva) manteniendo la mesa `OCUPADA`. Ver ADR-029.
+- **Perfil, fotos, agenda y catálogos editables (2026-12-26):** migración
+  `20261226000004_user_avatar` aplicada; `PATCH /api/auth/me`, `POST/DELETE
+  /api/auth/me/avatar` y `/api/uploads/avatars/:filename` con PNG/JPG/WebP/GIF; `/perfil` en el
+  panel; Categorías/Marcas/Proveedores editables; Turnos con múltiples empleados y `TimePicker`;
+  `DateRangePicker` en filtros de caja/asistencia/compras/ajustes/historial. Suite de integración
+  **54/54 OK** con pruebas de perfil (nombre/correo, foto GIF, eliminación y auditoría) y edición
+  de catálogos. Ver ADR-030 y ADR-029.
+- **Actualización posterior de diseño (2026-12-26):** rediseño del panel con sidebar colapsable,
+  tema oscuro/claro coral, Dashboard en dos columnas, calendario de rango y ajustes visuales en
+  Menú del cliente por mesa; sin cambios de backend. Ver `docs/estado-proyecto.md`.
+- **Presentaciones por producto (2026-12-26):** migracion
+  `20261226000005_product_presentations` aplicada; `ProductPresentation` y snapshot en
+  `OrderItem`/`PurchaseItem` (`presentationId`, `presentationName`, `factor`, `baseQuantity`).
+  Compras suman stock y pedidos descuentan stock por `baseQuantity`; dividir/mover conservan
+  factor y presentacion; carta publica y panel exponen presentaciones; presentaciones inactivas
+  se rechazan. Suite **55/55 OK** (prueba de compra 4 Six Pack = 24 botellas, pedido 2 Six Pack =
+  12 botellas, division parcial, bloqueo de inactiva y auditoria). Ver ADR-031 y
+  `docs/permisos.md`; pendientes del negocio en `docs/pendientes.md`.
+- **Pendientes del negocio (evaluados, sin implementar):** fiados/deudores + DNI/RUC/contacto,
+  comprobantes electronicos impresos en caja y pagos con tarjeta/Yape/Plin. Ver `docs/pendientes.md`.
+- **Precios local/para llevar y venta de mostrador (2026-12-26):** migracion
+  `20261226000006_takeaway_prices` aplicada; nueva hoja `mostrador.vender` (seed: 98 nodos,
+  64 hojas). `Product`/`ProductPresentation.takeawayPrice`, `OrderItem.saleChannel` y
+  `Table.isVirtual`; carta publica con ambos precios; app cliente y panel eligen canal por
+  linea; `/mostrador` vende para llevar con cobro inmediato (stock, pago, caja, auditoria).
+  Suite **56/56 OK** con prueba de compra/venta con precio para llevar, venta de mostrador,
+  descuento de stock, pago, auditoria y pedido local/para llevar en mesa. Ver ADR-032.
+- **Descuentos manuales (2026-12-26):** migracion `20261226000007_discounts` aplicada;
+  nueva hoja `descuentos.aplicar` (seed: 100 nodos, 65 hojas). Descuento por producto y
+  cantidad, descuento por cuenta repartido proporcionalmente, recalculo de IGV/totales,
+  validacion contra pagos existentes y auditoria `check.discount_applied`. Suite **58/58 OK**
+  con prueba de porcentaje/fijo por linea y por cuenta, IGV resultante, cobro con descuento,
+  permisos y rechazo tras pago; tambien descuentos en venta de mostrador. Suite **59/59 OK**.
+  Ver ADR-033.
+- **Mejoras opcionales (2026-12-26):** migracion `20261226000008_optional_improvements`
+  (`Product.volumeDiscountMinQuantity/Percent`, `OrderItem.quantity` y `discountQuantity` a
+  `DECIMAL(14,3)`, `Payment.cashReceived/changeAmount`) y nueva hoja `mostrador.anular`
+  (seed: 101 nodos, 66 hojas). Descuento automatico por volumen en pedidos/panel/QR/Mostrador,
+  cantidades fraccionarias en pedidos/division/descuentos, vuelto en efectivo en mesa y
+  Mostrador, anulacion de venta de Mostrador con reverso de stock y egreso de caja, e
+  impresion de ticket 80 mm desde `/mostrador`. Suite **60/60 OK**. Ver ADR-034.
+- **Fiados / deudores MVP (2026-12-27):** migraciones `20261227000000_customer_debts` y
+  `20261227000001_customer_debt_annulled`. `Customer.creditLimit/isActive`,
+  `CustomerDebt`, `CustomerDebtPayment` y hojas `fiados.ver`, `fiados.autorizar`,
+  `fiados.cobrar`, `fiados.clientes.ver`, `fiados.clientes.gestionar` (seed: 109 nodos, 71
+  hojas). Clientes con DNI/RUC/contacto/limite; fiar cuenta de mesa o venta de Mostrador sin
+  Payment/CashMovement; abonos parciales/totales en caja con vuelto; limite de credito bajo
+  lock de cliente; anulacion de venta fiada sin abonos; `POST /api/cuentas/:id/fiar` acepta
+  `newCustomer` para crear/reutilizar cliente en linea; ruta `/fiados` (menu **Deudas**) y botones Fiar en
+  `/mostrador` y `/mesas/:id`. Suite **62/62 OK**. Ver ADR-035.
+- **Devoluciones parciales, conciliacion, permisos demo y volumen por presentacion
+  (2026-12-27):** migracion `20261227000002_returns_presentation_discounts`
+  (`ProductPresentation.volumeDiscountMinQuantity/Percent`, `Check.refundedAmount`,
+  `PaymentRefund`). `POST /api/mostrador/ventas/:id/devolver` devuelve productos/cantidades
+  de una venta pagada, restaura stock con `REVERSA`, escala importes/IGV de las lineas
+  restantes y crea `CashMovement` `EGRESO` + `PaymentRefund`. La anulacion reembolsa solo
+  el saldo pendiente. Caja y dashboard netean `byPaymentMethod` por metodo; el efectivo
+  esperado solo baja por devoluciones de pagos en efectivo. El volumen propio de una
+  presentacion se evalua en unidades de presentacion y, si no esta configurado, cae al
+  descuento del producto por unidades base. Seed asigna al rol demo `Cajero`
+  `mostrador.vender`, `mostrador.anular` y `descuentos.aplicar`. Panel: dialogo
+  **Devolver** en `/mostrador`, campos de volumen en presentaciones y ticket con neto
+  devuelto. Suite **66/66 OK**. Ver ADR-036.
+- **Escalabilidad multi-instancia, outbox, indice de caja y pulido (2026-12-27):**
+  migraciones `20261227000003_single_open_cash_register` (indice unico parcial
+  `CashRegister_branchId_open_key` para una sola caja `ABIERTA` por local) y
+  `20261227000004_outbox_events` (`OutboxEvent` + `OutboxService` con poller cada 200 ms y
+  reintentos con backoff). `REDIS_URL` opcional activa rate limit compartido
+  (`RedisThrottlerStorage` con fallback local), invalidacion de cache de permisos por pub/sub,
+  adaptador Socket.IO de Redis, contadores compartidos de PIN/QR y locks de cron por minuto.
+  Dependencias aprobadas `ioredis` y `@socket.io/redis-adapter`. Carta publica y app cliente
+  muestran vista previa del descuento por volumen (aviso, precio con descuento y total del
+  carrito). Guias nuevas para `/mostrador`, `/fiados` y `/perfil` (26 guias). Login limita por
+  10/min por IP manteniendo el limite general de 1200/min por IP y
+  `api.test.ts` se puede repetir sin esperar; los tests de integracion entran en
+  `tsc` via `tsconfig.test.json` (+ `test/infra.test.ts`). Suite **69/69 OK**. Ver ADR-037.
+- **Imagenes: limite de subida, sharp y recorte en el panel (2026-12-27):** `main.ts` usa
+  `express.json`/`urlencoded` con limite `4mb` (antes 100 KB de Express causaba `413`) y
+  `deploy/Caddyfile` permite `8MB` en los tres dominios. `sharp` normaliza y recorta al guardar
+  (producto `800x800`, logo contenido en `512x512`, avatar `512x512`, misma extension y calidad
+  JPEG/WebP 84, sin ampliar imagenes pequenas; corrupta -> `400`). Panel: `ImageCropDialog` con
+  `react-easy-crop` (arrastrar/zoom/recorte cuadrado) en producto, logo y perfil. Suite
+  **69/69 OK**. Ver ADR-038.
+- **Outbox transaccional, GIF animado, lint/cobertura y validacion (2026-12-27):** los
+  flujos criticos (pedidos, cuentas, mesas, asistencia, Mostrador y apertura QR) encolan
+  eventos con `OutboxService.enqueueInTx` dentro de su transaccion; roles/usuarios siguen
+  post-commit. El recorte de GIF en el panel envia el GIF original + coordenadas de recorte
+  y `sharp` conserva todos los fotogramas. Se agrego ESLint 10 (flat config en
+  `eslint.config.mjs`, script `pnpm lint` y paso en CI) y
+  `pnpm --filter @vintia/api test:coverage` con cobertura integrada de `node:test`.
+  Validacion en navegador local: dialogo de recorte de producto (zoom, preview 800x800) y
+  vista previa de volumen en carta/carrito del cliente (aviso Desde 3 UND: -10%, precio
+  con descuento y total S/ 27.00 por 3 unidades). Suite **70/70 OK**; cobertura global
+  inicial 63.89% lineas / 72.01% ramas (el backend se prueba por API, no en proceso).
+- **Fiados posteriores (2026-12-27, ADR-039):** migracion
+  `20261227000005_fiados_posteriores` (enum `DebtReminderKind`,
+  `LocalSettings.debtReminderDaysBefore/debtOverdueGraceDays/blockNewDebtsWhenOverdue`,
+  `CustomerDebt.refundedAmount/lastReminderAt/lastReminderKind`, `Check.parentCheckId`).
+  `POST /api/clientes/consultar-documento` con adaptador Apisperu (`APISPERU_TOKEN`,
+  `APISPERU_BASE_URL`, timeout 8 s, cache 24 h por local, fallback manual),
+  `GET /api/fiados?due=por_vencer|vencida` con `urgency`/`daysUntilDue`, avisos
+  `customer.debt.reminder` unicos por fase via outbox + notificacion a `fiados.ver`
+  (`DebtRemindersService`/scheduler horario), bloqueo opcional `409` de nuevos fiados con
+  deuda vencida, `POST /api/fiados/:id/devoluciones` (devolucion parcial con limite al
+  saldo fiado, reembolso del excedente en caja por el mismo medio FIFO inverso), y
+  `POST /api/cuentas/:id/fiar-repartido` (subcuentas fiadas por comensal con
+  `parentCheckId`, reparto exacto, cierre y liberacion de mesa). Panel: filtro/chips de
+  vencimiento, **Devolver productos**, **Consultar DNI/RUC**, tarjeta de configuracion de
+  fiados y `SplitFiadoDialog` (**Fiar por comensal**). Sin permisos nuevos. Suite
+  **75/75 OK**.
+- **Facturación electrónica y tickets internos (2026-12-27, ADR-040):** migración
+  `20261227000006_billing_electronica`; módulo `billing` con adaptador Apisperu
+  (`POST /invoice/send`, `/invoice/status`, `/invoice/pdf`), boleta consumidor final,
+  factura con RUC, correlativo atómico, outbox `billing.document.requested`, XML/PDF en
+  `storage/billing/`; `billing` opcional en cobro de mesa (pago final) y Mostrador; ruta
+  `/comprobantes` (bandeja **Ventas para SUNAT** por día/semana/mes filtrada por fecha de
+  cobro y producto; **Comprobantes** con XML/PDF, reintentar y descartar); ticket interno
+  HTML 58/80 mm con autoimpresión y reimpresión; bloqueo `409` de anulaciones/devoluciones
+  con comprobante vigente; permisos `facturacion.ver/emitir`. Suite **78/78 OK**.
+- **Auditoria Ponytail aplicada (2026-12-27):** login 10/min solo por IP; throttle global
+  1200/min por IP (solicitud de apertura y union QR 120/min); locks `Check` al emitir
+  comprobantes y recuperacion de `EN_PROCESO` vencido, `GRATUITO` mapeado a `tipAfeIgv=21` y
+  `listSales` pagina tras consultar solo columnas necesarias; devolucion de fiado compatible
+  con `netTotal`/anulacion de Mostrador; `rejectOpenRequest` bloquea la mesa y cancelacion de
+  invitado valida cambio de cuenta; outbox de escalamiento y errores de notificacion
+  propagados; limpieza horaria de `IdempotencyKey`/`RefreshToken`; `unit` retirado de los
+  esquemas de producto; poda de fallos de PIN; `topProducts` sin `float8`; 4 dependencias
+  admin sin uso eliminadas. `pnpm check:fast`, `pnpm lint` y suite **78/78 OK**.
 - `pnpm typecheck` (todos los paquetes): OK.
 - `pnpm check:fast`: OK (typecheck + constraints + prisma validate).
 - `pnpm --filter @vintia/api build`, `pnpm --filter @vintia/admin build` y
   `pnpm --filter @vintia/customer build`: OK (2026-12-21).
-- `pnpm --filter @vintia/api test`: **48/48 pruebas OK** (5 unitarias de `request-meta`/`trust-proxy`
-  + 11 de auditoría en `test/api.test.ts` + 10 de Fase 4/áreas en `test/business.test.ts` + 9 del Hito 2,
-  solicitud de apertura, C-15 y avisos por área en `test/guest.test.ts` + 7 de Fase 8/configuración/marca/exportación
-  Excel en `test/reports.test.ts` + 5 del Hito 3 y guías en `test/hito3.test.ts` + 1 e2e del flujo
-  completo en `test/e2e.test.ts`), ejecutadas con `--test-concurrency=1` contra la API levantada y
-  base con seed (2026-12-22).
+- `pnpm --filter @vintia/api test`: **70/70 pruebas OK** (5 unitarias de `request-meta`/`trust-proxy`
+  + 4 de infraestructura (outbox, indice de caja, Redis apagado y recorte de GIF animado) en `test/infra.test.ts`
+  + 11 de auditoria en `test/api.test.ts` + 28 de Fase 4/areas/fotos/IGV/unidades/cuentas
+  parciales/perfil/catalogos/presentaciones/mostrador/descuentos/mejoras opcionales/fiados/
+  devoluciones/volumen por presentacion/rol Cajero en
+  `test/business.test.ts` + 9 del Hito 2, solicitud de apertura, C-15 y avisos por area en
+  `test/guest.test.ts` + 7 de Fase 8/configuracion/marca/exportacion Excel en `test/reports.test.ts`
+  + 5 del Hito 3 y guias en `test/hito3.test.ts` + 1 e2e del flujo completo en
+  `test/e2e.test.ts`), ejecutadas con `--test-concurrency=1` contra la API levantada y
+  base con seed (2026-12-27).
 - Solicitud de apertura y cliente claro verificados en navegador (2026-12-21): mesa libre → armar
   carrito → solicitud con alias/18+ → tarjeta «Esperando que abran tu mesa»; en `/mesas` la mesa
   aparece como `Solicita abrir` y el diálogo permite **Aceptar y abrir** / **Rechazar**; al aceptar,
@@ -224,6 +372,28 @@ Rama de trabajo: `vintia-demo`.
 10. `20261221000005_payment_immutable` — trigger `BEFORE UPDATE OR DELETE` en `Payment` (ADR-017).
 11. `20261221000006_local_pending_order_ttl` — `LocalSettings.pendingOrderTtlMinutes` (TTL de
     vencimiento de pedidos activos por local, 30 por defecto; ADR-019).
+12. `20261222000000_dynamic_areas` — catálogo `Area` (área de preparación; ADR-024).
+13. `20261222000001_work_areas` — catálogo `WorkArea` y `User.workAreaId`/`WorkShift.workAreaId`
+    (ADR-025).
+14. `20261226000000_product_image_url` — `Product.imageUrl` para la foto local del producto
+    (ADR-026).
+15. `20261226000001_tax_affectation` — `TaxAffectation` en `Product`, `OrderItem` y
+    `LocalSettings`; productos existentes migrados a `EXONERADO` (ADR-027).
+16. `20261226000002_units_catalog` — catálogo `Unit` y `Product.unitId` obligatorio; migración de
+    `Product.unit` (texto) a unidades y eliminación de la columna (ADR-028).
+17. `20261226000003_order_item_split` — `OrderItem.splitFromId` autorreferencia para líneas
+    parciales (ADR-029).
+18. `20261226000004_user_avatar` — `User.avatarUrl` para foto opcional de perfil (ADR-030).
+
+20. `20261226000006_takeaway_prices` - precios para llevar en producto/presentacion, `OrderItem.saleChannel` y `Table.isVirtual` para mostrador (ADR-032).
+
+21. `20261226000007_discounts` - `DiscountType`, descuentos manuales en `OrderItem` y `Check` (ADR-033).
+
+22. `20261226000008_optional_improvements` - volumen en `Product`, cantidades decimales en `OrderItem` y vuelto (`cashReceived`/`changeAmount`) en `Payment` (ADR-034).
+
+23. `20261227000000_customer_debts` - `Customer.creditLimit/isActive`, `CustomerDebt` y `CustomerDebtPayment` (ADR-035).
+
+24. `20261227000001_customer_debt_annulled` - estado `ANULADA` para deudas fiadas (ADR-035).
 
 ## Revisión de diseño Goldfish (2026-12-20)
 
@@ -281,21 +451,27 @@ Hallazgos y estado (detalle y evidencia en el informe; lo resuelto se marca abaj
   `POST /api/pedidos/:id/confirmar` (ADR-011) e idempotencia de invitados con `guestId` en
   `IdempotencyKey`. La bandeja `GET /api/pedidos` usa `@RequireAnyPermissions` (aceptar /
   confirmar / recibir).
-- **C-17 (notificaciones):** implementado con reglas por permiso + asistencia + área efectiva,
-  fallback a responsables y escalamiento persistido (`escalatedAt`), pero sockets, rate limiting,
-  intentos de PIN y cron asumen una sola instancia de API (sin Redis/outbox todavía). Web Push
-  real requiere HTTPS, claves VAPID y probar en dispositivos físicos; en iOS exige PWA instalada.
-- **Caché de permisos y límite de QR en memoria**: asumen una sola instancia de la API (TTL 60 s
-  en permisos). Documentado en `docs/permisos.md` y `services`.
-- **Caja única abierta por local**: la garantía es un lock asesor en la API; no hay todavía un
-  índice único parcial en base de datos. Evaluar como mejora de migración futura.
-- **Cierre de caja con mesas abiertas**: se permite cerrar con mesas/sesiones abiertas; mientras
-  la caja esté cerrada no se pueden aceptar pedidos ni cobrar hasta reabrir. Evaluar si el
-  negocio prefiere bloquear el cierre con consumos pendientes.
-- **Pruebas y throttle**: `api.test.ts` consume el límite de 10 logins/min por IP; con
-  `TRUST_PROXY=1` y `X-Forwarded-For` distintos pasa; sin proxy, no repetir en menos de un minuto.
-- **Deuda de calidad conocida**: tests de integración no incluidos en `tsc --noEmit` (el campo
-  `body` usa un tipo laxo); sin linter ni cobertura todavía. CI ya configurado en
+- **C-17 (notificaciones):** implementado con reglas por permiso + asistencia + area efectiva,
+  fallback a responsables y escalamiento persistido (`escalatedAt`); los eventos de dominio
+  pasan por un outbox en PostgreSQL con reintentos y un despachador por lote con
+  `FOR UPDATE SKIP LOCKED`. Con `REDIS_URL` el adaptador Socket.IO, rate limit, cache de
+  permisos, intentos de PIN/QR y locks de cron se comparten entre instancias; sin Redis la API
+  sigue operando en una sola instancia. Web Push real requiere HTTPS, claves VAPID y probar en
+  dispositivos fisicos; en iOS exige PWA instalada.
+- **Cache de permisos e intentos de PIN/QR:** en memoria por instancia (TTL 60 s en permisos);
+  con `REDIS_URL` la invalidacion por pub/sub, los contadores de PIN/QR y el rate limit se
+  comparten entre instancias. Documentado en `docs/permisos.md`.
+- **Caja unica abierta por local:** garantizada por el lock asesor de la API y por el indice
+  unico parcial `CashRegister_branchId_open_key` en base de datos (migracion
+  `20261227000003_single_open_cash_register`); un `P2002` se traduce a `409`.
+- **Cierre de caja con mesas abiertas (ADR-021):** implementado; `POST /api/caja/cierre`
+  responde `409` si quedan mesas/sesiones abiertas y no modifica la caja. La nota anterior de
+  este documento (que decia que se permitia cerrar) estaba desactualizada.
+- **Pruebas y throttle:** el login limita 10 intentos/min por IP (y 1200/min por IP en el limite
+  general); `api.test.ts` usa un correo unico por corrida para la cuenta de bloqueo, por lo que
+  se puede repetir sin esperar un minuto.
+- **Deuda de calidad conocida:** los tests de integracion ya entran en `tsc --noEmit`
+  (`apps/api/tsconfig.test.json`); sigue faltando linter y cobertura. CI configurado en
   `.github/workflows/ci.yml`. Ver `CONSTRAINTS.md`.
 - **Estado de git**: cambios de Fase 4 y endurecimiento sin commitear en `vintia-demo`; no se
   hizo commit sin autorización explícita.
@@ -323,7 +499,7 @@ este orden:
 5. **Hito 4 — Dashboard e historial: completado (2026-12-21).** Pantallas `/dashboard`,
    `/historial` y `/historial/mio` construidas; exportación de dashboard queda opcional.
 6. **Guías del Módulo 12 (C-08) implementadas (2026-12-21):** `driver.js` en el panel, registro
-   `apps/admin/src/guides.config.ts` con una guía por ruta visible (18 rutas), atributos `data-tour`,
+   `apps/admin/src/guides.config.ts` con una guía por ruta visible (hoy 26 rutas), atributos `data-tour`,
    auto-apertura en la primera visita según permisos/rutas y preferencias, Centro de ayuda con
    botón «?», y progreso `UserGuideProgress` vía `GET/PUT /api/guias/progreso` solo con JWT del
    personal (ADR-022, EX-02). Cierre de caja bloqueado con mesas abiertas (ADR-021).
@@ -338,5 +514,6 @@ este orden:
    `GET /api/dashboard/exportar/excel` (dependencia aprobada `exceljs`, hojas Resumen, Ventas,
    Productos, Compras, Caja, Stock bajo y Tiempos) y PDF mediante impresión del navegador con
    estilos de impresión; suite 45/45 con la prueba de exportación.
-   Pendientes: fotos de producto (`Product.imageUrl`) si se confirma y despliegue real en VPS
-   cuando el usuario proporcione dominio/accesos.
+   Pendientes: actualizaciones del negocio (unidades de medida, cuentas divididas por productos y
+   cantidades, mesa disponible tras el pago) y despliegue real en VPS cuando el usuario proporcione
+   dominio/accesos.

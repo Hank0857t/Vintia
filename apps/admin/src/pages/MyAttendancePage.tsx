@@ -22,7 +22,7 @@ import {
   PageHeader,
   Select,
 } from '../components/ui';
-import { DatePicker } from '../components/DatePicker';
+import { DateRangePicker } from '../components/DatePicker';
 import { SectionTabs } from '../components/SectionTabs';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
@@ -372,37 +372,15 @@ export function MyAttendancePage(): React.JSX.Element {
       <Card className="mb-4" data-tour="my-attendance-filters">
         <div className="flex flex-wrap items-end gap-3">
           <div>
-            <label
-              htmlFor="att-from"
-              className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
-            >
-              Desde
-            </label>
-            <DatePicker
-              id="att-from"
-              className="w-44"
-              value={from}
-              max={to || undefined}
-              onChange={(event) => {
-                setFrom(event.target.value);
-                setPage(1);
-              }}
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="att-to"
-              className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
-            >
-              Hasta
-            </label>
-            <DatePicker
-              id="att-to"
-              className="w-44"
-              value={to}
-              min={from || undefined}
-              onChange={(event) => {
-                setTo(event.target.value);
+            <p className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
+              Rango de fechas
+            </p>
+            <DateRangePicker
+              from={from}
+              to={to}
+              onChange={(next) => {
+                setFrom(next.from);
+                setTo(next.to);
                 setPage(1);
               }}
             />
@@ -485,76 +463,71 @@ export function MyAttendancePage(): React.JSX.Element {
       ) : null}
 
       {canList && items.length > 0 ? (
-        <div className="space-y-2.5" data-tour="my-attendance-history">
-          {items.map((item) => {
-            const date = workDateParts(item.workDate);
-            const statusTone =
-              item.status === 'OPEN'
-                ? 'success'
-                : item.status === 'PENDING_REVIEW'
-                  ? 'accent'
-                  : 'neutral';
-            return (
-              <Card
-                key={item.id}
-                className="flex flex-wrap items-center gap-4 p-4 sm:flex-nowrap"
-              >
-                <div className="flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-xl border border-line bg-canvas text-center">
-                  <span className="font-mono text-lg font-bold leading-none text-ink">
-                    {date.day}
-                  </span>
-                  <span className="mt-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">
-                    {date.month}
-                  </span>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-medium capitalize text-ink">
-                      {date.weekday} · {item.workDate}
-                    </p>
-                    <Badge tone={statusTone}>{statusLabel(item.status)}</Badge>
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-muted">
-                    <span className="inline-flex items-center gap-1.5">
-                      <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-                      Entrada{' '}
-                      <strong className="font-mono font-medium text-ink">
-                        {formatTime(item.clockInAt)}
-                      </strong>
-                      <span className="text-[10px]">
-                        ({METHOD_LABEL[item.inMethod] ?? item.inMethod})
-                      </span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                      Salida{' '}
-                      <strong className="font-mono font-medium text-ink">
-                        {item.clockOutAt ? formatTime(item.clockOutAt) : 'En curso'}
-                      </strong>
-                      {item.clockOutAt && item.outMethod ? (
-                        <span className="text-[10px]">
-                          ({METHOD_LABEL[item.outMethod] ?? item.outMethod})
-                        </span>
-                      ) : null}
-                    </span>
-                    {item.breaks.length > 0 ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        <Coffee className="h-3.5 w-3.5" aria-hidden="true" />
-                        {item.breaks.length} descanso{item.breaks.length === 1 ? '' : 's'}
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="ml-auto shrink-0 text-right">
-                  <p className="text-[11px] uppercase tracking-wide text-muted">Trabajado</p>
-                  <p className="font-mono text-sm font-semibold text-ink">
-                    {formatMinutes(item.workedMinutes)}
-                  </p>
-                </div>
-              </Card>
-            );
-          })}
-        </div>
+        <Card className="p-0" data-tour="my-attendance-history">
+          <div className="min-w-0">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">
+                  <th className="px-3 py-2 font-semibold">Fecha</th>
+                  <th className="px-3 py-2 font-semibold">Estado</th>
+                  <th className="px-3 py-2 font-semibold">Entrada</th>
+                  <th className="px-3 py-2 font-semibold">Salida</th>
+                  <th className="hidden px-3 py-2 font-semibold sm:table-cell">Descansos</th>
+                  <th className="px-3 py-2 text-right font-semibold">Trabajado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {items.map((item) => {
+                  const date = workDateParts(item.workDate);
+                  const statusTone =
+                    item.status === 'OPEN'
+                      ? 'success'
+                      : item.status === 'PENDING_REVIEW'
+                        ? 'accent'
+                        : 'neutral';
+                  return (
+                    <tr key={item.id} className="align-top">
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <p className="font-medium capitalize text-ink">
+                          {date.weekday} · {item.workDate}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Badge tone={statusTone}>{statusLabel(item.status)}</Badge>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <p className="font-mono text-[11px] text-ink">
+                          {formatTime(item.clockInAt)}
+                        </p>
+                        <p className="text-[11px] text-muted">
+                          {METHOD_LABEL[item.inMethod] ?? item.inMethod}
+                        </p>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <p className="font-mono text-[11px] text-ink">
+                          {item.clockOutAt ? formatTime(item.clockOutAt) : 'En curso'}
+                        </p>
+                        {item.clockOutAt && item.outMethod ? (
+                          <p className="text-[11px] text-muted">
+                            {METHOD_LABEL[item.outMethod] ?? item.outMethod}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td className="hidden whitespace-nowrap px-3 py-2.5 text-[11px] text-muted sm:table-cell">
+                        {item.breaks.length > 0
+                          ? `${item.breaks.length} descanso${item.breaks.length === 1 ? '' : 's'}`
+                          : '—'}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-ink">
+                        {formatMinutes(item.workedMinutes)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       ) : null}
 
       {canList && query.data && total > 0 ? (

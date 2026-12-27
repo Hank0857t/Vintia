@@ -17,7 +17,7 @@ import {
   type PaymentMethod,
 } from '@vintia/shared';
 import { DonutChart } from '../components/charts';
-import { DatePicker } from '../components/DatePicker';
+import { DateRangePicker } from '../components/DatePicker';
 import {
   Badge,
   Button,
@@ -74,6 +74,7 @@ export function CashPage(): React.JSX.Element {
   const [historyRegister, setHistoryRegister] = useState('');
   const [historyPage, setHistoryPage] = useState(1);
   const [historyPageSize, setHistoryPageSize] = useState(10);
+  const [movementsTab, setMovementsTab] = useState<'abierta' | 'historial'>('abierta');
 
   const currentQuery = useQuery({
     queryKey: ['cash', 'current'],
@@ -481,24 +482,6 @@ export function CashPage(): React.JSX.Element {
                 {formError}
               </p>
             ) : null}
-
-            <section data-tour="cash-movements">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="font-display flex items-center gap-2 text-base font-semibold text-ink">
-                  <TrendingDown className="h-4 w-4 text-accent" aria-hidden="true" />
-                  Movimientos de la caja abierta
-                </h2>
-                <Badge>{current.movements.length}</Badge>
-              </div>
-              {current.movements.length === 0 ? (
-                <EmptyState
-                  title="Sin movimientos"
-                  description="Los cobros y movimientos manuales aparecerán aquí."
-                />
-              ) : (
-                <MovementList movements={current.movements} />
-              )}
-            </section>
           </>
         ) : (
           <div className="grid gap-4 lg:grid-cols-[1fr_420px] lg:items-start">
@@ -553,48 +536,65 @@ export function CashPage(): React.JSX.Element {
       ) : null}
 
       {canView ? (
-        <section className="mt-7">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-semibold text-ink">
-              Historial de movimientos
-            </h2>
-            {historyQuery.data ? <Badge>{historyTotal}</Badge> : null}
-          </div>
+        <section className={current?.open && register ? 'mt-4' : 'mt-7'}>
+          {current?.open && register ? (
+            <div className="mb-3 flex flex-wrap items-center gap-2" data-tour="cash-movements">
+              <Button
+                size="sm"
+                variant={movementsTab === 'abierta' ? 'primary' : 'secondary'}
+                onClick={() => setMovementsTab('abierta')}
+              >
+                <TrendingDown className="h-3.5 w-3.5" aria-hidden="true" />
+                Caja abierta
+                <span className="rounded-full bg-black/15 px-1.5 text-[10px] font-semibold">
+                  {current.movements.length}
+                </span>
+              </Button>
+              <Button
+                size="sm"
+                variant={movementsTab === 'historial' ? 'primary' : 'secondary'}
+                onClick={() => setMovementsTab('historial')}
+              >
+                Historial de movimientos
+                {historyQuery.data ? (
+                  <span className="rounded-full bg-black/15 px-1.5 text-[10px] font-semibold">
+                    {historyTotal}
+                  </span>
+                ) : null}
+              </Button>
+            </div>
+          ) : (
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="font-display text-base font-semibold text-ink">
+                Historial de movimientos
+              </h2>
+              {historyQuery.data ? <Badge>{historyTotal}</Badge> : null}
+            </div>
+          )}
 
-          <Card className="mb-4">
+          {current?.open && register && movementsTab === 'abierta' ? (
+            current.movements.length === 0 ? (
+              <EmptyState
+                title="Sin movimientos"
+                description="Los cobros y movimientos manuales aparecerán aquí."
+              />
+            ) : (
+              <MovementList movements={current.movements} />
+            )
+          ) : (
+            <>
+            <Card className="mb-4 p-3 sm:p-4">
             <div className="flex flex-wrap items-end gap-3">
               <div>
-                <label
-                  htmlFor="cash-from"
-                  className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
-                >
-                  Desde
-                </label>
-                <DatePicker
-                  id="cash-from"
-                  className="w-44"
-                  value={historyFrom}
-                  max={historyTo || undefined}
-                  onChange={(event) => {
-                    setHistoryFrom(event.target.value);
-                    setHistoryPage(1);
-                  }}
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="cash-to"
-                  className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
-                >
-                  Hasta
-                </label>
-                <DatePicker
-                  id="cash-to"
-                  className="w-44"
-                  value={historyTo}
-                  min={historyFrom || undefined}
-                  onChange={(event) => {
-                    setHistoryTo(event.target.value);
+                <p className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
+                  Rango de fechas
+                </p>
+                <DateRangePicker
+                  from={historyFrom}
+                  to={historyTo}
+                  onChange={(next) => {
+                    setHistoryFrom(next.from);
+                    setHistoryTo(next.to);
                     setHistoryPage(1);
                   }}
                 />
@@ -743,6 +743,8 @@ export function CashPage(): React.JSX.Element {
               </div>
             </>
           ) : null}
+            </>
+          )}
         </section>
       ) : null}
     </div>
@@ -757,55 +759,90 @@ function MovementList({
   showRegister?: boolean;
 }): React.JSX.Element {
   return (
-    <div className="space-y-2">
-      {movements.map((movement: CashMovementResponse) => {
-        const isIncome = movement.type === 'INGRESO';
-        return (
-          <Card
-            key={movement.id}
-            className="flex flex-wrap items-center gap-3 px-3.5 py-3 sm:flex-nowrap"
-          >
-            <span
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                isIncome
-                  ? 'bg-[var(--color-success)]/12 text-[var(--color-success)]'
-                  : 'bg-[var(--color-danger)]/12 text-[var(--color-danger)]'
-              }`}
-              aria-hidden="true"
-            >
-              {isIncome ? (
-                <ArrowUpRight className="h-4 w-4" />
-              ) : (
-                <ArrowDownLeft className="h-4 w-4" />
-              )}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="truncate text-sm font-medium text-ink">{movement.concept}</p>
-                {movement.payment ? (
-                  <Badge tone="info">{movement.payment.method}</Badge>
-                ) : null}
-                {showRegister ? (
-                  <span className="font-mono text-[10px] text-muted">
-                    Caja N.° {movement.cashRegisterId}
-                  </span>
-                ) : null}
-              </div>
-              <p className="mt-0.5 truncate text-[11px] text-muted">
-                {formatTime(movement.createdAt)} · {movement.createdBy.name}
-                {movement.reason ? ` · ${movement.reason}` : ''}
-              </p>
-            </div>
-            <p
-              className={`shrink-0 font-mono text-sm font-semibold ${
-                isIncome ? 'text-[var(--color-success)]' : 'text-[var(--color-danger)]'
-              }`}
-            >
-              {isIncome ? '+' : '−'} S/ {movement.amount}
-            </p>
-          </Card>
-        );
-      })}
-    </div>
+    <Card className="p-0 sm:p-0">
+      <div className="min-w-0">
+        <table className="w-full text-left text-xs">
+          <thead>
+            <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">
+              <th className="px-3 py-2 font-semibold">Tipo</th>
+              <th className="px-3 py-2 font-semibold">Concepto</th>
+              <th className="px-3 py-2 font-semibold">Fecha / usuario</th>
+              {showRegister ? <th className="px-3 py-2 font-semibold">Caja</th> : null}
+              <th className="px-3 py-2 text-right font-semibold">Monto</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {movements.map((movement: CashMovementResponse) => {
+              const isIncome = movement.type === 'INGRESO';
+              return (
+                <tr key={movement.id} className="align-top">
+                  <td className="whitespace-nowrap px-3 py-2.5">
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-medium ${
+                        isIncome ? 'text-[var(--color-success)]' : 'text-[var(--color-danger)]'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
+                          isIncome
+                            ? 'bg-[var(--color-success)]/12 text-[var(--color-success)]'
+                            : 'bg-[var(--color-danger)]/12 text-[var(--color-danger)]'
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {isIncome ? (
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        ) : (
+                          <ArrowDownLeft className="h-3.5 w-3.5" />
+                        )}
+                      </span>
+                      {isIncome ? 'Ingreso' : 'Egreso'}
+                    </span>
+                  </td>
+                  <td className="max-w-[440px] px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate font-medium text-ink" title={movement.concept}>
+                        {movement.concept}
+                      </p>
+                      {movement.payment ? (
+                        <Badge tone="info">{movement.payment.method}</Badge>
+                      ) : null}
+                    </div>
+                    {movement.reason ? (
+                      <p
+                        className="mt-0.5 truncate text-[11px] text-muted"
+                        title={movement.reason}
+                      >
+                        Motivo: {movement.reason}
+                      </p>
+                    ) : null}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5">
+                    <p className="font-mono text-[11px] text-ink">
+                      {showRegister
+                        ? formatDateTime(movement.createdAt)
+                        : formatTime(movement.createdAt)}
+                    </p>
+                    <p className="text-[11px] text-muted">{movement.createdBy.name}</p>
+                  </td>
+                  {showRegister ? (
+                    <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-muted">
+                      Caja N.° {movement.cashRegisterId}
+                    </td>
+                  ) : null}
+                  <td
+                    className={`whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold ${
+                      isIncome ? 'text-[var(--color-success)]' : 'text-[var(--color-danger)]'
+                    }`}
+                  >
+                    {isIncome ? '+' : '−'} S/ {movement.amount}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Card>
   );
 }

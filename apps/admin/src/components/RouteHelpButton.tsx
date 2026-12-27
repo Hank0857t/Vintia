@@ -29,7 +29,7 @@ export function RouteHelpButton({
         else setHelpOpen(true);
       }}
       title={guide ? `Ver el recorrido paso a paso de ${name}` : `Abrir ayuda de ${name}`}
-      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-muted transition-colors hover:border-accent/40 hover:bg-panel hover:text-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      className="flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-2.5 text-xs font-medium text-muted transition-colors hover:border-accent/40 hover:bg-panel hover:text-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
     >
       <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
       {label}

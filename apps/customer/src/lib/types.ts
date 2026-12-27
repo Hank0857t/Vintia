@@ -1,3 +1,5 @@
+import type { TaxAffectation } from '@vintia/shared';
+
 export interface PublicBrand {
   id: number;
   name: string;
@@ -40,8 +42,24 @@ export interface CartaProduct {
   description: string | null;
   categoryName: string;
   brandName: string | null;
+  imageUrl: string | null;
+  taxAffectation: TaxAffectation;
   area: { id: number; name: string; color: string };
   salePrice: string;
+  takeawayPrice: string;
+  volumeDiscountMinQuantity: string | null;
+  volumeDiscountPercent: string | null;
+  unit: string;
+  unitName: string;
+  presentations: Array<{
+    id: number;
+    name: string;
+    factor: string;
+    salePrice: string;
+    takeawayPrice: string;
+    volumeDiscountMinQuantity: string | null;
+    volumeDiscountPercent: string | null;
+  }>;
   taxRate: string;
   priceIncludesIgv: boolean;
   availableStock: string;
@@ -115,6 +133,8 @@ export interface GuestOrderItem {
   id: number;
   productId: number;
   productName: string;
+  presentationName: string | null;
+  saleChannel: 'LOCAL' | 'PARA_LLEVAR';
   quantity: number;
   unitPrice: string;
   lineTotal: string;

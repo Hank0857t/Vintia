@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import {
   PERMISSIONS,
+  applyCheckDiscountsSchema,
   chargeCheckSchema,
   closeSessionSchema,
   createTableSchema,
@@ -19,6 +20,7 @@ import {
   splitCheckSchema,
   updateSessionSchema,
   updateTableSchema,
+  type ApplyCheckDiscountsInput,
   type ChargeCheckInput,
   type CloseSessionInput,
   type CreateTableInput,
@@ -234,6 +236,20 @@ export class ChecksController {
     @RequestMetaParam() meta: RequestMeta,
   ): Promise<CheckResponse> {
     return this.checks.split(checkId, body, actor, meta);
+  }
+
+  @Post(':id/descuentos')
+  @HttpCode(200)
+  @RequirePermissions(PERMISSIONS.descuentos.aplicar)
+  @Idempotent()
+  applyDiscounts(
+    @Param('id', ParseIntPipe) checkId: number,
+    @Body(new ZodValidationPipe(applyCheckDiscountsSchema))
+    body: ApplyCheckDiscountsInput,
+    @CurrentUser() actor: AuthUser,
+    @RequestMetaParam() meta: RequestMeta,
+  ): Promise<CheckResponse> {
+    return this.checks.applyDiscounts(checkId, body, actor, meta);
   }
 
   @Post(':id/cobrar')

@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleInit } from '@nestjs/common';
+import { RedisService } from '../common/redis/redis.service';
 import { PERMISSION_LEAF_KEYS, type PermissionKey } from '@vintia/shared';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -7,33 +8,53 @@ interface RolePermissionCacheEntry {
   expiresAt: number;
 }
 
-/** Tiempo de vida de la caché en memoria; además se invalida al editar un rol. */
+/** Tiempo de vida de la cache en memoria; ademas se invalida al editar un rol. */
 const CACHE_TTL_MS = 60_000;
+const PERMISSIONS_INVALIDATE_CHANNEL = 'vintia:permissions:invalidate';
 
-/** Filtra y ordena claves según el orden del árbol de permisos. */
+/** Filtra y ordena claves segun el orden del arbol de permisos. */
 export function sortLeafPermissionKeys(keys: Iterable<string>): PermissionKey[] {
   const granted = new Set(keys);
   return PERMISSION_LEAF_KEYS.filter((key) => granted.has(key));
 }
 
 /**
- * Caché de permisos por rol (en memoria).
+ * Cache de permisos por rol (en memoria, invalidada entre instancias via Redis).
  *
  * - Si el rol es de sistema (`isSystem`), siempre tiene todas las hojas.
- * - La caché se invalida explícitamente al crear, editar o eliminar roles
- *   (y al cambiar el rol de un usuario no hace falta: la caché es por rol).
+ * - La cache se invalida al crear, editar o eliminar roles; con `REDIS_URL`
+ *   configurada se publica el aviso para que todas las instancias limpien su
+ *   copia local de inmediato.
  * - TTL corto como red de seguridad ante cambios hechos fuera de la API.
- * - IMPORTANTE: la caché vive en memoria de cada proceso. La invalidación al
- *   editar/eliminar un rol solo afecta a la instancia que atiende la petición;
- *   con varias instancias de la API habría que usar una caché compartida
- *   (Redis) o invalidación entre procesos. En el MVP se asume una sola instancia
- *   (el TTL de 60 s acota el desfase si se escala horizontalmente).
  */
 @Injectable()
-export class PermissionsService {
+export class PermissionsService implements OnModuleInit {
   private readonly cache = new Map<number, RolePermissionCacheEntry>();
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+  ) {}
+
+  onModuleInit(): void {
+    this.redis.subscribe(PERMISSIONS_INVALIDATE_CHANNEL, (message) => {
+      try {
+        const parsed: unknown = JSON.parse(message);
+        if (
+          typeof parsed === 'object' &&
+          parsed !== null &&
+          'roleId' in parsed &&
+          typeof parsed.roleId === 'number'
+        ) {
+          this.cache.delete(parsed.roleId);
+        } else {
+          this.cache.clear();
+        }
+      } catch {
+        this.cache.clear();
+      }
+    });
+  }
 
   async getPermissionsForRole(roleId: number): Promise<readonly PermissionKey[]> {
     const now = Date.now();
@@ -63,13 +84,15 @@ export class PermissionsService {
     return permissions;
   }
 
-  /** Invalida la caché de un rol (llamar tras editar/eliminar el rol). */
+  /** Invalida la cache de un rol en esta instancia y en las demas. */
   invalidateRole(roleId: number): void {
     this.cache.delete(roleId);
+    void this.redis.publish(PERMISSIONS_INVALIDATE_CHANNEL, JSON.stringify({ roleId }));
   }
 
-  /** Vacía toda la caché de permisos. */
+  /** Vacia toda la cache de permisos en esta instancia y en las demas. */
   invalidateAll(): void {
     this.cache.clear();
+    void this.redis.publish(PERMISSIONS_INVALIDATE_CHANNEL, '{}');
   }
 }

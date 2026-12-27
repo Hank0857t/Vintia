@@ -3,13 +3,20 @@ import {
   AccountMode,
   ActorType,
   AttendanceStatus,
+  BillingDocumentStatus,
+  BillingDocumentType,
   CashMovementType,
   ClockMethod,
+  CustomerDebtStatus,
+  DocumentType,
+  DiscountType,
   GuideStatus,
   InventoryMovementType,
   OrderItemStatus,
   PaymentMethod,
   PurchaseStatus,
+  SaleChannel,
+  TaxAffectation,
 } from './enums';
 import { isPermissionKey } from './permissions';
 
@@ -174,6 +181,16 @@ export const updateUserSchema = z
     message: 'Envía al menos un campo para actualizar.',
   });
 export type UpdateUserInput = z.infer<typeof updateUserSchema>;
+
+export const updateProfileSchema = z
+  .object({
+    email: userEmailSchema.optional(),
+    name: z.string().trim().min(2, 'El nombre es obligatorio.').max(80).optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, {
+    message: 'Envía al menos un campo para actualizar.',
+  });
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 
 export const listUsersQuerySchema = paginationQuerySchema.extend({
   search: z.string().trim().max(100).optional(),
@@ -509,6 +526,34 @@ export const updateAreaSchema = z
   .refine(hasAtLeastOneKey, { message: 'Envía al menos un campo para actualizar.' });
 export type UpdateAreaInput = z.infer<typeof updateAreaSchema>;
 
+// ---------- Inventario: unidades de medida ----------
+
+export const unitNameSchema = z
+  .string()
+  .trim()
+  .min(2, 'El nombre es obligatorio.')
+  .max(60, 'El nombre no puede superar los 60 caracteres.');
+
+export const unitAbbreviationSchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9./-]{1,10}$/, 'La abreviatura debe tener de 1 a 10 letras, números, punto, guion o /.');
+
+export const createUnitSchema = z.object({
+  name: unitNameSchema,
+  abbreviation: unitAbbreviationSchema,
+});
+export type CreateUnitInput = z.infer<typeof createUnitSchema>;
+
+export const updateUnitSchema = z
+  .object({
+    name: unitNameSchema.optional(),
+    abbreviation: unitAbbreviationSchema.optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(hasAtLeastOneKey, { message: 'Envía al menos un campo para actualizar.' });
+export type UpdateUnitInput = z.infer<typeof updateUnitSchema>;
+
 // ---------- Personal: áreas de trabajo ----------
 
 export const createWorkAreaSchema = z.object({
@@ -524,7 +569,63 @@ export const updateWorkAreaSchema = z
   .refine(hasAtLeastOneKey, { message: 'Envía al menos un campo para actualizar.' });
 export type UpdateWorkAreaInput = z.infer<typeof updateWorkAreaSchema>;
 
+// ---------- Inventario: presentaciones de producto ----------
+
+export const createProductPresentationSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'El nombre de la presentacion es obligatorio.')
+    .max(60, 'El nombre no puede superar los 60 caracteres.'),
+  factor: positiveQuantitySchema,
+  salePrice: nonNegativeMoneySchema,
+  takeawayPrice: nonNegativeMoneySchema.optional(),
+  volumeDiscountMinQuantity: positiveQuantitySchema.nullable().optional(),
+  volumeDiscountPercent: z
+    .number()
+    .finite()
+    .min(0, 'El porcentaje no puede ser negativo.')
+    .max(100, 'El porcentaje no puede superar 100 %.')
+    .refine((value) => hasAtMostDecimals(value, 2), 'Usa como maximo 2 decimales.')
+    .nullable()
+    .optional(),
+});
+export type CreateProductPresentationInput = z.infer<typeof createProductPresentationSchema>;
+
+export const updateProductPresentationSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'El nombre de la presentacion es obligatorio.')
+      .max(60, 'El nombre no puede superar los 60 caracteres.')
+      .optional(),
+    factor: positiveQuantitySchema.optional(),
+    salePrice: nonNegativeMoneySchema.optional(),
+    takeawayPrice: nonNegativeMoneySchema.optional(),
+    volumeDiscountMinQuantity: positiveQuantitySchema.nullable().optional(),
+    volumeDiscountPercent: z
+      .number()
+      .finite()
+      .min(0, 'El porcentaje no puede ser negativo.')
+      .max(100, 'El porcentaje no puede superar 100 %.')
+      .refine((value) => hasAtMostDecimals(value, 2), 'Usa como maximo 2 decimales.')
+      .nullable()
+      .optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(hasAtLeastOneKey, { message: 'Envia al menos un campo para actualizar.' });
+export type UpdateProductPresentationInput = z.infer<typeof updateProductPresentationSchema>;
+
 // ---------- Inventario: productos ----------
+
+export const taxAffectationSchema = z.enum([
+  TaxAffectation.GRAVADO,
+  TaxAffectation.EXONERADO,
+  TaxAffectation.INAFECTO,
+  TaxAffectation.EXPORTACION,
+  TaxAffectation.GRATUITO,
+]);
 
 export const createProductSchema = z.object({
   categoryId: z.number().int().positive(),
@@ -534,17 +635,37 @@ export const createProductSchema = z.object({
   barcode: nullableText(60),
   description: nullableText(500),
   areaId: z.number().int().positive(),
+  taxAffectation: taxAffectationSchema.optional(),
+  unitId: z.number().int().positive().optional(),
   salePrice: nonNegativeMoneySchema,
+  takeawayPrice: nonNegativeMoneySchema.optional(),
+  volumeDiscountMinQuantity: positiveQuantitySchema.nullable().optional(),
+  volumeDiscountPercent: z
+    .number()
+    .finite()
+    .min(0, 'El porcentaje no puede ser negativo.')
+    .max(100, 'El porcentaje no puede superar 100 %.')
+    .refine((value) => hasAtMostDecimals(value, 2), 'Usa como maximo 2 decimales.')
+    .nullable()
+    .optional(),
   priceIncludesIgv: z.boolean().default(true),
-  /** Si se omite, se usa el IGV configurado en el local (`LocalSettings.taxRate`). */
+  /** Si se omite, se usa la tasa configurada en el local (solo para GRAVADO). */
   taxRate: taxRateSchema.optional(),
   cost: nonNegativeMoneySchema.default(0),
-  unit: z.string().trim().min(1).max(20).default('UNIDAD'),
   /** Stock mínimo en el local de la petición. */
   minStock: nonNegativeQuantitySchema.default(0),
   /** Stock inicial en el local de la petición (genera un movimiento AJUSTE). */
   initialStock: nonNegativeQuantitySchema.default(0),
   initialStockReason: z.string().trim().min(3).max(200).optional(),
+  presentations: z
+    .array(createProductPresentationSchema)
+    .max(50, 'Maximo 50 presentaciones por producto.')
+    .refine(
+      (items) =>
+        new Set(items.map((item) => item.name.trim().toLowerCase())).size === items.length,
+      'No repitas el nombre de una presentacion.',
+    )
+    .optional(),
 });
 export type CreateProductInput = z.infer<typeof createProductSchema>;
 
@@ -557,11 +678,22 @@ export const updateProductSchema = z
     barcode: nullableText(60),
     description: nullableText(500),
     areaId: z.number().int().positive().optional(),
+    taxAffectation: taxAffectationSchema.optional(),
+    unitId: z.number().int().positive().optional(),
     salePrice: nonNegativeMoneySchema.optional(),
+    takeawayPrice: nonNegativeMoneySchema.optional(),
+    volumeDiscountMinQuantity: positiveQuantitySchema.nullable().optional(),
+    volumeDiscountPercent: z
+      .number()
+      .finite()
+      .min(0, 'El porcentaje no puede ser negativo.')
+      .max(100, 'El porcentaje no puede superar 100 %.')
+      .refine((value) => hasAtMostDecimals(value, 2), 'Usa como maximo 2 decimales.')
+      .nullable()
+      .optional(),
     priceIncludesIgv: z.boolean().optional(),
     taxRate: taxRateSchema.optional(),
     cost: nonNegativeMoneySchema.optional(),
-    unit: z.string().trim().min(1).max(20).optional(),
     /** Stock mínimo en el local de la petición. */
     minStock: nonNegativeQuantitySchema.optional(),
     isActive: z.boolean().optional(),
@@ -583,6 +715,7 @@ export type ListProductsQuery = z.infer<typeof listProductsQuerySchema>;
 
 const purchaseItemSchema = z.object({
   productId: z.number().int().positive(),
+  presentationId: z.number().int().positive().optional(),
   quantity: positiveQuantitySchema,
   unitCost: nonNegativeMoneySchema,
 });
@@ -742,9 +875,35 @@ export const closeSessionSchema = z
   .default({});
 export type CloseSessionInput = z.infer<typeof closeSessionSchema>;
 
+export const moveItemEntrySchema = z.object({
+  orderItemId: z.number().int().positive(),
+  quantity: positiveQuantitySchema,
+});
+export type MoveItemEntry = z.infer<typeof moveItemEntrySchema>;
+
+const uniqueMoveItemsSchema = z
+  .array(moveItemEntrySchema)
+  .min(1, 'Selecciona al menos un ítem.')
+  .max(200)
+  .superRefine((items, ctx) => {
+    const seen = new Set<number>();
+    for (const item of items) {
+      if (seen.has(item.orderItemId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'No repitas el mismo ítem en la misma operación.',
+          path: ['orderItemId'],
+        });
+        return;
+      }
+      seen.add(item.orderItemId);
+    }
+  });
+
 export const splitCheckSchema = z
   .object({
     label: nullableText(80),
+    items: uniqueMoveItemsSchema.optional(),
   })
   .default({});
 export type SplitCheckInput = z.infer<typeof splitCheckSchema>;
@@ -753,39 +912,384 @@ export const moveItemsSchema = z
   .object({
     fromCheckId: z.number().int().positive(),
     toCheckId: z.number().int().positive(),
-    orderItemIds: z
-      .array(z.number().int().positive())
-      .min(1, 'Selecciona al menos un ítem.')
-      .max(200)
-      .transform((ids) => Array.from(new Set(ids))),
+    items: uniqueMoveItemsSchema,
   })
   .refine((value) => value.fromCheckId !== value.toCheckId, {
     message: 'Las cuentas de origen y destino deben ser distintas.',
   });
 export type MoveItemsInput = z.infer<typeof moveItemsSchema>;
 
+function refineCustomerDocument(
+  value: { documentType: DocumentType; documentNumber: string },
+  ctx: z.RefinementCtx,
+): void {
+  const number = value.documentNumber.trim();
+  if (value.documentType === DocumentType.DNI && !/^\d{8}$/.test(number)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['documentNumber'],
+      message: 'El DNI debe tener 8 digitos.',
+    });
+  }
+  if (value.documentType === DocumentType.RUC && !/^\d{11}$/.test(number)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['documentNumber'],
+      message: 'El RUC debe tener 11 digitos.',
+    });
+  }
+  if (
+    (value.documentType === DocumentType.CE || value.documentType === DocumentType.PASAPORTE) &&
+    !/^[A-Za-z0-9-]{5,20}$/.test(number)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['documentNumber'],
+      message: 'El documento debe tener entre 5 y 20 letras o numeros.',
+    });
+  }
+}
+
+const customerDocumentNumberSchema = z
+  .string()
+  .trim()
+  .min(5, 'El numero de documento es obligatorio.')
+  .max(20, 'El numero de documento no puede superar los 20 caracteres.')
+  .regex(/^[A-Za-z0-9-]+$/, 'Usa solo letras, numeros o guiones.')
+  .transform((value) => value.toUpperCase());
+
+const customerEmailSchema = z
+  .union([z.literal(''), z.string().trim().email('Correo electronico invalido.').max(150)])
+  .transform((value) => (value === '' ? null : value))
+  .nullable()
+  .optional();
+
+export const billingNewCustomerSchema = z
+  .object({
+    documentType: z.nativeEnum(DocumentType),
+    documentNumber: customerDocumentNumberSchema,
+    name: z.string().trim().min(2, 'El nombre o razon social es obligatorio.').max(120),
+    address: nullableText(250),
+    email: customerEmailSchema,
+    phone: nullableText(30),
+  })
+  .superRefine(refineCustomerDocument);
+
+/** Solicitud de comprobante electronico para una venta/cuenta (BOLETA o FACTURA). */
+export const billingRequestSchema = z
+  .object({
+    documentType: z.enum([BillingDocumentType.BOLETA, BillingDocumentType.FACTURA]),
+    customerId: z.number().int().positive().optional(),
+    newCustomer: billingNewCustomerSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.customerId !== undefined && value.newCustomer !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['customerId'],
+        message: 'Indica un cliente existente o los datos de un cliente nuevo, no ambos.',
+      });
+    }
+    if (value.documentType === BillingDocumentType.FACTURA) {
+      if (value.customerId === undefined && value.newCustomer === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['customerId'],
+          message: 'La factura requiere un cliente con RUC.',
+        });
+      }
+      if (value.newCustomer && value.newCustomer.documentType !== DocumentType.RUC) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['newCustomer', 'documentType'],
+          message: 'La factura requiere un cliente con RUC.',
+        });
+      }
+    }
+  });
+export type BillingRequestInput = z.infer<typeof billingRequestSchema>;
+
+export const emitBillingSchema = z.object({
+  entries: z
+    .array(
+      billingRequestSchema.and(
+        z.object({
+          checkId: z.number().int().positive(),
+        }),
+      ),
+    )
+    .min(1, 'Indica al menos una venta a emitir.')
+    .max(20, 'Maximo 20 ventas por lote.'),
+});
+export type EmitBillingInput = z.infer<typeof emitBillingSchema>;
+
+export const listBillingDocumentsQuerySchema = paginationQuerySchema
+  .extend({
+    from: dateOnlySchema.optional(),
+    to: dateOnlySchema.optional(),
+    status: z.nativeEnum(BillingDocumentStatus).optional(),
+    documentType: z.nativeEnum(BillingDocumentType).optional(),
+    search: z.string().trim().max(100).optional(),
+  })
+  .refine((value) => !value.from || !value.to || value.from <= value.to, {
+    message: 'La fecha "desde" no puede ser posterior a la fecha "hasta".',
+  });
+export type ListBillingDocumentsQuery = z.infer<typeof listBillingDocumentsQuerySchema>;
+
+export const listBillingSalesQuerySchema = paginationQuerySchema
+  .extend({
+    from: dateOnlySchema.optional(),
+    to: dateOnlySchema.optional(),
+    productId: z.coerce.number().int().positive().optional(),
+    status: z.enum(['con_comprobante', 'sin_comprobante', 'todos']).optional(),
+    search: z.string().trim().max(100).optional(),
+  })
+  .refine((value) => !value.from || !value.to || value.from <= value.to, {
+    message: 'La fecha "desde" no puede ser posterior a la fecha "hasta".',
+  });
+export type ListBillingSalesQuery = z.infer<typeof listBillingSalesQuerySchema>;
+
 export const chargeCheckSchema = z.object({
   method: z.nativeEnum(PaymentMethod),
   amount: positiveMoneySchema.optional(),
+  cashReceived: nonNegativeMoneySchema.optional(),
   reference: nullableText(100),
+  billing: billingRequestSchema.optional(),
 });
 export type ChargeCheckInput = z.infer<typeof chargeCheckSchema>;
+
+export const payCustomerDebtSchema = chargeCheckSchema;
+export type PayCustomerDebtInput = z.infer<typeof payCustomerDebtSchema>;
+
+function refineDiscount(
+  value: { type: DiscountType; value: number },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.type === DiscountType.PERCENT && value.value > 100) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['value'],
+      message: 'El porcentaje de descuento no puede superar 100%.',
+    });
+  }
+}
+
+const checkDiscountSchema = z
+  .object({
+    type: z.nativeEnum(DiscountType),
+    value: nonNegativeMoneySchema,
+  })
+  .superRefine(refineDiscount);
+
+const itemDiscountSchema = z
+  .object({
+    type: z.nativeEnum(DiscountType),
+    value: nonNegativeMoneySchema,
+    quantity: positiveQuantitySchema.optional(),
+  })
+  .superRefine(refineDiscount);
+
+export const applyCheckDiscountsSchema = z
+  .object({
+    /** null quita el descuento de cuenta; omitido lo deja igual. */
+    checkDiscount: checkDiscountSchema.nullable().optional(),
+    items: z
+      .array(
+        z.object({
+          orderItemId: z.number().int().positive(),
+          /** null quita el descuento de la linea. */
+          discount: itemDiscountSchema.nullable(),
+        }),
+      )
+      .max(200)
+      .optional(),
+    reason: nullableText(200),
+  })
+  .refine(
+    (value) => value.checkDiscount !== undefined || value.items !== undefined,
+    { message: 'Indica al menos un descuento para aplicar.' },
+  );
+export type ApplyCheckDiscountsInput = z.infer<typeof applyCheckDiscountsSchema>;
+
+// ---------- Clientes y fiados ----------
+
+export const createCustomerSchema = z
+  .object({
+    documentType: z.nativeEnum(DocumentType),
+    documentNumber: customerDocumentNumberSchema,
+    name: z.string().trim().min(2, 'El nombre es obligatorio.').max(120),
+    phone: nullableText(30),
+    email: customerEmailSchema,
+    address: nullableText(250),
+    creditLimit: nonNegativeMoneySchema.nullable().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .superRefine(refineCustomerDocument);
+export type CreateCustomerInput = z.infer<typeof createCustomerSchema>;
+
+export const updateCustomerSchema = z
+  .object({
+    documentType: z.nativeEnum(DocumentType).optional(),
+    documentNumber: customerDocumentNumberSchema.optional(),
+    name: z.string().trim().min(2, 'El nombre es obligatorio.').max(120).optional(),
+    phone: nullableText(30),
+    email: customerEmailSchema,
+    address: nullableText(250),
+    creditLimit: nonNegativeMoneySchema.nullable().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(hasAtLeastOneKey, { message: 'Envia al menos un campo para actualizar.' })
+  .superRefine((value, ctx) => {
+    if (value.documentType && value.documentNumber) {
+      refineCustomerDocument(
+        { documentType: value.documentType, documentNumber: value.documentNumber },
+        ctx,
+      );
+    }
+  });
+export type UpdateCustomerInput = z.infer<typeof updateCustomerSchema>;
+
+export const listCustomersQuerySchema = paginationQuerySchema.extend({
+  search: z.string().trim().max(100).optional(),
+  isActive: booleanQuerySchema.optional(),
+});
+export type ListCustomersQuery = z.infer<typeof listCustomersQuerySchema>;
+
+const newFiadoCustomerSchema = z
+  .object({
+    documentType: z.nativeEnum(DocumentType),
+    documentNumber: customerDocumentNumberSchema,
+    name: z.string().trim().min(2, 'El nombre es obligatorio.').max(120),
+    phone: nullableText(30),
+  })
+  .superRefine(refineCustomerDocument);
+
+export const fiadoCheckSchema = z
+  .object({
+    customerId: z.number().int().positive().optional(),
+    newCustomer: newFiadoCustomerSchema.optional(),
+    dueDate: dateOnlySchema.nullable().optional(),
+    notes: nullableText(200),
+  })
+  .superRefine((value, ctx) => {
+    const hasCustomer = value.customerId !== undefined;
+    const hasNewCustomer = value.newCustomer !== undefined;
+    if (hasCustomer === hasNewCustomer) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['customerId'],
+        message: 'Indica un cliente existente o los datos de un cliente nuevo, no ambos.',
+      });
+    }
+  });
+export type FiadoCheckInput = z.infer<typeof fiadoCheckSchema>;
+
+export const lookupDocumentSchema = z
+  .object({
+    documentType: z.enum([DocumentType.DNI, DocumentType.RUC]),
+    documentNumber: customerDocumentNumberSchema,
+  })
+  .superRefine(refineCustomerDocument);
+export type LookupDocumentInput = z.infer<typeof lookupDocumentSchema>;
+
+/** Devolucion parcial de una venta fiada (mismo contrato que Mostrador). */
+export const returnCustomerDebtSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        orderItemId: z.number().int().positive(),
+        quantity: positiveQuantitySchema,
+      }),
+    )
+    .min(1, 'Indica al menos un producto a devolver.')
+    .max(100)
+    .refine(
+      (items) => new Set(items.map((item) => item.orderItemId)).size === items.length,
+      'No repitas el mismo producto en la devolucion.',
+    ),
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Indica el motivo de la devolucion (minimo 3 caracteres).')
+    .max(300, 'El motivo no puede superar los 300 caracteres.'),
+});
+export type ReturnCustomerDebtInput = z.infer<typeof returnCustomerDebtSchema>;
+
+const fiadoSplitEntrySchema = z
+  .object({
+    customerId: z.number().int().positive().optional(),
+    newCustomer: newFiadoCustomerSchema.optional(),
+    guestId: z.number().int().positive().optional(),
+    dueDate: dateOnlySchema.nullable().optional(),
+    notes: nullableText(200),
+    items: z
+      .array(
+        z.object({
+          orderItemId: z.number().int().positive(),
+          quantity: positiveQuantitySchema,
+        }),
+      )
+      .min(1, 'Indica al menos un producto para el comensal.')
+      .max(100)
+      .refine(
+        (items) => new Set(items.map((item) => item.orderItemId)).size === items.length,
+        'No repitas el mismo producto para un comensal.',
+      ),
+  })
+  .superRefine((value, ctx) => {
+    const hasCustomer = value.customerId !== undefined;
+    const hasNewCustomer = value.newCustomer !== undefined;
+    if (hasCustomer === hasNewCustomer) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['customerId'],
+        message: 'Indica un cliente existente o los datos de un cliente nuevo, no ambos.',
+      });
+    }
+  });
+
+export const fiadoSplitSchema = z.object({
+  entries: z
+    .array(fiadoSplitEntrySchema)
+    .min(1, 'Agrega al menos un comensal al reparto.')
+    .max(20, 'Maximo 20 comensales por reparto.'),
+});
+export type FiadoSplitInput = z.infer<typeof fiadoSplitSchema>;
+
+export const listCustomerDebtsQuerySchema = paginationQuerySchema.extend({
+  status: z.union([z.nativeEnum(CustomerDebtStatus), z.literal('ABIERTAS')]).optional(),
+  customerId: z.coerce.number().int().positive().optional(),
+  search: z.string().trim().max(100).optional(),
+  due: z.enum(['por_vencer', 'vencida']).optional(),
+});
+export type ListCustomerDebtsQuery = z.infer<typeof listCustomerDebtsQuerySchema>;
 
 // ---------- Pedidos ----------
 
 const orderItemInputSchema = z.object({
   productId: z.number().int().positive(),
-  quantity: z.number().int().min(1, 'La cantidad mínima es 1.').max(999),
+  presentationId: z.number().int().positive().optional(),
+  saleChannel: z.nativeEnum(SaleChannel).optional(),
+  quantity: positiveQuantitySchema,
   notes: nullableText(300),
 });
 
-export const createOrderSchema = z.object({
+const createOrderBaseSchema = z.object({
   checkId: z.number().int().positive().optional(),
+  createNewCheck: z.boolean().optional(),
   items: z
     .array(orderItemInputSchema)
     .min(1, 'Agrega al menos un producto al pedido.')
     .max(100),
 });
+
+export const createOrderSchema = createOrderBaseSchema.refine(
+  (value) => !(value.createNewCheck === true && value.checkId !== undefined),
+  {
+    message: 'Indica checkId o createNewCheck, no ambos.',
+    path: ['createNewCheck'],
+  },
+);
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 
 export const listOrdersQuerySchema = paginationQuerySchema.extend({
@@ -832,9 +1336,80 @@ export const guestJoinSchema = z.object({
 export type GuestJoinInput = z.infer<typeof guestJoinSchema>;
 
 export const createGuestOrderSchema = z.object({
-  items: createOrderSchema.shape.items,
+  items: createOrderBaseSchema.shape.items,
 });
 export type CreateGuestOrderInput = z.infer<typeof createGuestOrderSchema>;
+
+/** Venta inmediata de mostrador (para llevar), con cobro en la misma operacion. */
+const takeawayItemInputSchema = orderItemInputSchema.extend({
+  discount: itemDiscountSchema.nullable().optional(),
+});
+
+export const createTakeawaySaleSchema = z
+  .object({
+    items: z
+      .array(takeawayItemInputSchema)
+      .min(1, 'Agrega al menos un producto al pedido.')
+      .max(100),
+    payment: chargeCheckSchema.optional(),
+    fiado: fiadoCheckSchema.optional(),
+    billing: billingRequestSchema.optional(),
+    checkDiscount: checkDiscountSchema.nullable().optional(),
+    reason: nullableText(200),
+  })
+  .superRefine((value, ctx) => {
+    const hasPayment = value.payment !== undefined;
+    const hasFiado = value.fiado !== undefined;
+    if (hasPayment === hasFiado) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['payment'],
+        message: 'Indica payment o fiado, exactamente uno.',
+      });
+    }
+    if (hasFiado && value.billing !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['billing'],
+        message: 'Una venta fiada no emite comprobante al momento.',
+      });
+    }
+  });
+export type CreateTakeawaySaleInput = z.infer<typeof createTakeawaySaleSchema>;
+
+export const annulTakeawaySaleSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Indica el motivo de anulacion (minimo 3 caracteres).')
+    .max(300, 'El motivo no puede superar los 300 caracteres.'),
+});
+export type AnnulTakeawaySaleInput = z.infer<typeof annulTakeawaySaleSchema>;
+
+export const returnTakeawaySaleSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        orderItemId: z.number().int().positive(),
+        quantity: positiveQuantitySchema,
+      }),
+    )
+    .min(1, 'Indica al menos un producto a devolver.')
+    .max(100)
+    .refine(
+      (items) => new Set(items.map((item) => item.orderItemId)).size === items.length,
+      'No repitas el mismo producto en la devolucion.',
+    ),
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Indica el motivo de la devolucion (minimo 3 caracteres).')
+    .max(300, 'El motivo no puede superar los 300 caracteres.'),
+});
+export type ReturnTakeawaySaleInput = z.infer<typeof returnTakeawaySaleSchema>;
+
+export const listTakeawaySalesQuerySchema = paginationQuerySchema;
+export type ListTakeawaySalesQuery = z.infer<typeof listTakeawaySalesQuerySchema>;
 
 /** Solicitud de un cliente para que el personal abra una mesa libre desde el QR. */
 export const tableOpenRequestSchema = z.object({
@@ -843,7 +1418,7 @@ export const tableOpenRequestSchema = z.object({
   ageConfirmed: z.boolean().refine((value) => value, {
     message: 'Debes declarar que eres mayor de 18 años.',
   }),
-  items: createOrderSchema.shape.items,
+  items: createOrderBaseSchema.shape.items,
 });
 export type TableOpenRequestInput = z.infer<typeof tableOpenRequestSchema>;
 
@@ -887,13 +1462,40 @@ export const brandLogoUrlSchema = z
   )
   .nullable();
 
+export const imageCropSchema = z.object({
+  x: z.number().finite().min(0),
+  y: z.number().finite().min(0),
+  width: z.number().finite().positive(),
+  height: z.number().finite().positive(),
+});
+export type ImageCropInput = z.infer<typeof imageCropSchema>;
+
 export const uploadBrandLogoSchema = z.object({
   dataUrl: z
     .string()
     .min(30, 'El archivo del logo es inválido.')
     .max(3_000_000, 'El logo supera el tamaño máximo permitido (2 MB).'),
+  crop: imageCropSchema.optional(),
 });
 export type UploadBrandLogoInput = z.infer<typeof uploadBrandLogoSchema>;
+
+export const uploadProductImageSchema = z.object({
+  dataUrl: z
+    .string()
+    .min(30, 'El archivo de la imagen es inválido.')
+    .max(3_000_000, 'La imagen supera el tamaño máximo permitido (2 MB).'),
+  crop: imageCropSchema.optional(),
+});
+export type UploadProductImageInput = z.infer<typeof uploadProductImageSchema>;
+
+export const uploadAvatarSchema = z.object({
+  dataUrl: z
+    .string()
+    .min(30, 'El archivo de la foto es inválido.')
+    .max(3_000_000, 'La foto supera el tamaño máximo permitido (2 MB).'),
+  crop: imageCropSchema.optional(),
+});
+export type UploadAvatarInput = z.infer<typeof uploadAvatarSchema>;
 
 export const updateLocalSettingsSchema = z
   .object({
@@ -904,6 +1506,7 @@ export const updateLocalSettingsSchema = z
     logoUrl: brandLogoUrlSchema.optional(),
     primaryColor: primaryColorSchema.optional(),
     taxRate: taxRateSchema.optional(),
+    defaultTaxAffectation: taxAffectationSchema.optional(),
     requireOrderConfirmation: z.boolean().optional(),
     customerCancelWindowMinutes: z
       .number()
@@ -943,6 +1546,25 @@ export const updateLocalSettingsSchema = z
       .min(5, 'Mínimo 5 segundos.')
       .max(300, 'Máximo 300 segundos.')
       .optional(),
+    debtReminderDaysBefore: z
+      .number()
+      .int('Usa un número entero de días.')
+      .min(0, 'No puede ser negativo.')
+      .max(30, 'Máximo 30 días.')
+      .optional(),
+    debtOverdueGraceDays: z
+      .number()
+      .int('Usa un número entero de días.')
+      .min(0, 'No puede ser negativo.')
+      .max(30, 'Máximo 30 días.')
+      .optional(),
+    blockNewDebtsWhenOverdue: z.boolean().optional(),
+    ticketPaperWidth: z
+      .union([z.literal(58), z.literal(80)], {
+        errorMap: () => ({ message: 'El ancho del ticket debe ser 58 u 80 mm.' }),
+      })
+      .optional(),
+    autoPrintTicket: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: 'Envía al menos un campo para actualizar.',

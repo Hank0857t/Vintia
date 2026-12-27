@@ -1,71 +1,98 @@
 @import "tailwindcss";
 
 @theme {
-  /* Cava & Crema — tema claro de la paleta del local. */
-  --color-canvas: #faf6f0;
+  /* Tema claro neutro con acento coral del panel. */
+  --color-canvas: #f7f7f9;
   --color-surface: #ffffff;
-  --color-panel: #f2ebe1;
-  --color-line: #e4d9ca;
-  --color-ink: #2a1a17;
-  --color-muted: #6b5750;
-  --color-accent: #8b1e3f;
-  --color-accent-hover: #6f1631;
+  --color-panel: #f1f1f4;
+  --color-line: #e4e4e7;
+  --color-ink: #18181b;
+  --color-muted: #71717a;
+  --color-accent: #d6336c;
+  --color-accent-hover: #b92b5b;
   --color-accent-ink: #ffffff;
-  --color-secondary: #e3a02b;
-  --color-danger: #c62828;
-  --color-success: #2e7d4f;
-  --color-info: #2b6cb0;
+  --color-secondary: #d97706;
+  --color-danger: #dc2626;
+  --color-success: #15803d;
+  --color-info: #2563eb;
   --font-sans: "Inter", system-ui, sans-serif;
-  --font-display: "Fraunces", Georgia, serif;
-  --font-promo: "Bebas Neue", Impact, sans-serif;
+  --font-display: "Inter", system-ui, sans-serif;
+  --font-promo: "Inter", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
 }
 
 html[data-theme='dark'] {
   color-scheme: dark;
-  --color-canvas: #14100f;
-  --color-surface: #1e1816;
-  --color-panel: #2a2220;
-  --color-line: #3a2f2b;
-  --color-ink: #f5ece3;
-  --color-muted: #b9a89d;
-  --color-accent: #e4607f;
-  --color-accent-hover: #ee7f99;
-  --color-accent-ink: #1a0e10;
+  --color-canvas: #0b0b0d;
+  --color-surface: #151518;
+  --color-panel: #1e1e23;
+  --color-line: #2a2a31;
+  --color-ink: #f4f4f5;
+  --color-muted: #8f8f9a;
+  --color-accent: #f0567a;
+  --color-accent-hover: #f77b97;
+  --color-accent-ink: #1a0a0f;
   --color-secondary: #f2a93b;
-  --color-danger: #ff7a7a;
-  --color-success: #4cc38a;
-  --color-info: #6cb4ff;
+  --color-danger: #ff6b7a;
+  --color-success: #3ddc97;
+  --color-info: #5b9dff;
+
+  --color-slate-200: #e4e4e7;
+  --color-slate-300: #d4d4d8;
+  --color-slate-400: #a1a1aa;
+  --color-slate-500: #71717a;
+  --color-slate-600: #52525b;
+  --color-slate-700: #3f3f46;
+  --color-amber-200: #fde68a;
+  --color-amber-300: #fbbf24;
+  --color-amber-400: #f59e0b;
+  --color-amber-500: #f59e0b;
+  --color-emerald-200: #a7f3d0;
+  --color-emerald-300: #4ade80;
+  --color-emerald-400: #4ade80;
+  --color-emerald-500: #22c55e;
+  --color-red-200: #fecaca;
+  --color-red-300: #f87171;
+  --color-red-500: #ef4444;
+  --color-rose-200: #fecdd3;
+  --color-rose-300: #fb7185;
+  --color-rose-400: #fb7185;
+  --color-rose-500: #f43f5e;
+  --color-sky-100: #dbeafe;
+  --color-sky-200: #bfdbfe;
+  --color-sky-300: #60a5fa;
+  --color-sky-400: #60a5fa;
+  --color-sky-500: #3b82f6;
 }
 
-/* Colores puntuales heredados del tema oscuro: versiones legibles en claro. */
+/* Colores puntuales heredados: versiones legibles en claro. */
 html:not([data-theme='dark']) {
-  --color-slate-200: #3a2b26;
-  --color-slate-300: #4a3932;
-  --color-slate-400: #5d4a43;
-  --color-slate-500: #6b5750;
-  --color-slate-600: #b8a595;
-  --color-slate-700: #d6c8ba;
-  --color-amber-200: #7a4700;
-  --color-amber-300: #8a5200;
-  --color-amber-400: #c2831f;
-  --color-amber-500: #d98f1c;
-  --color-emerald-200: #1f5c39;
-  --color-emerald-300: #2e7d4f;
-  --color-emerald-400: #2e7d4f;
-  --color-emerald-500: #2e7d4f;
-  --color-red-200: #9f1f1f;
-  --color-red-300: #c62828;
-  --color-red-500: #c62828;
-  --color-rose-200: #a51e1e;
-  --color-rose-300: #c62828;
-  --color-rose-400: #c62828;
-  --color-rose-500: #c62828;
-  --color-sky-100: #1f4f82;
-  --color-sky-200: #2b6cb0;
-  --color-sky-300: #2b6cb0;
-  --color-sky-400: #2b6cb0;
-  --color-sky-500: #2b6cb0;
+  --color-slate-200: #3f3f46;
+  --color-slate-300: #52525b;
+  --color-slate-400: #71717a;
+  --color-slate-500: #71717a;
+  --color-slate-600: #a1a1aa;
+  --color-slate-700: #d4d4d8;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+  --color-amber-500: #d97706;
+  --color-emerald-200: #166534;
+  --color-emerald-300: #15803d;
+  --color-emerald-400: #15803d;
+  --color-emerald-500: #15803d;
+  --color-red-200: #991b1b;
+  --color-red-300: #b91c1c;
+  --color-red-500: #dc2626;
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-rose-400: #be123c;
+  --color-rose-500: #e11d48;
+  --color-sky-100: #1e40af;
+  --color-sky-200: #1d4ed8;
+  --color-sky-300: #2563eb;
+  --color-sky-400: #2563eb;
+  --color-sky-500: #2563eb;
 }
 
 @layer base {
@@ -78,6 +105,12 @@ html:not([data-theme='dark']) {
     margin: 0;
     min-height: 100dvh;
     font-family: var(--font-sans);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-accent) 30%, transparent);
+    color: var(--color-ink);
   }
 
   button,
@@ -128,6 +161,11 @@ html:not([data-theme='dark']) {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
   }
+}
+
+.dialog-content {
+  /* Centrado base con transform (no con utilidades translate) para que coincida con la animación. */
+  transform: translate(-50%, -50%);
 }
 
 .dialog-overlay[data-state='open'] {
@@ -258,21 +296,57 @@ html:not([data-theme='dark']) {
 
 .rdp-root .rdp-day_button {
   color: var(--color-ink);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .rdp-root .rdp-day_button:hover:not(:disabled) {
   background: var(--color-panel);
 }
 
-.rdp-root .rdp-selected .rdp-day_button {
+.rdp-root .rdp-day.rdp-range_middle {
+  background: color-mix(in oklab, var(--color-accent) 17%, transparent);
+}
+
+.rdp-root .rdp-day.rdp-range_middle:first-child {
+  border-radius: 10px 0 0 10px;
+}
+
+.rdp-root .rdp-day.rdp-range_middle:last-child {
+  border-radius: 0 10px 10px 0;
+}
+
+.rdp-root .rdp-day.rdp-range_start,
+.rdp-root .rdp-day.rdp-range_end {
   background: var(--color-accent);
+}
+
+.rdp-root .rdp-day.rdp-range_start {
+  border-radius: 10px 0 0 10px;
+}
+
+.rdp-root .rdp-day.rdp-range_end {
+  border-radius: 0 10px 10px 0;
+}
+
+.rdp-root .rdp-day.rdp-range_start.rdp-range_end {
+  border-radius: 10px;
+}
+
+.rdp-root .rdp-day.rdp-selected .rdp-day_button {
+  background: transparent;
   border-color: transparent;
   color: var(--color-accent-ink);
   font-weight: 600;
 }
 
-.rdp-root .rdp-selected .rdp-day_button:hover:not(:disabled) {
-  background: var(--color-accent-hover);
+.rdp-root .rdp-day.rdp-range_middle .rdp-day_button {
+  color: var(--color-ink);
+}
+
+.rdp-root .rdp-day.rdp-range_middle .rdp-day_button:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--color-accent) 14%, transparent);
 }
 
 .rdp-root .rdp-today:not(.rdp-outside):not(.rdp-selected) .rdp-day_button {

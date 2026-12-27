@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma, type IdempotencyKey } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -113,6 +114,13 @@ export class IdempotencyService {
     };
   }
 
+  @Cron(CronExpression.EVERY_HOUR, { name: 'idempotency-cleanup' })
+  async cleanupExpired(): Promise<void> {
+    await this.prisma.idempotencyKey.deleteMany({
+      where: { expiresAt: { lte: new Date() } },
+    });
+  }
+
   async complete(params: CompleteParams): Promise<void> {
     const responseBody =
       params.body === undefined || params.body === null
@@ -150,17 +158,17 @@ export class IdempotencyService {
       };
     }
 
+    if (existing.expiresAt !== null && existing.expiresAt.getTime() <= now) {
+      await this.prisma.idempotencyKey.deleteMany({ where: { id: existing.id } });
+      return null;
+    }
+
     if (existing.responseStatus === null) {
       return {
         kind: 'conflict',
         message:
           'Ya hay una solicitud en curso o sin confirmar con esta clave de idempotencia. Espera un momento o usa una clave nueva.',
       };
-    }
-
-    if (existing.expiresAt !== null && existing.expiresAt.getTime() <= now) {
-      await this.prisma.idempotencyKey.deleteMany({ where: { id: existing.id } });
-      return null;
     }
 
     return {

@@ -1,5 +1,6 @@
 import { Loader2 } from './icons';
-import type { ComponentPropsWithRef, ReactNode } from 'react';
+import { useEffect, useState, type ComponentPropsWithRef, type ReactNode } from 'react';
+import { formatQty, parseQty, roundQty } from '../lib/quantity';
 
 export function cn(...inputs: Array<string | false | null | undefined>): string {
   return inputs.filter(Boolean).join(' ');
@@ -97,6 +98,58 @@ const controlClass =
 
 export function Input({ className, ...props }: ComponentPropsWithRef<'input'>): React.JSX.Element {
   return <input className={cn(controlClass, className)} {...props} />;
+}
+
+/** Campo de cantidad decimal (hasta 3 decimales) con borrador local. */
+export function QuantityInput({
+  value,
+  onChange,
+  min = 0.001,
+  max,
+  className,
+  onBlur,
+  ...props
+}: Omit<ComponentPropsWithRef<'input'>, 'value' | 'onChange' | 'type'> & {
+  value: number;
+  onChange: (value: number) => void;
+  min?: number;
+  max?: number;
+}): React.JSX.Element {
+  const [text, setText] = useState(formatQty(value));
+  useEffect(() => {
+    setText(formatQty(value));
+  }, [value]);
+  return (
+    <input
+      {...props}
+      type="text"
+      inputMode="decimal"
+      value={text}
+      className={cn(
+        'text-ink placeholder:text-muted/70 focus:outline-none disabled:opacity-60',
+        className,
+      )}
+      onChange={(event) => {
+        const raw = event.target.value;
+        setText(raw);
+        const parsed = parseQty(raw);
+        if (parsed !== null && parsed >= min && (max === undefined || parsed <= max)) {
+          onChange(parsed);
+        }
+      }}
+      onBlur={(event) => {
+        const parsed = parseQty(event.target.value);
+        if (parsed === null) {
+          setText(formatQty(value));
+        } else {
+          const clamped = roundQty(Math.min(max ?? parsed, Math.max(min, parsed)));
+          if (clamped !== value) onChange(clamped);
+          setText(formatQty(clamped));
+        }
+        onBlur?.(event);
+      }}
+    />
+  );
 }
 
 export function Textarea({

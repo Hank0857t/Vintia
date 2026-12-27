@@ -48,7 +48,7 @@ async function api(path: string, options: ApiOptions = {}): Promise<ApiResult> {
     body,
   });
   const text = await response.text();
-  let parsed: unknown = null;
+  let parsed: unknown;
   try {
     parsed = text.length > 0 ? JSON.parse(text) : null;
   } catch {
@@ -165,6 +165,7 @@ before(async () => {
       branchId: branch.id,
       businessName: BRANCH_NAME,
       taxRate: 18,
+      defaultTaxAffectation: 'GRAVADO',
       currency: 'PEN',
       requireOrderConfirmation: true,
       blockQrOrdersWithoutStaff: false,
@@ -194,16 +195,18 @@ before(async () => {
 
   const category = await prisma.category.create({ data: { name: 'E2E Bebidas' } });
   const barra = await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } });
+  const unit = await prisma.unit.findUniqueOrThrow({ where: { abbreviation: 'UND' } });
   const product = await prisma.product.create({
     data: {
       categoryId: category.id,
       name: 'E2E Pilsen',
       areaId: barra.id,
+      taxAffectation: 'GRAVADO',
+      unitId: unit.id,
       salePrice: '10.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
       cost: '4.00',
-      unit: 'UNIDAD',
       stockLevels: {
         create: { branchId: branch.id, quantity: '10.000', minStock: '0.000' },
       },

@@ -9,6 +9,7 @@ import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { PrismaClient } from '@prisma/client';
+import sharp from 'sharp';
 import ExcelJS from 'exceljs';
 import { withoutImmutableGuards } from './immutable-cleanup';
 import { PERMISSIONS } from '@vintia/shared';
@@ -50,7 +51,7 @@ async function api(path: string, options: ApiOptions = {}): Promise<ApiResult> {
     body,
   });
   const text = await response.text();
-  let parsed: unknown = null;
+  let parsed: unknown;
   try {
     parsed = text.length > 0 ? JSON.parse(text) : null;
   } catch {
@@ -178,7 +179,13 @@ before(async () => {
   });
   state.branchId = branch.id;
   await prisma.localSettings.create({
-    data: { branchId: branch.id, businessName: BRANCH_NAME, taxRate: 18, currency: 'PEN' },
+    data: {
+      branchId: branch.id,
+      businessName: BRANCH_NAME,
+      taxRate: 18,
+      defaultTaxAffectation: 'GRAVADO',
+      currency: 'PEN',
+    },
   });
 
   const staff = await prisma.user.create({
@@ -227,16 +234,18 @@ before(async () => {
 
   const category = await prisma.category.create({ data: { name: 'Reports Bebidas' } });
   state.barraAreaId = (await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } })).id;
+  const undUnit = await prisma.unit.findUniqueOrThrow({ where: { abbreviation: 'UND' } });
   const product1 = await prisma.product.create({
     data: {
       categoryId: category.id,
       name: 'Reports Pilsen',
       areaId: state.barraAreaId,
+      taxAffectation: 'GRAVADO',
+      unitId: undUnit.id,
       salePrice: '10.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
       cost: '4.00',
-      unit: 'UNIDAD',
     },
   });
   const product2 = await prisma.product.create({
@@ -244,11 +253,12 @@ before(async () => {
       categoryId: category.id,
       name: 'Reports Ron',
       areaId: state.barraAreaId,
+      taxAffectation: 'GRAVADO',
+      unitId: undUnit.id,
       salePrice: '25.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
       cost: '12.00',
-      unit: 'UNIDAD',
     },
   });
   state.product1Id = product1.id;
@@ -292,6 +302,7 @@ before(async () => {
         checkId: check.id,
         productId: product1.id,
         quantity: 2,
+        baseQuantity: 2,
         unitPrice: '10.00',
         lineTotal: '20.00',
         status: 'ENTREGADO',
@@ -305,6 +316,7 @@ before(async () => {
         checkId: check.id,
         productId: product2.id,
         quantity: 1,
+        baseQuantity: 1,
         unitPrice: '25.00',
         lineTotal: '25.00',
         status: 'ENTREGADO',
@@ -318,6 +330,7 @@ before(async () => {
         checkId: check.id,
         productId: product1.id,
         quantity: 1,
+        baseQuantity: 1,
         unitPrice: '10.00',
         lineTotal: '10.00',
         status: 'ANULADO',
@@ -332,6 +345,7 @@ before(async () => {
         checkId: check.id,
         productId: product1.id,
         quantity: 1,
+        baseQuantity: 1,
         unitPrice: '10.00',
         lineTotal: '10.00',
         status: 'PENDIENTE',
@@ -343,6 +357,7 @@ before(async () => {
         checkId: check.id,
         productId: product1.id,
         quantity: 3,
+        baseQuantity: 3,
         unitPrice: '10.00',
         lineTotal: '30.00',
         status: 'ENTREGADO',
@@ -773,16 +788,18 @@ test('pedidos: dos aceptaciones concurrentes por la última unidad dejan una sol
   const category = await prisma.category.findFirstOrThrow({
     where: { name: 'Reports Bebidas' },
   });
+  const undUnit = await prisma.unit.findUniqueOrThrow({ where: { abbreviation: 'UND' } });
   const lastProduct = await prisma.product.create({
     data: {
       categoryId: category.id,
       name: 'Reports Última',
       areaId: state.barraAreaId,
+      taxAffectation: 'GRAVADO',
+      unitId: undUnit.id,
       salePrice: '10.00',
       priceIncludesIgv: true,
       taxRate: '18.00',
       cost: '4.00',
-      unit: 'UNIDAD',
     },
   });
   await prisma.stockLevel.create({
@@ -810,6 +827,7 @@ test('pedidos: dos aceptaciones concurrentes por la última unidad dejan una sol
       checkId: checkA.id,
       productId: lastProduct.id,
       quantity: 1,
+      baseQuantity: 1,
       unitPrice: '10.00',
       lineTotal: '10.00',
       status: 'PENDIENTE',
@@ -822,6 +840,7 @@ test('pedidos: dos aceptaciones concurrentes por la última unidad dejan una sol
       checkId: checkB.id,
       productId: lastProduct.id,
       quantity: 1,
+      baseQuantity: 1,
       unitPrice: '10.00',
       lineTotal: '10.00',
       status: 'PENDIENTE',
@@ -1061,13 +1080,16 @@ test('marca local: color, logo, carta pública por QR, imagen QR y /auth/me', as
   });
   expectStatus(badLogo, 400);
 
-  const pngBase64 =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nG0AAAAASUVORK5CYII=';
+  const logoPng = await sharp({
+    create: { width: 640, height: 320, channels: 4, background: { r: 255, g: 85, b: 0, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
   const logo = await api('/configuracion/local/logo', {
     method: 'POST',
     ...opts,
     idem: `reports-brand-logo-${Date.now()}`,
-    body: { dataUrl: `data:image/png;base64,${pngBase64}` },
+    body: { dataUrl: `data:image/png;base64,${logoPng.toString('base64')}` },
   });
   expectStatus(logo, 200);
   assert.ok(
@@ -1116,7 +1138,9 @@ test('dashboard: exportación Excel .xlsx con hojas del rango y permisos', async
   );
 
   const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+  const workbookBytes = Buffer.from(await response.arrayBuffer());
+  // ExcelJS declara Buffer con una firma distinta a la de @types/node 22/24.
+  await workbook.xlsx.load(workbookBytes as unknown as Parameters<typeof workbook.xlsx.load>[0]);
   const names = workbook.worksheets.map((sheet) => sheet.name);
   for (const expected of [
     'Resumen',

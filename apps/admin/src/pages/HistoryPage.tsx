@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock3,
   Download,
   History as HistoryIcon,
   MonitorSmartphone,
@@ -13,10 +12,10 @@ import {
   UserRound,
   Users,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
-import { DatePicker } from '../components/DatePicker';
+import { DateRangePicker } from '../components/DatePicker';
 import { SectionTabs } from '../components/SectionTabs';
 import {
   Badge,
@@ -118,6 +117,7 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const canExport = can(PERMISSIONS.historial.exportar);
   const endpoint = mine ? '/historial/mio' : '/historial';
@@ -232,52 +232,26 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
       />
       <SectionTabs section="/historial" />
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-accent">
-            <HistoryIcon className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Eventos</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">{total}</p>
-          </div>
-        </Card>
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--color-info)]/10 text-[var(--color-info)]">
-            <UserRound className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Personal (página)</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
-              {pageUsers}
-            </p>
-          </div>
-        </Card>
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/10 text-accent">
-            <Users className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Clientes (página)</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
-              {pageGuests}
-            </p>
-          </div>
-        </Card>
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-muted">
-            <MonitorSmartphone className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Sistema (página)</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
-              {pageSystem}
-            </p>
-          </div>
-        </Card>
-      </div>
+      <Card className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-1 p-3 text-[11px] text-muted sm:p-3">
+        <span className="inline-flex items-center gap-1.5">
+          <HistoryIcon className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+          Eventos <strong className="font-mono text-sm text-ink">{total}</strong>
+        </span>
+        <span>
+          Personal (página){' '}
+          <strong className="font-mono text-sm text-ink">{pageUsers}</strong>
+        </span>
+        <span>
+          Clientes (página){' '}
+          <strong className="font-mono text-sm text-ink">{pageGuests}</strong>
+        </span>
+        <span>
+          Sistema (página){' '}
+          <strong className="font-mono text-sm text-ink">{pageSystem}</strong>
+        </span>
+      </Card>
 
-      <Card className="mb-4" data-tour="history-filters">
+      <Card className="mb-4 p-3 sm:p-4" data-tour="history-filters">
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -287,27 +261,15 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
         >
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div>
-              <label htmlFor="history-from" className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
-                Desde
-              </label>
-              <DatePicker
-                id="history-from"
-                className="w-full"
-                value={form.from}
-                max={form.to || undefined}
-                onChange={(event) => update('from', event.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor="history-to" className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
-                Hasta
-              </label>
-              <DatePicker
-                id="history-to"
-                className="w-full"
-                value={form.to}
-                min={form.from || undefined}
-                onChange={(event) => update('to', event.target.value)}
+              <p className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
+                Rango de fechas
+              </p>
+              <DateRangePicker
+                from={form.from}
+                to={form.to}
+                onChange={(next) => {
+                  setForm((current) => ({ ...current, from: next.from, to: next.to }));
+                }}
               />
             </div>
             <div>
@@ -475,96 +437,160 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
       ) : null}
 
       {items.length > 0 ? (
-        <div className="space-y-2" data-tour="history-list">
-          {items.map((item) => {
-            const display = describeHistoryItem(item);
-            const raw = technicalMetadata(item.metadata);
-            return (
-              <Card key={item.id} className="p-0">
-                <div className="flex flex-wrap items-start gap-3 p-4">
-                  <span
-                    className={cn(
-                      'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border',
-                      item.actorType === 'USER'
-                        ? 'border-[var(--color-info)]/35 bg-[var(--color-info)]/10 text-[var(--color-info)]'
-                        : item.actorType === 'GUEST'
-                          ? 'border-accent/35 bg-accent/10 text-accent'
-                          : 'border-line bg-panel text-muted',
-                    )}
-                    aria-hidden="true"
-                  >
-                    <ActorIcon type={item.actorType} />
-                  </span>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h2 className="font-display text-base font-semibold leading-tight text-ink">
-                          {display.title}
-                        </h2>
-                        {display.subject ? (
-                          <p className="mt-0.5 text-sm font-medium text-ink">{display.subject}</p>
-                        ) : null}
-                        {display.summary ? (
-                          <p className="mt-0.5 text-xs text-muted">{display.summary}</p>
-                        ) : null}
-                      </div>
-                      <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted">
-                        <Clock3 className="h-3 w-3" aria-hidden="true" />
-                        {formatDateTime(item.occurredAt)}
-                      </span>
-                    </div>
-
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-medium text-ink">{item.actorName}</span>
-                      <Badge tone={ACTOR_TONE[item.actorType]}>
-                        {ACTOR_LABEL[item.actorType]}
-                      </Badge>
-                      {item.tableId !== null ? <Badge>Mesa {item.tableId}</Badge> : null}
-                      {item.cashRegisterId !== null ? (
-                        <Badge>Caja N.° {item.cashRegisterId}</Badge>
-                      ) : null}
-                    </div>
-
-                    {display.details.length > 0 ? (
-                      <dl className="mt-3 grid gap-x-4 gap-y-2 rounded-xl bg-canvas px-3 py-2.5 sm:grid-cols-2">
-                        {display.details.map((row, index) => (
-                          <div key={`${row.label}-${index}`} className="min-w-0 text-xs">
-                            <dt className="text-[10px] font-semibold uppercase tracking-wide text-muted">
-                              {row.label}
-                            </dt>
-                            <dd className="mt-0.5 break-words text-ink">{row.value}</dd>
+        <Card className="p-0 sm:p-0" data-tour="history-list">
+          <div className="min-w-0">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">
+                  <th className="px-3 py-2 font-semibold">Fecha</th>
+                  <th className="hidden px-3 py-2 font-semibold md:table-cell">Actor</th>
+                  <th className="px-3 py-2 font-semibold">Acción</th>
+                  <th className="w-10 px-2 py-2">
+                    <span className="sr-only">Detalle</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {items.map((item) => {
+                  const display = describeHistoryItem(item);
+                  const raw = technicalMetadata(item.metadata);
+                  const expanded = expandedId === item.id;
+                  return (
+                    <Fragment key={item.id}>
+                      <tr className={cn('align-top', expanded && 'bg-canvas/50')}>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-[11px] text-muted">
+                          {formatDateTime(item.occurredAt)}
+                        </td>
+                        <td className="hidden px-3 py-2.5 md:table-cell">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={cn(
+                                'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border',
+                                item.actorType === 'USER'
+                                  ? 'border-[var(--color-info)]/35 bg-[var(--color-info)]/10 text-[var(--color-info)]'
+                                  : item.actorType === 'GUEST'
+                                    ? 'border-accent/35 bg-accent/10 text-accent'
+                                    : 'border-line bg-panel text-muted',
+                              )}
+                              aria-hidden="true"
+                            >
+                              <ActorIcon type={item.actorType} />
+                            </span>
+                            <div className="min-w-0">
+                              <p
+                                className="max-w-[160px] truncate text-[11px] font-medium text-ink"
+                                title={item.actorName}
+                              >
+                                {item.actorName}
+                              </p>
+                              <Badge tone={ACTOR_TONE[item.actorType]}>
+                                {ACTOR_LABEL[item.actorType]}
+                              </Badge>
+                            </div>
                           </div>
-                        ))}
-                      </dl>
-                    ) : null}
-
-                    <details className="mt-2">
-                      <summary className="cursor-pointer text-[11px] text-muted hover:text-ink">
-                        Datos técnicos para soporte
-                      </summary>
-                      <div className="mt-1.5 space-y-1 rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-[11px] text-muted">
-                        <p>
-                          {item.action} · {item.entityType} N.° {item.entityId}
-                        </p>
-                        <p>
-                          Actor: {item.actorType}
-                          {item.actorId ? ` N.° ${item.actorId}` : ''} · IP: {friendlyIp(item.ip)}
-                        </p>
-                        {item.deviceInfo ? (
-                          <p className="break-all">{item.deviceInfo}</p>
-                        ) : null}
-                        {raw ? (
-                          <pre className="max-h-56 overflow-auto whitespace-pre-wrap">{raw}</pre>
-                        ) : null}
-                      </div>
-                    </details>
-                  </div>
-                </div>
-              </Card>
-            );
-          })}
-        </div>
+                        </td>
+                        <td className="max-w-[560px] px-3 py-2.5">
+                          <p className="font-semibold text-ink">
+                            {display.title}
+                            {display.subject ? (
+                              <span className="font-normal text-muted"> · {display.subject}</span>
+                            ) : null}
+                          </p>
+                          {display.summary ? (
+                            <p
+                              className="mt-0.5 line-clamp-1 text-[11px] text-muted"
+                              title={display.summary}
+                            >
+                              {display.summary}
+                            </p>
+                          ) : null}
+                          <p className="mt-0.5 text-[11px] text-muted md:hidden">
+                            {item.actorName} · {ACTOR_LABEL[item.actorType]}
+                          </p>
+                        </td>
+                        <td className="px-2 py-2.5 text-right">
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            aria-label={`Ver detalle de ${display.title}`}
+                            onClick={() =>
+                              setExpandedId((current) => (current === item.id ? null : item.id))
+                            }
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-panel/70 text-muted transition-colors hover:bg-panel hover:text-ink"
+                          >
+                            <ChevronDown
+                              className={cn(
+                                'h-4 w-4 transition-transform',
+                                expanded && 'rotate-180',
+                              )}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </td>
+                      </tr>
+                      {expanded ? (
+                        <tr className="bg-canvas/40">
+                          <td colSpan={4} className="px-3 py-3">
+                            <div className="space-y-2 text-xs">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium text-ink">{item.actorName}</span>
+                                <Badge tone={ACTOR_TONE[item.actorType]}>
+                                  {ACTOR_LABEL[item.actorType]}
+                                </Badge>
+                                {item.tableId !== null ? (
+                                  <Badge>Mesa {item.tableId}</Badge>
+                                ) : null}
+                                {item.cashRegisterId !== null ? (
+                                  <Badge>Caja N.° {item.cashRegisterId}</Badge>
+                                ) : null}
+                              </div>
+                              {display.summary ? (
+                                <p className="text-muted">{display.summary}</p>
+                              ) : null}
+                              {display.details.length > 0 ? (
+                                <dl className="grid gap-x-4 gap-y-1.5 rounded-lg border border-line bg-surface/60 px-3 py-2 sm:grid-cols-2 lg:grid-cols-3">
+                                  {display.details.map((row, index) => (
+                                    <div key={`${row.label}-${index}`} className="min-w-0">
+                                      <dt className="text-[11px] text-muted">{row.label}</dt>
+                                      <dd className="break-words text-ink">{row.value}</dd>
+                                    </div>
+                                  ))}
+                                </dl>
+                              ) : null}
+                              <details>
+                                <summary className="cursor-pointer text-[11px] text-muted hover:text-ink">
+                                  Datos técnicos para soporte
+                                </summary>
+                                <div className="mt-1.5 space-y-1 rounded-lg border border-line bg-canvas px-3 py-2 font-mono text-[11px] text-muted">
+                                  <p>
+                                    {item.action} · {item.entityType} N.° {item.entityId}
+                                  </p>
+                                  <p>
+                                    Actor: {item.actorType}
+                                    {item.actorId ? ` N.° ${item.actorId}` : ''} · IP:{' '}
+                                    {friendlyIp(item.ip)}
+                                  </p>
+                                  {item.deviceInfo ? (
+                                    <p className="break-all">{item.deviceInfo}</p>
+                                  ) : null}
+                                  {raw ? (
+                                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap">
+                                      {raw}
+                                    </pre>
+                                  ) : null}
+                                </div>
+                              </details>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       ) : null}
 
       {data && total > 0 ? (

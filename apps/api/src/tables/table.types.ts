@@ -2,9 +2,12 @@ import { Prisma } from '@prisma/client';
 import type {
   AccountMode,
   CheckStatus,
+  CustomerDebtStatus,
+  DocumentType,
   PaymentMethod,
   TableStatus,
 } from '@vintia/shared';
+import type { BillingDocumentSummary } from '../billing/billing.service';
 import { formatMoney, roundMoney } from '../common/money';
 import {
   orderItemInclude,
@@ -15,11 +18,25 @@ import {
 /** Relaciones que se cargan al devolver una cuenta (`Check`). */
 export const checkInclude = {
   guest: { select: { id: true, alias: true } },
+  customer: {
+    select: { id: true, documentType: true, documentNumber: true, name: true },
+  },
+  customerDebt: {
+    select: {
+      id: true,
+      totalAmount: true,
+      paidAmount: true,
+      refundedAmount: true,
+      status: true,
+    },
+  },
   payments: {
     select: {
       id: true,
       method: true,
       amount: true,
+      cashReceived: true,
+      changeAmount: true,
       reference: true,
       createdAt: true,
       createdById: true,
@@ -35,6 +52,8 @@ export interface PaymentSummaryResponse {
   id: number;
   method: PaymentMethod;
   amount: string;
+  cashReceived: string | null;
+  changeAmount: string | null;
   reference: string | null;
   createdAt: Date;
   createdById: number;
@@ -46,9 +65,26 @@ export interface CheckResponse {
   guestId: number | null;
   guest: { id: number; alias: string } | null;
   customerId: number | null;
+  customer: {
+    id: number;
+    documentType: DocumentType;
+    documentNumber: string;
+    name: string;
+  } | null;
+  customerDebt: {
+    id: number;
+    totalAmount: string;
+    paidAmount: string;
+    balance: string;
+    status: CustomerDebtStatus;
+  } | null;
   label: string | null;
   status: CheckStatus;
   total: string;
+  discountType: 'PERCENT' | 'FIXED' | null;
+  discountValue: string | null;
+  discountAmount: string;
+  discountReason: string | null;
   paidAmount: string;
   remaining: string;
   itemCount: number;
@@ -56,6 +92,7 @@ export interface CheckResponse {
   createdAt: Date;
   updatedAt: Date;
   closedAt: Date | null;
+  billing?: BillingDocumentSummary | null;
 }
 
 export function toCheckResponse(check: CheckWithRelations): CheckResponse {
@@ -77,9 +114,32 @@ export function toCheckResponse(check: CheckWithRelations): CheckResponse {
     guestId: check.guestId,
     guest: check.guest,
     customerId: check.customerId,
+    customer: check.customer,
+    customerDebt: check.customerDebt
+      ? {
+          id: check.customerDebt.id,
+          totalAmount: formatMoney(check.customerDebt.totalAmount),
+          paidAmount: formatMoney(check.customerDebt.paidAmount),
+          balance: formatMoney(
+            (() => {
+              const value = roundMoney(
+                check.customerDebt.totalAmount
+                  .minus(check.customerDebt.paidAmount)
+                  .plus(check.customerDebt.refundedAmount),
+              );
+              return value.lessThan(0) ? new Prisma.Decimal(0) : value;
+            })(),
+          ),
+          status: check.customerDebt.status,
+        }
+      : null,
     label: check.label,
     status: check.status,
     total: formatMoney(check.total),
+    discountType: check.discountType,
+    discountValue: check.discountValue === null ? null : formatMoney(check.discountValue),
+    discountAmount: formatMoney(check.discountAmount),
+    discountReason: check.discountReason,
     paidAmount: formatMoney(paid),
     remaining: formatMoney(remaining),
     itemCount,
@@ -87,6 +147,10 @@ export function toCheckResponse(check: CheckWithRelations): CheckResponse {
       id: payment.id,
       method: payment.method,
       amount: formatMoney(payment.amount),
+      cashReceived:
+        payment.cashReceived === null ? null : formatMoney(payment.cashReceived),
+      changeAmount:
+        payment.changeAmount === null ? null : formatMoney(payment.changeAmount),
       reference: payment.reference,
       createdAt: payment.createdAt,
       createdById: payment.createdById,

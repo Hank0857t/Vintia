@@ -6,8 +6,11 @@ automático. El panel (`apps/admin`) y la carta (`apps/customer`) se sirven como
 en subdominios separados.
 
 > HTTPS es obligatorio para Web Push y para que los navegadores acepten la PWA instalada.
-> El MVP asume **una sola instancia** de la API (locks asesores, caché de permisos, throttlers y
-> sockets en memoria).
+> Por defecto la API corre como **una sola instancia** (locks asesores, cache de permisos,
+> throttlers, intentos y sockets en memoria). Para escalar a varias instancias detras de un
+> balanceador configura `REDIS_URL` (ver seccion 3b): el outbox de eventos ya usa PostgreSQL y
+> funciona sin Redis, pero Socket.IO/rate limit/cache/intentos/cron necesitan Redis para
+> compartirse.
 
 ## 1. Prerrequisitos
 
@@ -74,10 +77,28 @@ sudo rsync -a --delete apps/customer/dist/ /var/www/vintia/customer/
 
 Notas:
 - `db:seed` es idempotente; crea el local principal, permisos, rol Administrador y usuario inicial.
-- Usa siempre `pnpm db:deploy` (nunca `prisma migrate dev`): el índice funcional
-  `Role_name_lower_key` vive solo en SQL.
-- Los logos subidos se guardan en `apps/api/storage/branding/`; incluye esa carpeta en el respaldo
-  o volumen persistente.
+- Usa siempre `pnpm db:deploy` (nunca `prisma migrate dev`): el indice funcional
+  `Role_name_lower_key` y el indice unico parcial `CashRegister_branchId_open_key` viven solo en SQL.
+- Los logos subidos se guardan en `apps/api/storage/branding/`, las fotos de producto en
+  `apps/api/storage/products/` y las fotos de perfil en `apps/api/storage/avatars/`; incluye
+  `apps/api/storage/` en el respaldo o volumen persistente.
+
+
+### 3b. Redis opcional (varias instancias)
+
+Con una sola instancia podes dejar `REDIS_URL=` vacio. Para mas de una instancia:
+
+```bash
+sudo apt install -y redis-server
+sudo systemctl enable --now redis-server
+# En /opt/vintia/.env:
+REDIS_URL=redis://127.0.0.1:6379/0
+```
+
+Redis comparte el rate limit, la invalidacion de la cache de permisos, el adaptador Socket.IO,
+los contadores de PIN/QR y los locks de cron. El outbox (`OutboxEvent`) vive en PostgreSQL y usa
+`FOR UPDATE SKIP LOCKED`, por lo que ya evita doble despacho entre instancias aunque Redis no
+este configurado.
 
 ## 4. Servicio systemd
 
@@ -101,8 +122,11 @@ sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
 sudo systemctl reload caddy
 ```
 
-Caddy emite y renueva los certificados TLS automáticamente. Verifica:
+Caddy emite y renueva los certificados TLS automáticamente. El panel y la carta usan por defecto
+`/api` y `/socket.io` en su propio dominio, y Caddy los reenvía a la API local; también queda
+disponible `api.ejemplo.com` para llamadas directas. Verifica:
 - `https://api.ejemplo.com/api/health` → `200`.
+- `https://panel.ejemplo.com/api/health` → `200` (mismo backend por el proxy del panel).
 - `https://panel.ejemplo.com` → login del panel.
 - `https://carta.ejemplo.com/m/<qrToken>` → carta del cliente.
 
@@ -167,4 +191,4 @@ curl -fsS https://api.ejemplo.com/api/health
 - [ ] Respaldos automáticos verificados y una restauración de prueba realizada.
 - [ ] Claves VAPID configuradas y notificación Push probada en un celular real con la PWA instalada.
 - [ ] QR de mesas impresos usando `PUBLIC_APP_URL` con el dominio HTTPS definitivo.
-- [ ] `storage/branding/` incluido en respaldo/volumen persistente.
+- [ ] `storage/branding/` y `storage/products/` incluidos en respaldo/volumen persistente.

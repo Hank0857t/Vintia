@@ -7,12 +7,14 @@ import {
   SuppliersController,
 } from './catalog.controller';
 import { BrandsService, CategoriesService, SuppliersService } from './catalog.service';
-import { ProductsController } from './products.controller';
+import { ProductsController, ProductImagesController } from './products.controller';
 import { ProductsService } from './products.service';
 import { PurchasesController } from './purchases.controller';
 import { PurchasesService } from './purchases.service';
 import { AdjustmentsController, StockController } from './stock.controller';
 import { StockService } from './stock.service';
+import { UnitsController } from './units.controller';
+import { UnitsService } from './units.service';
 
 @Module({
   controllers: [
@@ -21,6 +23,8 @@ import { StockService } from './stock.service';
     BrandsController,
     SuppliersController,
     ProductsController,
+    ProductImagesController,
+    UnitsController,
     PurchasesController,
     StockController,
     AdjustmentsController,
@@ -31,6 +35,7 @@ import { StockService } from './stock.service';
     BrandsService,
     SuppliersService,
     ProductsService,
+    UnitsService,
     PurchasesService,
     StockService,
   ],

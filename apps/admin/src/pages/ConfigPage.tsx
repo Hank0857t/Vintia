@@ -4,15 +4,18 @@ import {
   ImagePlus,
   Info,
   Palette,
+  Printer,
   QrCode,
   Save,
   Store,
   Trash2,
   Undo2,
+  Wallet,
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { type ClockMethod } from '@vintia/shared';
+import { type ClockMethod, type TaxAffectation } from '@vintia/shared';
+import { ImageCropDialog, type ImageCropRect } from '../components/ImageCropDialog';
 import { SectionTabs } from '../components/SectionTabs';
 import {
   Button,
@@ -22,6 +25,7 @@ import {
   Input,
   LoadingBlock,
   PageHeader,
+  Select,
   Textarea,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey, refreshMe } from '../lib/api';
@@ -37,6 +41,7 @@ interface ConfigForm {
   logoUrl: string | null;
   primaryColor: string;
   taxRate: string;
+  defaultTaxAffectation: TaxAffectation;
   requireOrderConfirmation: boolean;
   customerCancelWindowMinutes: string;
   blockQrOrdersWithoutStaff: boolean;
@@ -46,6 +51,11 @@ interface ConfigForm {
   attendanceQrRotationSeconds: string;
   activeClockMethods: ClockMethod[];
   autoGuidesEnabled: boolean;
+  debtReminderDaysBefore: string;
+  debtOverdueGraceDays: string;
+  blockNewDebtsWhenOverdue: boolean;
+  ticketPaperWidth: '58' | '80';
+  autoPrintTicket: boolean;
 }
 
 const CLOCK_METHODS: Array<{ value: 'APP' | 'QR' | 'MANUAL'; label: string; hint: string }> = [
@@ -63,6 +73,7 @@ function toForm(settings: LocalSettingsResponse): ConfigForm {
     logoUrl: settings.logoUrl,
     primaryColor: settings.primaryColor,
     taxRate: String(Number(settings.taxRate)),
+    defaultTaxAffectation: settings.defaultTaxAffectation,
     requireOrderConfirmation: settings.requireOrderConfirmation,
     customerCancelWindowMinutes: String(settings.customerCancelWindowMinutes),
     blockQrOrdersWithoutStaff: settings.blockQrOrdersWithoutStaff,
@@ -72,6 +83,11 @@ function toForm(settings: LocalSettingsResponse): ConfigForm {
     attendanceQrRotationSeconds: String(settings.attendanceQrRotationSeconds),
     activeClockMethods: settings.activeClockMethods,
     autoGuidesEnabled: settings.autoGuidesEnabled,
+    debtReminderDaysBefore: String(settings.debtReminderDaysBefore),
+    debtOverdueGraceDays: String(settings.debtOverdueGraceDays),
+    blockNewDebtsWhenOverdue: settings.blockNewDebtsWhenOverdue,
+    ticketPaperWidth: settings.ticketPaperWidth === 58 ? '58' : '80',
+    autoPrintTicket: settings.autoPrintTicket,
   };
 }
 
@@ -159,7 +175,9 @@ function ConfigForm({
   onSaved: (updated: LocalSettingsResponse) => void;
 }): React.JSX.Element {
   const [form, setForm] = useState<ConfigForm>(() => toForm(initial));
+  const [tab, setTab] = useState<'negocio' | 'pedidos' | 'ticket' | 'fiados' | 'asistencia' | 'marca'>('negocio');
   const [formError, setFormError] = useState<string | null>(null);
+  const [cropFile, setCropFile] = useState<File | null>(null);
 
   const update = <K extends keyof ConfigForm>(key: K, value: ConfigForm[K]): void =>
     setForm((current) => ({ ...current, [key]: value }));
@@ -175,24 +193,12 @@ function ConfigForm({
   };
 
   const uploadLogoMutation = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async (input: { dataUrl: string; crop: ImageCropRect | null }) => {
       setFormError(null);
-      if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-        throw new Error('Usa una imagen PNG, JPG o WebP.');
-      }
-      if (file.size > 2 * 1024 * 1024) {
-        throw new Error('El logo no puede superar 2 MB.');
-      }
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('No se pudo leer el archivo.'));
-        reader.readAsDataURL(file);
-      });
       return api<LocalSettingsResponse>('/configuracion/local/logo', {
         method: 'POST',
         idem: newIdempotencyKey(),
-        body: { dataUrl },
+        body: { dataUrl: input.dataUrl, ...(input.crop ? { crop: input.crop } : {}) },
       });
     },
     onSuccess: (updated) => {
@@ -215,6 +221,8 @@ function ConfigForm({
       const orderTtl = Number(form.pendingOrderTtlMinutes);
       const tolerance = Number(form.autoCloseToleranceMinutes);
       const rotation = Number(form.attendanceQrRotationSeconds);
+      const debtReminderDays = Number(form.debtReminderDaysBefore);
+      const debtGraceDays = Number(form.debtOverdueGraceDays);
       if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
         throw new Error('Ingresa una tasa de IGV válida (0 a 100).');
       }
@@ -233,6 +241,12 @@ function ConfigForm({
       if (!Number.isInteger(rotation) || rotation < 5 || rotation > 300) {
         throw new Error('La rotación del QR debe ser un entero entre 5 y 300 segundos.');
       }
+      if (!Number.isInteger(debtReminderDays) || debtReminderDays < 0 || debtReminderDays > 30) {
+        throw new Error('Los días de aviso de deudas deben ser un entero entre 0 y 30.');
+      }
+      if (!Number.isInteger(debtGraceDays) || debtGraceDays < 0 || debtGraceDays > 30) {
+        throw new Error('Los días de gracia de deudas deben ser un entero entre 0 y 30.');
+      }
       if (form.activeClockMethods.length === 0) {
         throw new Error('Selecciona al menos un método de marcación de asistencia.');
       }
@@ -247,6 +261,7 @@ function ConfigForm({
           logoUrl: form.logoUrl,
           primaryColor: form.primaryColor,
           taxRate,
+          defaultTaxAffectation: form.defaultTaxAffectation,
           requireOrderConfirmation: form.requireOrderConfirmation,
           customerCancelWindowMinutes: cancelWindow,
           blockQrOrdersWithoutStaff: form.blockQrOrdersWithoutStaff,
@@ -256,6 +271,11 @@ function ConfigForm({
           attendanceQrRotationSeconds: rotation,
           activeClockMethods: form.activeClockMethods,
           autoGuidesEnabled: form.autoGuidesEnabled,
+          debtReminderDaysBefore: debtReminderDays,
+          debtOverdueGraceDays: debtGraceDays,
+          blockNewDebtsWhenOverdue: form.blockNewDebtsWhenOverdue,
+          ticketPaperWidth: form.ticketPaperWidth === '58' ? 58 : 80,
+          autoPrintTicket: form.autoPrintTicket,
         },
       });
     },
@@ -281,8 +301,35 @@ function ConfigForm({
         saveMutation.mutate();
       }}
     >
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px] xl:items-start">
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Secciones de configuración">
+        {([
+          ['negocio', 'Negocio'],
+          ['pedidos', 'Pedidos QR'],
+          ['ticket', 'Ticket interno'],
+          ['fiados', 'Fiados'],
+          ['asistencia', 'Asistencia'],
+          ['marca', 'Marca'],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={cn(
+              'rounded-xl border px-3 py-2 text-xs font-semibold transition-colors',
+              tab === key
+                ? 'border-accent bg-accent text-accent-ink'
+                : 'border-line bg-panel/60 text-muted hover:text-ink',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div>
         <div className="space-y-4">
+<div className={cn(tab !== 'negocio' && 'hidden')}>
           <Card>
             <SectionHeading
               icon={Store}
@@ -314,20 +361,41 @@ function ConfigForm({
                   onChange={(event) => update('taxId', event.target.value)}
                 />
               </Field>
-              <Field label="IGV por defecto (%)" htmlFor="cfg-taxrate">
-                <Input
-                  id="cfg-taxrate"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  max="100"
-                  value={form.taxRate}
-                  onChange={(event) => update('taxRate', event.target.value)}
-                />
+              <Field label="Afectación del IGV por defecto" htmlFor="cfg-tax-affectation" className="sm:col-span-2">
+                <Select
+                  id="cfg-tax-affectation"
+                  value={form.defaultTaxAffectation}
+                  onChange={(event) =>
+                    update('defaultTaxAffectation', event.target.value as TaxAffectation)
+                  }
+                >
+                  <option value="GRAVADO">Gravado (IGV)</option>
+                  <option value="EXONERADO">Exonerado</option>
+                  <option value="INAFECTO">Inafecto al IGV</option>
+                  <option value="EXPORTACION">Exportación</option>
+                  <option value="GRATUITO">Gratuito (cortesía)</option>
+                </Select>
                 <p className="text-xs text-muted">
-                  Se usa en productos nuevos que no indiquen otra tasa.
+                  Se aplica a los productos nuevos. Los productos existentes conservan su
+                  afectación.
                 </p>
               </Field>
+              {form.defaultTaxAffectation === 'GRAVADO' ? (
+                <Field label="Tasa total de impuestos por defecto (%)" htmlFor="cfg-taxrate">
+                  <Input
+                    id="cfg-taxrate"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    value={form.taxRate}
+                    onChange={(event) => update('taxRate', event.target.value)}
+                  />
+                  <p className="text-xs text-muted">
+                    Incluye IGV e IPM: 18 para el régimen general o 10.5 para restaurantes MYPE en 2026.
+                  </p>
+                </Field>
+              ) : null}
               <Field
                 label="Dirección fiscal (opcional)"
                 htmlFor="cfg-address"
@@ -342,7 +410,9 @@ function ConfigForm({
               </Field>
             </div>
           </Card>
+          </div>
 
+<div className={cn(tab !== 'pedidos' && 'hidden')}>
           <Card>
             <SectionHeading
               icon={QrCode}
@@ -404,7 +474,92 @@ function ConfigForm({
               </div>
             </div>
           </Card>
+          </div>
 
+<div className={cn(tab !== 'ticket' && 'hidden')}>
+          <Card>
+            <SectionHeading
+              icon={Printer}
+              title="Ticket interno"
+              description="Ancho de la ticketera térmica y autoimpresión al cobrar sin comprobante."
+            />
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Ancho del papel" htmlFor="cfg-ticket-width">
+                  <Select
+                    id="cfg-ticket-width"
+                    value={form.ticketPaperWidth}
+                    onChange={(event) =>
+                      update('ticketPaperWidth', event.target.value as '58' | '80')
+                    }
+                  >
+                    <option value="58">58 / 57 mm (angosto)</option>
+                    <option value="80">80 mm (estándar)</option>
+                  </Select>
+                  <p className="text-[11px] text-muted">
+                    Debe coincidir con la impresora instalada en la caja.
+                  </p>
+                </Field>
+              </div>
+              <SettingRow
+                title="Imprimir ticket automáticamente"
+                description="Al cobrar una cuenta o venta sin boleta/factura, se abre la impresión del ticket interno en este navegador."
+                checked={form.autoPrintTicket}
+                onChange={(next) => update('autoPrintTicket', next)}
+              />
+            </div>
+          </Card>
+          </div>
+
+<div className={cn(tab !== 'fiados' && 'hidden')}>
+          <Card>
+            <SectionHeading
+              icon={Wallet}
+              title="Fiados y vencimientos"
+              description="Avisos de deudas por vencer o vencidas y bloqueo de nuevos fiados."
+            />
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Avisar días antes del vencimiento" htmlFor="cfg-debt-reminder">
+                  <Input
+                    id="cfg-debt-reminder"
+                    type="number"
+                    min="0"
+                    max="30"
+                    step="1"
+                    value={form.debtReminderDaysBefore}
+                    onChange={(event) => update('debtReminderDaysBefore', event.target.value)}
+                  />
+                  <p className="text-[11px] text-muted">
+                    Aviso único al entrar en esta ventana (0 = solo el día de vencimiento).
+                  </p>
+                </Field>
+                <Field label="Días de gracia tras el vencimiento" htmlFor="cfg-debt-grace">
+                  <Input
+                    id="cfg-debt-grace"
+                    type="number"
+                    min="0"
+                    max="30"
+                    step="1"
+                    value={form.debtOverdueGraceDays}
+                    onChange={(event) => update('debtOverdueGraceDays', event.target.value)}
+                  />
+                  <p className="text-[11px] text-muted">
+                    Retrasa el aviso de deuda vencida; el bloqueo por mora no usa gracia.
+                  </p>
+                </Field>
+              </div>
+              <SettingRow
+                title="Bloquear nuevos fiados con deuda vencida"
+                description="Si el cliente tiene una deuda vencida con saldo, no se permite fiarle otra cuenta desde mesa, mostrador ni reparto."
+                checked={form.blockNewDebtsWhenOverdue}
+                onChange={(next) => update('blockNewDebtsWhenOverdue', next)}
+              />
+            </div>
+          </Card>
+          </div>
+
+<div className={cn(tab !== 'asistencia' && 'hidden')}>
           <Card>
             <SectionHeading
               icon={Clock3}
@@ -476,127 +631,140 @@ function ConfigForm({
               />
             </div>
           </Card>
-        </div>
+          </div>
+          <div className={cn(tab !== 'marca' && 'hidden')}>
+            <div className="grid gap-4 xl:grid-cols-2 xl:items-start">
+<Card>
+              <SectionHeading
+                icon={Palette}
+                title="Marca del local"
+                description="Visible en la carta del cliente por QR y en las tarjetas de mesa."
+              />
+              <div className="rounded-xl border border-line bg-canvas/60 p-4">
+                <div className="flex items-center gap-3">
+                  <div
+                    className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-lg font-bold"
+                    style={{
+                      backgroundColor: form.primaryColor,
+                      color: '#111111',
+                    }}
+                  >
+                    {form.logoUrl ? (
+                      <img
+                        src={form.logoUrl}
+                        alt="Logo del local"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      displayName.slice(0, 1).toUpperCase()
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-ink">{displayName}</p>
+                    <p className="text-[11px] text-muted">Vista previa de marca</p>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 text-xs font-medium text-ink transition-colors hover:bg-line/70">
+                    <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                    {uploadLogoMutation.isPending ? 'Subiendo…' : 'Subir logo'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      className="sr-only"
+                      disabled={uploadLogoMutation.isPending}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = '';
+                        if (!file) return;
+                        if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+                          setFormError('Usa una imagen PNG, JPG, WebP o GIF.');
+                          return;
+                        }
+                        if (file.size > 2 * 1024 * 1024) {
+                          setFormError('El logo no puede superar 2 MB.');
+                          return;
+                        }
+                        setFormError(null);
+                        setCropFile(file);
+                      }}
+                    />
+                  </label>
+                  {form.logoUrl ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => update('logoUrl', null)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Quitar
+                    </Button>
+                  ) : null}
+                </div>
+                <p className="mt-2 text-[11px] text-muted">PNG, JPG, WebP o GIF, máximo 2 MB.</p>
+              </div>
 
-        <aside className="space-y-4 xl:sticky xl:top-4">
-          <Card>
-            <SectionHeading
-              icon={Palette}
-              title="Marca del local"
-              description="Visible en la carta del cliente por QR y en las tarjetas de mesa."
-            />
-            <div className="rounded-xl border border-line bg-canvas/60 p-4">
-              <div className="flex items-center gap-3">
+              <div className="mt-4">
+                <Field label="Color de marca" htmlFor="cfg-color">
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="cfg-color"
+                      type="color"
+                      value={form.primaryColor}
+                      className="h-10 w-12 cursor-pointer rounded-lg border border-line bg-canvas p-1"
+                      onChange={(event) => update('primaryColor', event.target.value)}
+                    />
+                    <Input
+                      aria-label="Color de marca hexadecimal"
+                      value={form.primaryColor}
+                      maxLength={7}
+                      onChange={(event) => update('primaryColor', event.target.value.trim())}
+                    />
+                  </div>
+                </Field>
                 <div
-                  className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl text-lg font-bold"
+                  className="mt-3 w-full rounded-lg px-3 py-2.5 text-center text-sm font-semibold"
                   style={{
                     backgroundColor: form.primaryColor,
                     color: '#111111',
                   }}
                 >
-                  {form.logoUrl ? (
-                    <img
-                      src={form.logoUrl}
-                      alt="Logo del local"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    displayName.slice(0, 1).toUpperCase()
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-ink">{displayName}</p>
-                  <p className="text-[11px] text-muted">Vista previa de marca</p>
+                  Botón de ejemplo
                 </div>
               </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 text-xs font-medium text-ink transition-colors hover:bg-line/70">
-                  <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                  {uploadLogoMutation.isPending ? 'Subiendo…' : 'Subir logo'}
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className="sr-only"
-                    disabled={uploadLogoMutation.isPending}
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      event.target.value = '';
-                      if (file) uploadLogoMutation.mutate(file);
-                    }}
-                  />
-                </label>
-                {form.logoUrl ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => update('logoUrl', null)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Quitar
-                  </Button>
-                ) : null}
-              </div>
-              <p className="mt-2 text-[11px] text-muted">PNG, JPG o WebP, máximo 2 MB.</p>
-            </div>
+            </Card>
 
-            <div className="mt-4">
-              <Field label="Color de marca" htmlFor="cfg-color">
-                <div className="flex items-center gap-2">
-                  <input
-                    id="cfg-color"
-                    type="color"
-                    value={form.primaryColor}
-                    className="h-10 w-12 cursor-pointer rounded-lg border border-line bg-canvas p-1"
-                    onChange={(event) => update('primaryColor', event.target.value)}
-                  />
-                  <Input
-                    aria-label="Color de marca hexadecimal"
-                    value={form.primaryColor}
-                    maxLength={7}
-                    onChange={(event) => update('primaryColor', event.target.value.trim())}
-                  />
+            <Card>
+              <SectionHeading icon={Info} title="Datos fijos del local" />
+              <dl className="space-y-2.5 text-sm">
+                <div className="flex justify-between gap-3 border-b border-line pb-2.5">
+                  <dt className="text-muted">Moneda</dt>
+                  <dd className="font-mono text-xs text-ink">{initial.currency}</dd>
                 </div>
-              </Field>
-              <div
-                className="mt-3 w-full rounded-lg px-3 py-2.5 text-center text-sm font-semibold"
-                style={{
-                  backgroundColor: form.primaryColor,
-                  color: '#111111',
-                }}
-              >
-                Botón de ejemplo
-              </div>
+                <div className="flex justify-between gap-3 border-b border-line pb-2.5">
+                  <dt className="text-muted">Zona horaria</dt>
+                  <dd className="font-mono text-xs text-ink">America/Lima</dd>
+                </div>
+                <div className="flex justify-between gap-3 border-b border-line pb-2.5">
+                  <dt className="text-muted">Local ID</dt>
+                  <dd className="font-mono text-xs text-ink">N.° {initial.branchId}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-muted">Última actualización</dt>
+                  <dd className="text-right text-xs text-ink">
+                    {formatDateTime(initial.updatedAt)}
+                  </dd>
+                </div>
+              </dl>
+              <p className="mt-3 text-[11px] leading-relaxed text-muted">
+                Cada cambio queda registrado en el historial como «config.local.updated».
+              </p>
+            </Card>
             </div>
-          </Card>
+          </div>
+        </div>
 
-          <Card>
-            <SectionHeading icon={Info} title="Datos fijos del local" />
-            <dl className="space-y-2.5 text-sm">
-              <div className="flex justify-between gap-3 border-b border-line pb-2.5">
-                <dt className="text-muted">Moneda</dt>
-                <dd className="font-mono text-xs text-ink">{initial.currency}</dd>
-              </div>
-              <div className="flex justify-between gap-3 border-b border-line pb-2.5">
-                <dt className="text-muted">Zona horaria</dt>
-                <dd className="font-mono text-xs text-ink">America/Lima</dd>
-              </div>
-              <div className="flex justify-between gap-3 border-b border-line pb-2.5">
-                <dt className="text-muted">Local ID</dt>
-                <dd className="font-mono text-xs text-ink">N.° {initial.branchId}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-muted">Última actualización</dt>
-                <dd className="text-right text-xs text-ink">
-                  {formatDateTime(initial.updatedAt)}
-                </dd>
-              </div>
-            </dl>
-            <p className="mt-3 text-[11px] leading-relaxed text-muted">
-              Cada cambio queda registrado en el historial como «config.local.updated».
-            </p>
-          </Card>
-        </aside>
       </div>
 
       {formError ? (
@@ -609,7 +777,7 @@ function ConfigForm({
       ) : null}
 
       <div
-        className="sticky bottom-2 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3"
+        className="sticky bottom-2 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface py-3 pl-4 pr-24 sm:pr-36"
         data-tour="config-save"
       >
         <p className={cn('text-xs', dirty ? 'text-accent' : 'text-muted')}>
@@ -634,6 +802,22 @@ function ConfigForm({
           </Button>
         </div>
       </div>
+
+      <ImageCropDialog
+        open={cropFile !== null}
+        file={cropFile}
+        title="Ajustar logo del local"
+        description="Recorta en cuadrado y centra el logo. Se guardará en 512 × 512 px."
+        aspect={1}
+        outputWidth={512}
+        outputHeight={512}
+        onCancel={() => setCropFile(null)}
+        onError={(message) => setFormError(message)}
+        onConfirm={(dataUrl, crop) => {
+          setCropFile(null);
+          uploadLogoMutation.mutate({ dataUrl, crop });
+        }}
+      />
     </form>
   );
 }

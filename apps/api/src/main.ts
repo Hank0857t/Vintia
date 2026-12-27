@@ -2,16 +2,27 @@ import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { json, urlencoded } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { CorsIoAdapter } from './common/adapters/cors-io.adapter';
+import { RedisService } from './common/redis/redis.service';
 import { parseTrustProxy } from './common/trust-proxy';
 
+// Las imagenes viajan como dataURL base64 en JSON: 2 MB binarios ~2.8 MB de
+// texto y el esquema acepta hasta 3,000,000 caracteres. El limite por defecto
+// de Express (100 KB) cortaba cualquier foto real con 413.
+const JSON_BODY_LIMIT = '4mb';
+
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bodyParser: false,
+  });
   const config = app.get(ConfigService);
   const logger = new Logger('Bootstrap');
 
+  app.use(json({ limit: JSON_BODY_LIMIT }));
+  app.use(urlencoded({ extended: true, limit: JSON_BODY_LIMIT }));
   app.setGlobalPrefix('api');
 
   // Detrás de un proxy inverso, confiar en X-Forwarded-For permite que el rate
@@ -38,7 +49,7 @@ async function bootstrap(): Promise<void> {
   };
 
   app.enableCors(cors);
-  app.useWebSocketAdapter(new CorsIoAdapter(app, cors));
+  app.useWebSocketAdapter(new CorsIoAdapter(app, cors, app.get(RedisService)));
   app.enableShutdownHooks();
 
   const rawPort = config.get<string>('PORT') ?? '3000';

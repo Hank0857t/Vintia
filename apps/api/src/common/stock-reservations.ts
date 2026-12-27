@@ -24,10 +24,10 @@ export async function reservedQuantitiesByProduct(
       status: { in: [...RESERVING_ORDER_STATUSES] },
       session: { branchId },
     },
-    _sum: { quantity: true },
+    _sum: { baseQuantity: true },
   });
   for (const row of rows) {
-    reserved.set(row.productId, new Prisma.Decimal(row._sum.quantity ?? 0));
+    reserved.set(row.productId, new Prisma.Decimal(row._sum.baseQuantity ?? 0));
   }
   return reserved;
 }

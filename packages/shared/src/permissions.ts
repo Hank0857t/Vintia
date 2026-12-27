@@ -40,6 +40,10 @@ export const PERMISSIONS = {
       ver: 'inventario.areas.ver',
       gestionar: 'inventario.areas.gestionar',
     },
+    unidades: {
+      ver: 'inventario.unidades.ver',
+      gestionar: 'inventario.unidades.gestionar',
+    },
     compras: {
       ver: 'inventario.compras.ver',
       crear: 'inventario.compras.crear',
@@ -95,6 +99,26 @@ export const PERMISSIONS = {
     pedidos: {
       recibir: 'notificaciones.pedidos.recibir',
     },
+  },
+  mostrador: {
+    vender: 'mostrador.vender',
+    anular: 'mostrador.anular',
+  },
+  descuentos: {
+    aplicar: 'descuentos.aplicar',
+  },
+  fiados: {
+    ver: 'fiados.ver',
+    autorizar: 'fiados.autorizar',
+    cobrar: 'fiados.cobrar',
+    clientes: {
+      ver: 'fiados.clientes.ver',
+      gestionar: 'fiados.clientes.gestionar',
+    },
+  },
+  facturacion: {
+    ver: 'facturacion.ver',
+    emitir: 'facturacion.emitir',
   },
   asistencia: {
     marcar: 'asistencia.marcar',
@@ -212,6 +236,14 @@ export const PERMISSION_TREE: readonly PermissionTreeNode[] = [
         ],
       },
       {
+        key: 'inventario.unidades',
+        name: 'Unidades de medida',
+        children: [
+          { key: PERMISSIONS.inventario.unidades.ver, name: 'Ver unidades de medida' },
+          { key: PERMISSIONS.inventario.unidades.gestionar, name: 'Gestionar unidades de medida' },
+        ],
+      },
+      {
         key: 'inventario.compras',
         name: 'Compras',
         children: [
@@ -309,6 +341,61 @@ export const PERMISSION_TREE: readonly PermissionTreeNode[] = [
           { key: PERMISSIONS.mesas.cuentas.cobrar, name: 'Cobrar cuentas' },
         ],
       },
+    ],
+  },
+  {
+    key: 'mostrador',
+    name: 'Mostrador',
+    children: [
+      {
+        key: 'mostrador.ventas',
+        name: 'Ventas',
+        children: [
+          { key: PERMISSIONS.mostrador.vender, name: 'Registrar ventas de mostrador' },
+          { key: PERMISSIONS.mostrador.anular, name: 'Anular ventas de mostrador' },
+        ],
+      },
+    ],
+  },
+  {
+    key: 'descuentos',
+    name: 'Descuentos',
+    children: [
+      {
+        key: PERMISSIONS.descuentos.aplicar,
+        name: 'Aplicar descuentos en cuentas',
+      },
+    ],
+  },
+  {
+    key: 'fiados',
+    name: 'Deudas y clientes',
+    children: [
+      {
+        key: 'fiados.cuentas',
+        name: 'Cuentas por cobrar',
+        children: [
+          { key: PERMISSIONS.fiados.ver, name: 'Ver deudas y saldos' },
+          { key: PERMISSIONS.fiados.autorizar, name: 'Autorizar fiados' },
+          { key: PERMISSIONS.fiados.cobrar, name: 'Registrar abonos' },
+        ],
+      },
+      {
+        key: 'fiados.clientes',
+        name: 'Clientes',
+        children: [
+          { key: PERMISSIONS.fiados.clientes.ver, name: 'Ver clientes' },
+          { key: PERMISSIONS.fiados.clientes.gestionar, name: 'Gestionar clientes' },
+        ],
+      },
+    ],
+  },
+  {
+    key: 'facturacion',
+    name: 'Facturación electrónica',
+    children: [
+      { key: PERMISSIONS.facturacion.ver, name: 'Ver comprobantes y ventas para SUNAT' },
+      { key: PERMISSIONS.facturacion.emitir, name: 'Emitir comprobantes, reintentar y descartar' },
     ],
   },
   {

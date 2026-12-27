@@ -155,13 +155,14 @@ export function OrdersPage(): React.JSX.Element {
                     </span>
                     <div className="min-w-0">
                       <h2 className="font-display text-[15px] font-semibold leading-tight text-ink">
-                        {item.product.name}
+                        {item.product.name}{item.presentationName ? ` (${item.presentationName})` : ''}
                       </h2>
                       <p className="mt-0.5 text-xs text-muted">
                         {item.product.area.name} · {item.quantity} × S/ {item.unitPrice}
                       </p>
                     </div>
                   </div>
+                  {item.saleChannel === 'PARA_LLEVAR' ? <Badge tone="info">Para llevar</Badge> : null}
                   <Badge tone={ORDER_STATUS_TONE[item.status]}>
                     {ORDER_STATUS_LABEL[item.status]}
                   </Badge>

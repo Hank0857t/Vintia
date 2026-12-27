@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
-import { AuthController } from './auth.controller';
+import { AuthController, AvatarImagesController } from './auth.controller';
 import { AuthService } from './auth.service';
 
 @Module({
@@ -8,7 +8,7 @@ import { AuthService } from './auth.service';
     // Los secretos se pasan explícitamente en cada firma/verificación.
     JwtModule.register({ global: true }),
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, AvatarImagesController],
   providers: [AuthService],
   exports: [AuthService],
 })

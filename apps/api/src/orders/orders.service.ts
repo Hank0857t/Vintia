@@ -4,8 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { DiscountType, Prisma } from '@prisma/client';
 import type {
   CreateGuestOrderInput,
   CreateOrderInput,
@@ -15,12 +14,26 @@ import type {
 } from '@vintia/shared';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
 import type { AuthUser, GuestAuthUser, RequestMeta } from '../common/auth/auth-user';
-import { paidAmountForCheck, recalculateCheckTotal } from '../common/check-totals';
+import { createOpenCheck, paidAmountForCheck, recalculateCheckTotal } from '../common/check-totals';
 import {
   DOMAIN_EVENTS,
   type OrderItemEvent,
 } from '../common/events/domain-events';
-import { calculateLineTotals, formatMoney, formatQuantity } from '../common/money';
+import {
+  calculateLineTotalsFromNet,
+  calculateManualDiscount,
+  dec,
+  formatMoney,
+  formatQuantity,
+  roundMoney,
+} from '../common/money';
+import {
+  baseQuantityFor,
+  priceForSaleChannel,
+  resolvePresentation,
+  volumeDiscountPercentForLine,
+  type ResolvedPresentation,
+} from '../common/presentations';
 import {
   lockCheckRow,
   lockOpenCashRegister,
@@ -37,6 +50,62 @@ import {
   type OrderItemResponse,
   type OrderItemWithRelations,
 } from './order.types';
+import { OutboxService } from '../common/outbox/outbox.service';
+
+function priceOrderLine(
+  product: {
+    taxRate: Prisma.Decimal;
+    priceIncludesIgv: boolean;
+    taxAffectation: 'GRAVADO' | 'EXONERADO' | 'INAFECTO' | 'EXPORTACION' | 'GRATUITO';
+    volumeDiscountMinQuantity: Prisma.Decimal | null;
+    volumeDiscountPercent: Prisma.Decimal | null;
+  },
+  unitPrice: Prisma.Decimal,
+  quantity: number,
+  presentation: ResolvedPresentation,
+): {
+  baseQuantity: Prisma.Decimal;
+  discountType: DiscountType | null;
+  discountValue: Prisma.Decimal | null;
+  discountQuantity: Prisma.Decimal | null;
+  discountAmount: Prisma.Decimal;
+  totals: ReturnType<typeof calculateLineTotalsFromNet>;
+} {
+  const baseQuantity = baseQuantityFor(quantity, presentation.factor);
+  const volumePercent = volumeDiscountPercentForLine(
+    product,
+    presentation,
+    dec(quantity),
+    baseQuantity,
+  );
+  const discountType: DiscountType | null = volumePercent ? 'PERCENT' : null;
+  const discountValue = volumePercent;
+  const discountQuantity = volumePercent ? dec(quantity) : null;
+  const discountAmount = calculateManualDiscount(
+    unitPrice,
+    quantity,
+    discountType,
+    discountValue,
+    discountQuantity,
+  );
+  const gross = roundMoney(unitPrice.times(dec(quantity)));
+  const net = gross.minus(discountAmount).lessThan(0)
+    ? new Prisma.Decimal(0)
+    : gross.minus(discountAmount);
+  return {
+    baseQuantity,
+    discountType,
+    discountValue,
+    discountQuantity,
+    discountAmount,
+    totals: calculateLineTotalsFromNet(
+      net,
+      product.taxRate,
+      product.priceIncludesIgv,
+      product.taxAffectation,
+    ),
+  };
+}
 
 export interface CreateOrderResponse {
   sessionId: number;
@@ -60,6 +129,7 @@ export interface GuestOrderItemResponse {
   id: number;
   productId: number;
   productName: string;
+  presentationName: string | null;
   quantity: number;
   unitPrice: string;
   lineTotal: string;
@@ -103,7 +173,7 @@ export class OrdersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly activity: ActivityService,
-    private readonly events: EventEmitter2,
+    private readonly outbox: OutboxService,
     private readonly recipients: OrderRecipientsService,
   ) {}
 
@@ -111,6 +181,7 @@ export class OrdersService {
     const where: Prisma.OrderItemWhereInput = {};
     where.session = {
       branchId: actor.branchId,
+      table: { isVirtual: false },
       ...(query.tableId !== undefined ? { tableId: query.tableId } : {}),
     };
     if (query.status !== undefined) where.status = query.status;
@@ -165,7 +236,12 @@ export class OrdersService {
       }
 
       let checkId: number;
-      if (input.checkId !== undefined) {
+      if (input.checkId !== undefined && input.createNewCheck === true) {
+        throw new BadRequestException('Indica checkId o createNewCheck, no ambos.');
+      }
+      if (input.createNewCheck === true) {
+        checkId = (await createOpenCheck(tx, sessionId)).id;
+      } else if (input.checkId !== undefined) {
         await lockCheckRow(tx, input.checkId);
         const check = await tx.check.findFirst({
           where: { id: input.checkId, sessionId },
@@ -184,21 +260,24 @@ export class OrdersService {
           orderBy: { id: 'asc' },
         });
         if (openChecks.length === 0) {
-          throw new ConflictException('La sesión no tiene una cuenta abierta.');
-        }
-        if (openChecks.length > 1) {
+          checkId = (await createOpenCheck(tx, sessionId)).id;
+        } else if (openChecks.length > 1) {
           throw new BadRequestException(
             'La sesión tiene varias cuentas abiertas; indica checkId.',
           );
+        } else {
+          const single = openChecks[0];
+          if (!single) {
+            checkId = (await createOpenCheck(tx, sessionId)).id;
+          } else {
+            await lockCheckRow(tx, single.id);
+            const freshCheck = await tx.check.findUniqueOrThrow({ where: { id: single.id } });
+            if (freshCheck.status !== 'ABIERTA') {
+              throw new ConflictException('La cuenta no está abierta.');
+            }
+            checkId = single.id;
+          }
         }
-        const single = openChecks[0];
-        if (!single) throw new ConflictException('La sesión no tiene una cuenta abierta.');
-        await lockCheckRow(tx, single.id);
-        const freshCheck = await tx.check.findUniqueOrThrow({ where: { id: single.id } });
-        if (freshCheck.status !== 'ABIERTA') {
-          throw new ConflictException('La cuenta no está abierta.');
-        }
-        checkId = single.id;
       }
 
       // Se bloquea la caja abierta después de la cuenta (mismo orden que cobro/aceptación)
@@ -213,7 +292,21 @@ export class OrdersService {
       const productIds = Array.from(new Set(input.items.map((item) => item.productId)));
       const products = await tx.product.findMany({
         where: { id: { in: productIds } },
-        include: { area: { select: { id: true, name: true, color: true } } },
+        include: {
+          area: { select: { id: true, name: true, color: true } },
+          presentations: {
+            select: {
+              id: true,
+              name: true,
+              factor: true,
+              salePrice: true,
+              takeawayPrice: true,
+              volumeDiscountMinQuantity: true,
+              volumeDiscountPercent: true,
+              isActive: true,
+            },
+          },
+        },
       });
       const productById = new Map(products.map((product) => [product.id, product]));
       for (const line of input.items) {
@@ -232,12 +325,20 @@ export class OrdersService {
         actor.branchId,
         productIds,
       );
-      const neededByProduct = new Map<number, number>();
-      for (const line of input.items) {
-        neededByProduct.set(
-          line.productId,
-          (neededByProduct.get(line.productId) ?? 0) + line.quantity,
-        );
+      const resolvedLines = input.items.map((line) => {
+        const product = productById.get(line.productId);
+        if (!product) {
+          throw new BadRequestException(`El producto ${line.productId} no existe.`);
+        }
+        const presentation = resolvePresentation(product, line.presentationId);
+        const baseQuantity = baseQuantityFor(line.quantity, presentation.factor);
+        return { line, product, presentation, baseQuantity };
+      });
+      const neededByProduct = new Map<number, Prisma.Decimal>();
+      for (const resolved of resolvedLines) {
+        const current =
+          neededByProduct.get(resolved.line.productId) ?? new Prisma.Decimal(0);
+        neededByProduct.set(resolved.line.productId, current.plus(resolved.baseQuantity));
       }
       for (const [productId, needed] of neededByProduct) {
         const available = availableByProduct.get(productId) ?? new Prisma.Decimal(0);
@@ -251,29 +352,34 @@ export class OrdersService {
 
       const createdItems: OrderItemWithRelations[] = [];
       const createdAt = new Date();
-      for (const line of input.items) {
-        const product = productById.get(line.productId);
-        if (!product) {
-          throw new BadRequestException(`El producto ${line.productId} no existe.`);
-        }
-        const lineTotals = calculateLineTotals(
-          product.salePrice,
-          line.quantity,
-          product.taxRate,
-          product.priceIncludesIgv,
-        );
+      for (const resolved of resolvedLines) {
+        const { line, product, presentation } = resolved;
+        const saleChannel = line.saleChannel ?? 'LOCAL';
+        const unitPrice = priceForSaleChannel(presentation, saleChannel);
+        const priced = priceOrderLine(product, unitPrice, line.quantity, presentation);
         const created = await tx.orderItem.create({
           data: {
             sessionId,
             checkId,
             productId: product.id,
-            quantity: line.quantity,
-            unitPrice: product.salePrice,
+            presentationId: presentation.presentationId,
+            presentationName: presentation.presentationName,
+            factor: presentation.factor,
+            baseQuantity: priced.baseQuantity,
+            quantity: dec(line.quantity),
+            unitPrice,
+            saleChannel,
+            discountType: priced.discountType,
+            discountValue: priced.discountValue,
+            discountQuantity: priced.discountQuantity,
+            discountAmount: priced.discountAmount,
+            discountReason: priced.discountType ? 'Descuento automatico por volumen' : null,
+            taxAffectation: product.taxAffectation,
             taxRate: product.taxRate,
             priceIncludesIgv: product.priceIncludesIgv,
-            taxableBase: lineTotals.taxableBase,
-            igvAmount: lineTotals.igvAmount,
-            lineTotal: lineTotals.lineTotal,
+            taxableBase: priced.totals.taxableBase,
+            igvAmount: priced.totals.igvAmount,
+            lineTotal: priced.totals.lineTotal,
             notes: line.notes ?? null,
             status: 'PENDIENTE',
             createdByUserId: actor.id,
@@ -288,7 +394,12 @@ export class OrdersService {
           this.buildActivity(created, 'order.item.created', actor, meta, {
             productId: created.productId,
             productName: created.product.name,
-            quantity: created.quantity,
+            presentationId: created.presentationId,
+            presentationName: created.presentationName,
+            factor: formatQuantity(created.factor),
+            baseQuantity: formatQuantity(created.baseQuantity),
+            quantity: Number(created.quantity),
+            saleChannel: created.saleChannel,
             notes: created.notes,
             areaId: created.product.area.id,
             areaName: created.product.area.name,
@@ -303,6 +414,14 @@ export class OrdersService {
 
       await recalculateCheckTotal(tx, checkId);
 
+      for (const item of createdItems) {
+        await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_CREATED, item, {
+          userId: actor.id,
+          userName: actor.name,
+          notes: item.notes,
+        });
+      }
+
       return {
         sessionId,
         checkId,
@@ -310,14 +429,6 @@ export class OrdersService {
         items: createdItems,
       };
     });
-
-    for (const item of result.items) {
-      this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_CREATED, item, {
-        userId: actor.id,
-        userName: actor.name,
-        notes: item.notes,
-      });
-    }
 
     return {
       sessionId: result.sessionId,
@@ -382,10 +493,9 @@ export class OrdersService {
           orderBy: { id: 'asc' },
           select: { id: true },
         });
-        if (!sharedCheck) {
-          throw new ConflictException('La mesa no tiene una cuenta abierta. Pide ayuda al personal.');
-        }
-        checkId = sharedCheck.id;
+        checkId = sharedCheck
+          ? sharedCheck.id
+          : (await createOpenCheck(tx, session.id)).id;
       } else {
         const ownCheck = await tx.check.findFirst({
           where: { sessionId: session.id, guestId: freshGuest.id, status: 'ABIERTA' },
@@ -395,15 +505,9 @@ export class OrdersService {
         if (ownCheck) {
           checkId = ownCheck.id;
         } else {
-          const createdCheck = await tx.check.create({
-            data: {
-              sessionId: session.id,
-              guestId: freshGuest.id,
-              label: freshGuest.alias,
-              status: 'ABIERTA',
-              total: new Prisma.Decimal(0),
-            },
-            select: { id: true },
+          const createdCheck = await createOpenCheck(tx, session.id, {
+            label: freshGuest.alias,
+            guestId: freshGuest.id,
           });
           checkId = createdCheck.id;
         }
@@ -423,7 +527,21 @@ export class OrdersService {
       const productIds = Array.from(new Set(input.items.map((item) => item.productId)));
       const products = await tx.product.findMany({
         where: { id: { in: productIds } },
-        include: { area: { select: { id: true, name: true, color: true } } },
+        include: {
+          area: { select: { id: true, name: true, color: true } },
+          presentations: {
+            select: {
+              id: true,
+              name: true,
+              factor: true,
+              salePrice: true,
+              takeawayPrice: true,
+              volumeDiscountMinQuantity: true,
+              volumeDiscountPercent: true,
+              isActive: true,
+            },
+          },
+        },
       });
       const productById = new Map(products.map((product) => [product.id, product]));
       for (const line of input.items) {
@@ -467,12 +585,18 @@ export class OrdersService {
         session.branchId,
         productIds,
       );
-      const neededByProduct = new Map<number, number>();
-      for (const line of input.items) {
-        neededByProduct.set(
-          line.productId,
-          (neededByProduct.get(line.productId) ?? 0) + line.quantity,
-        );
+      const resolvedLines = input.items.map((line) => {
+        const product = productById.get(line.productId);
+        if (!product) throw new BadRequestException('Producto invalido.');
+        const presentation = resolvePresentation(product, line.presentationId);
+        const baseQuantity = baseQuantityFor(line.quantity, presentation.factor);
+        return { line, product, presentation, baseQuantity };
+      });
+      const neededByProduct = new Map<number, Prisma.Decimal>();
+      for (const resolved of resolvedLines) {
+        const current =
+          neededByProduct.get(resolved.line.productId) ?? new Prisma.Decimal(0);
+        neededByProduct.set(resolved.line.productId, current.plus(resolved.baseQuantity));
       }
       for (const [productId, needed] of neededByProduct) {
         const available = availableByProduct.get(productId) ?? new Prisma.Decimal(0);
@@ -492,24 +616,33 @@ export class OrdersService {
       for (const line of input.items) {
         const product = productById.get(line.productId);
         if (!product) throw new BadRequestException('Producto inválido.');
-        const lineTotals = calculateLineTotals(
-          product.salePrice,
-          line.quantity,
-          product.taxRate,
-          product.priceIncludesIgv,
-        );
+        const presentation = resolvePresentation(product, line.presentationId);
+        const saleChannel = line.saleChannel ?? 'LOCAL';
+        const unitPrice = priceForSaleChannel(presentation, saleChannel);
+        const priced = priceOrderLine(product, unitPrice, line.quantity, presentation);
         const created = await tx.orderItem.create({
           data: {
             sessionId: session.id,
             checkId,
             productId: product.id,
-            quantity: line.quantity,
-            unitPrice: product.salePrice,
+            presentationId: presentation.presentationId,
+            presentationName: presentation.presentationName,
+            factor: presentation.factor,
+            baseQuantity: priced.baseQuantity,
+            quantity: dec(line.quantity),
+            unitPrice,
+            saleChannel,
+            discountType: priced.discountType,
+            discountValue: priced.discountValue,
+            discountQuantity: priced.discountQuantity,
+            discountAmount: priced.discountAmount,
+            discountReason: priced.discountType ? 'Descuento automatico por volumen' : null,
+            taxAffectation: product.taxAffectation,
             taxRate: product.taxRate,
             priceIncludesIgv: product.priceIncludesIgv,
-            taxableBase: lineTotals.taxableBase,
-            igvAmount: lineTotals.igvAmount,
-            lineTotal: lineTotals.lineTotal,
+            taxableBase: priced.totals.taxableBase,
+            igvAmount: priced.totals.igvAmount,
+            lineTotal: priced.totals.lineTotal,
             notes: line.notes ?? null,
             status,
             createdByGuestId: freshGuest.id,
@@ -522,7 +655,12 @@ export class OrdersService {
         await this.recordGuestActivity(tx, created, guest, meta, 'order.item.created', {
           productId: created.productId,
           productName: created.product.name,
-          quantity: created.quantity,
+          presentationId: created.presentationId,
+          presentationName: created.presentationName,
+          factor: formatQuantity(created.factor),
+          baseQuantity: formatQuantity(created.baseQuantity),
+          quantity: Number(created.quantity),
+          saleChannel: created.saleChannel,
           notes: created.notes,
           areaId: created.product.area.id,
           areaName: created.product.area.name,
@@ -537,6 +675,18 @@ export class OrdersService {
       }
 
       await recalculateCheckTotal(tx, checkId);
+      const guestEventAction = requireConfirmation
+        ? DOMAIN_EVENTS.ORDER_ITEM_CONFIRMATION_REQUESTED
+        : DOMAIN_EVENTS.ORDER_ITEM_CREATED;
+      for (const item of createdItems) {
+        await this.emitOrderEvent(tx, guestEventAction, item, {
+          userId: null,
+          userName: guest.alias,
+          notes: item.notes,
+          createdBy: 'guest',
+          guestAlias: guest.alias,
+        });
+      }
       return {
         sessionId: session.id,
         checkId,
@@ -545,22 +695,6 @@ export class OrdersService {
         confirmationRequired: requireConfirmation,
       };
     });
-
-    for (const item of result.items) {
-      this.emitOrderEvent(
-        result.confirmationRequired
-          ? DOMAIN_EVENTS.ORDER_ITEM_CONFIRMATION_REQUESTED
-          : DOMAIN_EVENTS.ORDER_ITEM_CREATED,
-        item,
-        {
-          userId: null,
-          userName: guest.alias,
-          notes: item.notes,
-          createdBy: 'guest',
-          guestAlias: guest.alias,
-        },
-      );
-    }
 
     return {
       sessionId: result.sessionId,
@@ -608,6 +742,11 @@ export class OrdersService {
       if (!initial) throw new NotFoundException('El pedido no existe.');
       await lockCheckRow(tx, initial.checkId);
       const item = await this.reloadItem(tx, id);
+      if (item.checkId !== initial.checkId) {
+        throw new ConflictException(
+          'El pedido cambió de cuenta mientras se procesaba. Intenta nuevamente.',
+        );
+      }
       if (item.session.closedAt) {
         throw new ConflictException('La mesa ya fue cerrada.');
       }
@@ -655,7 +794,7 @@ export class OrdersService {
         reason: CUSTOMER_CANCEL_REASON,
         productId: item.productId,
         productName: item.product.name,
-        quantity: item.quantity,
+        quantity: Number(item.quantity),
         checkId: item.checkId,
         previousStatus: item.status,
         newStatus: 'ANULADO',
@@ -663,21 +802,22 @@ export class OrdersService {
         guestId: guest.id,
         guestAlias: guest.alias,
       });
-      return this.reloadItem(tx, id);
+      const cancelled = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_CANCELLED, cancelled, {
+        userId: null,
+        userName: guest.alias,
+        reason: CUSTOMER_CANCEL_REASON,
+        createdBy: 'guest',
+        guestAlias: guest.alias,
+      });
+      return cancelled;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_CANCELLED, cancelled, {
-      userId: null,
-      userName: guest.alias,
-      reason: CUSTOMER_CANCEL_REASON,
-      createdBy: 'guest',
-      guestAlias: guest.alias,
-    });
     return this.toGuestOrderItem(cancelled, cancelWindowMinutes, Date.now());
   }
 
-  /**
-   * Confirma un pedido QR que nació `POR_CONFIRMAR`: lo pasa a `PENDIENTE`
+/**
+ * Confirma un pedido QR que nació `POR_CONFIRMAR`: lo pasa a `PENDIENTE`
    * (atómico) y recién entonces emite `order.item.created` para notificar.
    */
   async confirm(
@@ -708,27 +848,28 @@ export class OrdersService {
         this.buildActivity(item, 'order.item.confirmed', actor, meta, {
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          quantity: Number(item.quantity),
           checkId: item.checkId,
           previousStatus: 'POR_CONFIRMAR',
           newStatus: 'PENDIENTE',
         }),
         tx,
       );
-      return this.reloadItem(tx, id);
+      const confirmed = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_CONFIRMED, confirmed, {
+        userId: actor.id,
+        userName: actor.name,
+      });
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_CREATED, confirmed, {
+        userId: actor.id,
+        userName: actor.name,
+        notes: confirmed.notes,
+        createdBy: confirmed.createdByGuestId ? 'guest' : 'staff',
+        guestAlias: confirmed.createdByGuest?.alias ?? null,
+      });
+      return confirmed;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_CONFIRMED, confirmed, {
-      userId: actor.id,
-      userName: actor.name,
-    });
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_CREATED, confirmed, {
-      userId: actor.id,
-      userName: actor.name,
-      notes: confirmed.notes,
-      createdBy: confirmed.createdByGuestId ? 'guest' : 'staff',
-      guestAlias: confirmed.createdByGuest?.alias ?? null,
-    });
     return toOrderItemResponse(confirmed);
   }
 
@@ -759,7 +900,7 @@ export class OrdersService {
         },
       });
       const available = level?.quantity ?? new Prisma.Decimal(0);
-      const needed = new Prisma.Decimal(item.quantity);
+      const needed = item.baseQuantity;
       if (available.lessThan(needed)) {
         throw new ConflictException(
           `No hay stock suficiente para "${item.product.name}" (disponible: ${formatQuantity(available)}).`,
@@ -804,7 +945,10 @@ export class OrdersService {
         this.buildActivity(item, 'order.item.accepted', actor, meta, {
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          presentationId: item.presentationId,
+          presentationName: item.presentationName,
+          baseQuantity: formatQuantity(item.baseQuantity),
+          quantity: Number(item.quantity),
           checkId: item.checkId,
           previousStatus: 'PENDIENTE',
           newStatus: 'ACEPTADO',
@@ -814,13 +958,14 @@ export class OrdersService {
         tx,
       );
 
-      return this.reloadItem(tx, id);
+      const accepted = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_ACCEPTED, accepted, {
+        userId: actor.id,
+        userName: actor.name,
+      });
+      return accepted;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_ACCEPTED, accepted, {
-      userId: actor.id,
-      userName: actor.name,
-    });
     return toOrderItemResponse(accepted);
   }
 
@@ -868,7 +1013,7 @@ export class OrdersService {
         this.buildActivity(item, 'order.item.released', actor, meta, {
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          quantity: Number(item.quantity),
           checkId: item.checkId,
           previousStatus: 'ACEPTADO',
           newStatus: 'PENDIENTE',
@@ -879,13 +1024,14 @@ export class OrdersService {
         tx,
       );
 
-      return this.reloadItem(tx, id);
+      const released = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_RELEASED, released, {
+        userId: actor.id,
+        userName: actor.name,
+      });
+      return released;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_RELEASED, released, {
-      userId: actor.id,
-      userName: actor.name,
-    });
     return toOrderItemResponse(released);
   }
 
@@ -926,7 +1072,7 @@ export class OrdersService {
         this.buildActivity(item, 'order.item.reassigned', actor, meta, {
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          quantity: Number(item.quantity),
           checkId: item.checkId,
           previousAcceptedById: item.acceptedById,
           previousAcceptedByName: item.acceptedBy?.name ?? null,
@@ -936,13 +1082,14 @@ export class OrdersService {
         tx,
       );
 
-      return this.reloadItem(tx, id);
+      const reassigned = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_REASSIGNED, reassigned, {
+        userId: actor.id,
+        userName: actor.name,
+      });
+      return reassigned;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_REASSIGNED, reassigned, {
-      userId: actor.id,
-      userName: actor.name,
-    });
     return toOrderItemResponse(reassigned);
   }
 
@@ -982,7 +1129,7 @@ export class OrdersService {
         this.buildActivity(item, 'order.item.preparing', actor, meta, {
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          quantity: Number(item.quantity),
           checkId: item.checkId,
           previousStatus: 'ACEPTADO',
           newStatus: 'EN_PREPARACION',
@@ -990,13 +1137,14 @@ export class OrdersService {
         tx,
       );
 
-      return this.reloadItem(tx, id);
+      const prepared = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_PREPARING, prepared, {
+        userId: actor.id,
+        userName: actor.name,
+      });
+      return prepared;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_PREPARING, prepared, {
-      userId: actor.id,
-      userName: actor.name,
-    });
     return toOrderItemResponse(prepared);
   }
 
@@ -1038,7 +1186,7 @@ export class OrdersService {
         this.buildActivity(item, 'order.item.ready', actor, meta, {
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          quantity: Number(item.quantity),
           checkId: item.checkId,
           previousStatus: 'EN_PREPARACION',
           newStatus: 'LISTO',
@@ -1046,13 +1194,14 @@ export class OrdersService {
         tx,
       );
 
-      return this.reloadItem(tx, id);
+      const ready = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_READY, ready, {
+        userId: actor.id,
+        userName: actor.name,
+      });
+      return ready;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_READY, ready, {
-      userId: actor.id,
-      userName: actor.name,
-    });
     return toOrderItemResponse(ready);
   }
 
@@ -1105,7 +1254,7 @@ export class OrdersService {
         this.buildActivity(item, 'order.item.delivered', actor, meta, {
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          quantity: Number(item.quantity),
           checkId: item.checkId,
           previousStatus: item.status,
           newStatus: 'ENTREGADO',
@@ -1115,13 +1264,14 @@ export class OrdersService {
         tx,
       );
 
-      return this.reloadItem(tx, id);
+      const delivered = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_DELIVERED, delivered, {
+        userId: actor.id,
+        userName: actor.name,
+      });
+      return delivered;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_DELIVERED, delivered, {
-      userId: actor.id,
-      userName: actor.name,
-    });
     return toOrderItemResponse(delivered);
   }
 
@@ -1158,7 +1308,7 @@ export class OrdersService {
           reason: input.reason,
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          quantity: Number(item.quantity),
           checkId: item.checkId,
           previousStatus: 'ENTREGADO',
           newStatus: previousStatus,
@@ -1168,14 +1318,15 @@ export class OrdersService {
         tx,
       );
 
-      return this.reloadItem(tx, id);
+      const reverted = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_DELIVERY_REVERTED, reverted, {
+        userId: actor.id,
+        userName: actor.name,
+        reason: input.reason,
+      });
+      return reverted;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_DELIVERY_REVERTED, reverted, {
-      userId: actor.id,
-      userName: actor.name,
-      reason: input.reason,
-    });
     return toOrderItemResponse(reverted);
   }
 
@@ -1244,7 +1395,7 @@ export class OrdersService {
           reason: input.reason,
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          quantity: Number(item.quantity),
           checkId: item.checkId,
           previousStatus: item.status,
           newStatus: 'ANULADO',
@@ -1253,14 +1404,15 @@ export class OrdersService {
         tx,
       );
 
-      return this.reloadItem(tx, id);
+      const cancelled = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_CANCELLED, cancelled, {
+        userId: actor.id,
+        userName: actor.name,
+        reason: input.reason,
+      });
+      return cancelled;
     });
 
-    this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_CANCELLED, cancelled, {
-      userId: actor.id,
-      userName: actor.name,
-      reason: input.reason,
-    });
     return toOrderItemResponse(cancelled);
   }
 
@@ -1364,7 +1516,7 @@ export class OrdersService {
               ttlMinutes,
               productId: item.productId,
               productName: item.product.name,
-              quantity: item.quantity,
+              quantity: Number(item.quantity),
               checkId: item.checkId,
               previousStatus: item.status,
               newStatus: 'ANULADO',
@@ -1374,16 +1526,17 @@ export class OrdersService {
           },
           tx,
         );
-        return this.reloadItem(tx, item.id);
-      });
-
-      if (expired) {
-        expiredCount += 1;
-        this.emitOrderEvent(DOMAIN_EVENTS.ORDER_ITEM_CANCELLED, expired, {
+        const expiredItem = await this.reloadItem(tx, item.id);
+        await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_CANCELLED, expiredItem, {
           userId: null,
           userName: 'Sistema (vencimiento automático)',
           reason: EXPIRED_PENDING_REASON,
         });
+        return expiredItem;
+      });
+
+      if (expired) {
+        expiredCount += 1;
       }
     }
     return expiredCount;
@@ -1487,7 +1640,7 @@ export class OrdersService {
       },
     });
     const current = level?.quantity ?? new Prisma.Decimal(0);
-    const quantity = new Prisma.Decimal(item.quantity);
+    const quantity = item.baseQuantity;
     const next = current.plus(quantity);
     await tx.stockLevel.upsert({
       where: {
@@ -1538,7 +1691,7 @@ export class OrdersService {
           ...metadata,
           productId: item.productId,
           productName: item.product.name,
-          quantity: item.quantity,
+          quantity: Number(item.quantity),
           checkId: item.checkId,
         },
         ip: meta.ip,
@@ -1562,7 +1715,8 @@ export class OrdersService {
       id: item.id,
       productId: item.productId,
       productName: item.product.name,
-      quantity: item.quantity,
+      presentationName: item.presentationName,
+      quantity: Number(item.quantity),
       unitPrice: formatMoney(item.unitPrice),
       lineTotal: formatMoney(item.lineTotal),
       notes: item.notes,
@@ -1601,11 +1755,12 @@ export class OrdersService {
     };
   }
 
-  private emitOrderEvent(
+  private async emitOrderEvent(
+    tx: Prisma.TransactionClient,
     action: string,
     item: OrderItemWithRelations,
     extra: Partial<OrderItemEvent> = {},
-  ): void {
+  ): Promise<void> {
     const payload: OrderItemEvent = {
       branchId: item.session.branchId,
       orderItemId: item.id,
@@ -1615,12 +1770,13 @@ export class OrdersService {
       checkId: item.checkId,
       productId: item.productId,
       productName: item.product.name,
-      quantity: item.quantity,
+      presentationName: item.presentationName,
+      quantity: Number(item.quantity),
       area: item.product.area,
       status: item.status,
       occurredAt: new Date().toISOString(),
       ...extra,
     };
-    this.events.emit(action, payload);
+    await this.outbox.enqueueInTx(tx, action, payload);
   }
 }

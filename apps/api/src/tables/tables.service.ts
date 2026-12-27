@@ -7,7 +7,6 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import QRCode from 'qrcode';
 import {
   CUSTOMER_TABLE_PATH,
@@ -40,6 +39,7 @@ import {
   type SessionResponse,
   type SessionWithRelations,
 } from './table.types';
+import { OutboxService } from '../common/outbox/outbox.service';
 
 const tableInclude = {
   assignedWaiter: { select: { id: true, name: true } },
@@ -89,7 +89,10 @@ export interface ActiveSessionSummary {
 export interface OpenRequestItemSummary {
   productId: number;
   name: string;
+  presentationId: number | null;
+  presentationName: string | null;
   quantity: number;
+  saleChannel: string;
   notes: string | null;
   lineTotal: string;
 }
@@ -129,13 +132,18 @@ function parseOpenRequestItems(value: Prisma.JsonValue): OpenRequestItemSummary[
     const record = raw as Record<string, unknown>;
     const productId = Number(record.productId);
     const quantity = Number(record.quantity);
-    if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(quantity) || quantity <= 0) {
+    if (!Number.isInteger(productId) || productId <= 0 || !Number.isFinite(quantity) || quantity <= 0) {
       continue;
     }
+    const rawPresentationId = Number(record.presentationId);
     items.push({
       productId,
       name: typeof record.name === 'string' ? record.name : `Producto #${productId}`,
+      presentationId:
+        Number.isInteger(rawPresentationId) && rawPresentationId > 0 ? rawPresentationId : null,
+      presentationName: typeof record.presentationName === 'string' ? record.presentationName : null,
       quantity,
+      saleChannel: typeof record.saleChannel === 'string' ? record.saleChannel : 'LOCAL',
       notes: typeof record.notes === 'string' ? record.notes : null,
       lineTotal: typeof record.lineTotal === 'string' ? record.lineTotal : '0.00',
     });
@@ -240,7 +248,7 @@ export class TablesService {
     private readonly prisma: PrismaService,
     private readonly activity: ActivityService,
     private readonly config: ConfigService,
-    private readonly events: EventEmitter2,
+    private readonly outbox: OutboxService,
   ) {}
 
   // ------------------------------------------------------------------
@@ -249,7 +257,7 @@ export class TablesService {
 
   async list(actor: AuthUser): Promise<TableResponse[]> {
     const tables = await this.prisma.table.findMany({
-      where: { branchId: actor.branchId },
+      where: { branchId: actor.branchId, isVirtual: false },
       include: tableInclude,
       orderBy: [{ number: 'asc' }, { id: 'asc' }],
     });
@@ -258,7 +266,7 @@ export class TablesService {
 
   async getById(actor: AuthUser, id: number): Promise<TableResponse> {
     const table = await this.prisma.table.findFirst({
-      where: { id, branchId: actor.branchId },
+      where: { id, branchId: actor.branchId, isVirtual: false },
       include: tableInclude,
     });
     if (!table) throw new NotFoundException('La mesa no existe.');
@@ -630,19 +638,19 @@ export class TablesService {
       );
 
       const fresh = await this.findSession(tx, actor.branchId, session.id);
+      const payload: TableSessionEvent = {
+        branchId: actor.branchId,
+        sessionId: fresh.id,
+        tableId: fresh.tableId,
+        tableNumber: table.number,
+        accountMode: fresh.accountMode,
+        openedById: actor.id,
+        occurredAt: new Date().toISOString(),
+      };
+      await this.outbox.enqueueInTx(tx, DOMAIN_EVENTS.TABLE_SESSION_OPENED, payload);
       return { session: fresh, tableNumber: table.number };
     });
 
-    const payload: TableSessionEvent = {
-      branchId: actor.branchId,
-      sessionId: result.session.id,
-      tableId: result.session.tableId,
-      tableNumber: result.tableNumber,
-      accountMode: result.session.accountMode,
-      openedById: actor.id,
-      occurredAt: new Date().toISOString(),
-    };
-    this.events.emit(DOMAIN_EVENTS.TABLE_SESSION_OPENED, payload);
     return toSessionResponse(result.session);
   }
 
@@ -752,19 +760,19 @@ export class TablesService {
         tx,
       );
       const fresh = await this.findSession(tx, actor.branchId, session.id);
+      const payload: TableSessionEvent = {
+        branchId: actor.branchId,
+        sessionId: fresh.id,
+        tableId: fresh.tableId,
+        tableNumber: table.number,
+        accountMode: fresh.accountMode,
+        openedById: actor.id,
+        occurredAt: new Date().toISOString(),
+      };
+      await this.outbox.enqueueInTx(tx, DOMAIN_EVENTS.TABLE_SESSION_OPENED, payload);
       return { session: fresh, tableNumber: table.number };
     });
 
-    const payload: TableSessionEvent = {
-      branchId: actor.branchId,
-      sessionId: result.session.id,
-      tableId: result.session.tableId,
-      tableNumber: result.tableNumber,
-      accountMode: result.session.accountMode,
-      openedById: actor.id,
-      occurredAt: new Date().toISOString(),
-    };
-    this.events.emit(DOMAIN_EVENTS.TABLE_SESSION_OPENED, payload);
     return toSessionResponse(result.session);
   }
 
@@ -775,6 +783,8 @@ export class TablesService {
     meta: RequestMeta,
   ): Promise<{ success: true; id: number }> {
     await this.prisma.$transaction(async (tx) => {
+      const locked = await lockTableRow(tx, tableId);
+      if (!locked) throw new NotFoundException('La mesa no existe.');
       const table = await tx.table.findFirst({
         where: { id: tableId, branchId: actor.branchId },
         select: { id: true, number: true },
@@ -959,6 +969,15 @@ export class TablesService {
       );
 
       const fresh = await this.findSession(tx, actor.branchId, id);
+      const payload: TableSessionEvent = {
+        branchId: actor.branchId,
+        sessionId: fresh.id,
+        tableId: session.tableId,
+        tableNumber: session.table.number,
+        closedById: actor.id,
+        occurredAt: new Date().toISOString(),
+      };
+      await this.outbox.enqueueInTx(tx, DOMAIN_EVENTS.TABLE_SESSION_CLOSED, payload);
       return {
         session: fresh,
         tableNumber: session.table.number,
@@ -966,15 +985,6 @@ export class TablesService {
       };
     });
 
-    const payload: TableSessionEvent = {
-      branchId: actor.branchId,
-      sessionId: result.session.id,
-      tableId: result.tableId,
-      tableNumber: result.tableNumber,
-      closedById: actor.id,
-      occurredAt: new Date().toISOString(),
-    };
-    this.events.emit(DOMAIN_EVENTS.TABLE_SESSION_CLOSED, payload);
     return toSessionResponse(result.session);
   }
 

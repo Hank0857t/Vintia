@@ -1,9 +1,27 @@
 import { Moon, Sun } from './icons';
 import { useThemeStore } from '../lib/theme';
 
-export function ThemeToggle(): React.JSX.Element {
+export function ThemeToggle({ compact = false }: { compact?: boolean }): React.JSX.Element {
   const theme = useThemeStore((state) => state.theme);
   const setTheme = useThemeStore((state) => state.setTheme);
+  if (compact) {
+    const nextTheme = theme === 'light' ? 'dark' : 'light';
+    return (
+      <button
+        type="button"
+        aria-label={nextTheme === 'dark' ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro'}
+        title={nextTheme === 'dark' ? 'Tema oscuro' : 'Tema claro'}
+        onClick={() => setTheme(nextTheme)}
+        className="press flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-muted transition-colors hover:text-ink"
+      >
+        {theme === 'light' ? (
+          <Moon className="h-4 w-4" aria-hidden="true" />
+        ) : (
+          <Sun className="h-4 w-4" aria-hidden="true" />
+        )}
+      </button>
+    );
+  }
   return (
     <div
       role="group"

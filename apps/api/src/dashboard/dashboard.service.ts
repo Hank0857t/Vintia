@@ -237,7 +237,11 @@ export class DashboardService {
     `);
     const lowStockCount = lowStockRows[0]?.count ?? 0;
     const openTables = await this.prisma.table.count({
-      where: { branchId, status: { in: ['OCUPADA', 'POR_COBRAR'] } },
+      where: {
+        branchId,
+        isVirtual: false,
+        status: { in: ['OCUPADA', 'POR_COBRAR'] },
+      },
     });
 
     const salesTotal = roundMoney(dec(delivered.salesTotal));
@@ -276,11 +280,11 @@ export class DashboardService {
 
     if (query.groupBy === 'table') {
       const rows = await this.prisma.$queryRaw<
-        Array<{ tableId: number; tableNumber: string; total: string; items: number }>
+        Array<{ tableId: number; label: string; total: string; items: number }>
       >(Prisma.sql`
         SELECT
           s."tableId" AS "tableId",
-          t.number AS "tableNumber",
+          CASE WHEN t."isVirtual" THEN 'Mostrador' ELSE 'Mesa ' || t.number END AS label,
           COALESCE(SUM(oi."lineTotal"), 0)::text AS total,
           COUNT(*)::int AS items
         FROM "OrderItem" oi
@@ -290,7 +294,7 @@ export class DashboardService {
           AND oi.status = 'ENTREGADO'
           AND oi."deliveredAt" >= ${start}::timestamp
           AND oi."deliveredAt" < ${end}::timestamp
-        GROUP BY s."tableId", t.number
+        GROUP BY s."tableId", t."isVirtual", t.number
         ORDER BY SUM(oi."lineTotal") DESC, t.number ASC
       `);
       return {
@@ -300,7 +304,7 @@ export class DashboardService {
         groupBy: query.groupBy,
         series: rows.map((row) => ({
           bucket: `table:${row.tableId}`,
-          label: `Mesa ${row.tableNumber}`,
+          label: row.label,
           total: formatMoney(dec(row.total)),
           items: row.items,
         })),
@@ -351,12 +355,12 @@ export class DashboardService {
     const start = toPgTimestamp(range.startUtc);
     const end = toPgTimestamp(range.endUtc);
     const rows = await this.prisma.$queryRaw<
-      Array<{ productId: number; name: string; quantity: number; revenue: string; lines: number }>
+      Array<{ productId: number; name: string; quantity: string; revenue: string; lines: number }>
     >(Prisma.sql`
       SELECT
         oi."productId" AS "productId",
         p.name AS name,
-        COALESCE(SUM(oi.quantity), 0)::int AS quantity,
+        COALESCE(SUM(oi."baseQuantity"), 0)::text AS quantity,
         COALESCE(SUM(oi."lineTotal"), 0)::text AS revenue,
         COUNT(*)::int AS lines
       FROM "OrderItem" oi
@@ -367,7 +371,7 @@ export class DashboardService {
         AND oi."deliveredAt" >= ${start}::timestamp
         AND oi."deliveredAt" < ${end}::timestamp
       GROUP BY oi."productId", p.name
-      ORDER BY SUM(oi."lineTotal") DESC, SUM(oi.quantity) DESC, p.name ASC
+      ORDER BY SUM(oi."lineTotal") DESC, SUM(oi."baseQuantity") DESC, p.name ASC
       LIMIT ${query.limit}
     `);
     return {
@@ -377,7 +381,7 @@ export class DashboardService {
       items: rows.map((row) => ({
         productId: row.productId,
         name: row.name,
-        quantity: row.quantity,
+        quantity: Number(formatQuantity(dec(row.quantity))),
         revenue: formatMoney(dec(row.revenue)),
         lines: row.lines,
       })),
@@ -461,6 +465,19 @@ export class DashboardService {
         GROUP BY p.method
       `,
     );
+    const refundRows = await this.prisma.$queryRaw<
+      Array<{ method: PaymentMethod; total: string }>
+    >(
+      Prisma.sql`
+        SELECT p.method::text AS method, COALESCE(SUM(pr.amount), 0)::text AS total
+        FROM "PaymentRefund" pr
+        JOIN "Payment" p ON p.id = pr."paymentId"
+        WHERE pr."branchId" = ${branch.id}
+          AND pr."createdAt" >= ${start}::timestamp
+          AND pr."createdAt" < ${end}::timestamp
+        GROUP BY p.method
+      `,
+    );
     const byPaymentMethod: Record<PaymentMethod, string> = {
       EFECTIVO: '0.00',
       TARJETA: '0.00',
@@ -469,7 +486,9 @@ export class DashboardService {
     };
     for (const method of PAYMENT_METHODS) {
       const row = paymentRows.find((item) => item.method === method);
-      byPaymentMethod[method] = formatMoney(dec(row?.total ?? '0'));
+      const refundRow = refundRows.find((item) => item.method === method);
+      const net = roundMoney(dec(row?.total ?? '0').minus(dec(refundRow?.total ?? '0')));
+      byPaymentMethod[method] = formatMoney(net);
     }
 
     const totalIncome = sumMoney(rows.map((row) => dec(row.income)));
@@ -506,12 +525,13 @@ export class DashboardService {
         sl."productId" AS "productId",
         p.name AS name,
         p.sku AS sku,
-        p.unit AS unit,
+        u.abbreviation AS unit,
         c.name AS "categoryName",
         sl.quantity::text AS quantity,
         sl."minStock"::text AS "minStock"
       FROM "StockLevel" sl
       JOIN "Product" p ON p.id = sl."productId"
+      JOIN "Unit" u ON u.id = p."unitId"
       JOIN "Category" c ON c.id = p."categoryId"
       WHERE sl."branchId" = ${branch.id}
         AND p."isActive" = true

@@ -1,6 +1,12 @@
 import { Minus, Plus, Send, Trash2, X } from './icons';
-import { useGuestStore } from '../lib/store';
-import { Button, Textarea, centsToMoney, toCents } from './ui';
+import { cartItemKey, useGuestStore } from '../lib/store';
+import { Button, QuantityInput, Textarea, centsToMoney, toCents } from './ui';
+import { formatQty } from '../lib/quantity';
+import {
+  cartLineVolumePercent,
+  formatPercent,
+  volumeLineCents,
+} from '../lib/volume';
 
 export function CartSheet({
   open,
@@ -29,7 +35,16 @@ export function CartSheet({
   const setQuantity = useGuestStore((state) => state.setQuantity);
   const setNotes = useGuestStore((state) => state.setNotes);
   const removeItem = useGuestStore((state) => state.removeItem);
-  const totalCents = cart.reduce((sum, item) => sum + toCents(item.salePrice) * item.quantity, 0);
+  const totalCents = cart.reduce(
+    (sum, item) =>
+      sum +
+      volumeLineCents(
+        item.salePrice,
+        item.quantity,
+        cartLineVolumePercent(item),
+      ).total,
+    0,
+  );
   const count = cart.reduce((sum, item) => sum + item.quantity, 0);
 
   return (
@@ -62,7 +77,7 @@ export function CartSheet({
           <div>
             <h2 className="font-display text-[1.5rem] leading-none tracking-tight">Tu pedido</h2>
             <p className="mt-1 text-xs text-muted">
-              {count} producto{count === 1 ? '' : 's'}
+              {formatQty(count)} producto{Math.abs(count - 1) < 0.0001 ? '' : 's'}
             </p>
           </div>
           <button
@@ -82,9 +97,12 @@ export function CartSheet({
               <p className="mt-1 text-sm text-muted">Agrega algo de la carta para empezar.</p>
             </div>
           ) : (
-            cart.map((item) => (
+            cart.map((item) => {
+              const volumePercent = cartLineVolumePercent(item);
+              const lineCents = volumeLineCents(item.salePrice, item.quantity, volumePercent);
+              return (
               <div
-                key={item.productId}
+                key={cartItemKey(item)}
                 className="animate-rise space-y-3 rounded-2xl border border-line bg-canvas/70 p-3.5"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -92,15 +110,41 @@ export function CartSheet({
                     <p className="font-display text-[1.05rem] font-medium leading-snug">
                       {item.name}
                     </p>
+                    {item.presentationName ? (
+                      <p className="mt-0.5 text-[11px] font-semibold text-[var(--brand)]">
+                        {item.presentationName}
+                      </p>
+                    ) : null}
+                    {item.saleChannel === 'PARA_LLEVAR' ? (
+                      <span className="mt-1 inline-flex rounded-full border border-line bg-panel px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-muted">
+                        Para llevar
+                      </span>
+                    ) : null}
                     <p className="font-mono mt-0.5 text-[11px] text-muted">
                       {centsToMoney(toCents(item.salePrice))} c/u
                     </p>
+                    {volumePercent > 0 ? (
+                      <p className="mt-0.5 text-[10.5px] font-semibold text-accent">
+                        Descuento por volumen -{formatPercent(volumePercent)}
+                      </p>
+                    ) : item.volumeMinQuantity && item.volumePercent ? (
+                      <p className="mt-0.5 text-[10.5px] text-muted">
+                        Desde {formatQty(item.volumeMinQuantity)}: -
+                        {formatPercent(item.volumePercent)}
+                      </p>
+                    ) : null}
                   </div>
                   <button
                     type="button"
                     aria-label={`Quitar ${item.name}`}
                     className="press flex h-11 w-11 items-center justify-center rounded-xl text-muted hover:bg-panel hover:text-[var(--color-danger)]"
-                    onClick={() => removeItem(item.productId)}
+                    onClick={() =>
+                      removeItem(
+                        item.productId,
+                        item.presentationId ?? null,
+                        item.saleChannel ?? 'LOCAL',
+                      )
+                    }
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -111,27 +155,55 @@ export function CartSheet({
                       type="button"
                       aria-label={`Quitar una unidad de ${item.name}`}
                       className="press flex h-11 w-10 items-center justify-center rounded-xl text-ink hover:bg-panel"
-                      onClick={() => setQuantity(item.productId, item.quantity - 1)}
+                      onClick={() =>
+                        setQuantity(
+                          item.productId,
+                          item.presentationId ?? null,
+                          item.saleChannel ?? 'LOCAL',
+                          item.quantity - 1,
+                        )
+                      }
                     >
                       <Minus className="h-4 w-4" />
                     </button>
-                    <span
-                      key={item.quantity}
-                      className="font-mono animate-pop min-w-6 text-center text-sm font-semibold"
-                    >
-                      {item.quantity}
-                    </span>
+                    <QuantityInput
+                      aria-label={`Cantidad de ${item.name}`}
+                      value={item.quantity}
+                      className="font-mono h-10 w-14 min-w-0 rounded-xl border-0 bg-transparent px-0 py-0 text-center text-sm font-semibold"
+                      onChange={(next) =>
+                        setQuantity(
+                          item.productId,
+                          item.presentationId ?? null,
+                          item.saleChannel ?? 'LOCAL',
+                          next,
+                        )
+                      }
+                    />
                     <button
                       type="button"
                       aria-label={`Agregar una unidad de ${item.name}`}
                       className="press flex h-11 w-10 items-center justify-center rounded-xl text-ink hover:bg-panel"
-                      onClick={() => setQuantity(item.productId, item.quantity + 1)}
+                      onClick={() =>
+                        setQuantity(
+                          item.productId,
+                          item.presentationId ?? null,
+                          item.saleChannel ?? 'LOCAL',
+                          item.quantity + 1,
+                        )
+                      }
                     >
                       <Plus className="h-4 w-4" />
                     </button>
                   </div>
-                  <span className="font-mono text-sm font-semibold">
-                    {centsToMoney(toCents(item.salePrice) * item.quantity)}
+                  <span className="text-right">
+                    {lineCents.discount > 0 ? (
+                      <span className="font-mono block text-[11px] text-muted line-through">
+                        {centsToMoney(lineCents.gross)}
+                      </span>
+                    ) : null}
+                    <span className="font-mono text-sm font-semibold">
+                      {centsToMoney(lineCents.total)}
+                    </span>
                   </span>
                 </div>
                 <Textarea
@@ -140,10 +212,18 @@ export function CartSheet({
                   value={item.notes}
                   maxLength={300}
                   rows={2}
-                  onChange={(event) => setNotes(item.productId, event.target.value)}
+                  onChange={(event) =>
+                    setNotes(
+                      item.productId,
+                      item.presentationId ?? null,
+                      item.saleChannel ?? 'LOCAL',
+                      event.target.value,
+                    )
+                  }
                 />
               </div>
-            ))
+              );
+            })
           )}
 
           {cart.length > 0 ? (

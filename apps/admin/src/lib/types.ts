@@ -2,16 +2,22 @@ import type {
   AccountMode,
   AreaRef,
   AttendanceStatus,
+  BillingDocumentStatus,
+  BillingDocumentType,
   CashMovementType,
   ClockMethod,
   CashRegisterStatus,
   CheckStatus,
+  CustomerDebtStatus,
+  CustomerDebtUrgency,
+  DocumentType,
   InventoryMovementType,
   OrderItemStatus,
   PaymentMethod,
   PermissionKey,
   PurchaseStatus,
   TableStatus,
+  TaxAffectation,
   WorkAreaRef,
 } from '@vintia/shared';
 
@@ -26,6 +32,7 @@ export interface MeResponse {
   id: number;
   email: string;
   name: string;
+  avatarUrl: string | null;
   roleId: number;
   role: { id: number; name: string; isSystem: boolean };
   workArea: WorkAreaRef | null;
@@ -39,8 +46,11 @@ export interface MeResponse {
     logoUrl: string | null;
     primaryColor: string;
     taxRate: string;
+    defaultTaxAffectation: TaxAffectation;
     activeClockMethods: ClockMethod[];
     autoGuidesEnabled: boolean;
+    ticketPaperWidth: number;
+    autoPrintTicket: boolean;
   };
 }
 
@@ -53,6 +63,7 @@ export interface LocalSettingsResponse {
   logoUrl: string | null;
   primaryColor: string;
   taxRate: string;
+  defaultTaxAffectation: TaxAffectation;
   currency: string;
   requireOrderConfirmation: boolean;
   customerCancelWindowMinutes: number;
@@ -63,7 +74,106 @@ export interface LocalSettingsResponse {
   blockQrOrdersWithoutStaff: boolean;
   autoGuidesEnabled: boolean;
   attendanceQrRotationSeconds: number;
+  debtReminderDaysBefore: number;
+  debtOverdueGraceDays: number;
+  blockNewDebtsWhenOverdue: boolean;
+  ticketPaperWidth: number;
+  autoPrintTicket: boolean;
   updatedAt: string;
+}
+
+export interface BillingDocumentSummary {
+  id: number;
+  documentType: BillingDocumentType;
+  serie: string;
+  number: number;
+  fullNumber: string;
+  status: BillingDocumentStatus;
+  total: string;
+  cdrCode: string | null;
+  cdrDescription: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface BillingDocumentItemResponse {
+  id: number;
+  orderItemId: number | null;
+  description: string;
+  unit: string;
+  quantity: number;
+  unitPrice: string;
+  taxAffectation: string;
+  taxRate: string;
+  priceIncludesIgv: boolean;
+  taxableBase: string;
+  igvAmount: string;
+  lineTotal: string;
+}
+
+export interface BillingDocumentResponse extends BillingDocumentSummary {
+  branchId: number;
+  checkId: number | null;
+  issueDate: string;
+  currency: string;
+  customerId: number | null;
+  customerDocumentType: DocumentType | null;
+  customerDocumentNumber: string | null;
+  customerName: string;
+  customerAddress: string | null;
+  customerEmail: string | null;
+  issuerName: string | null;
+  issuerTradeName: string | null;
+  issuerTaxId: string | null;
+  issuerAddress: string | null;
+  taxableBase: string;
+  exemptAmount: string;
+  igvAmount: string;
+  acceptedAt: string | null;
+  retryCount: number;
+  xmlUrl: string | null;
+  pdfUrl: string | null;
+  items: BillingDocumentItemResponse[];
+}
+
+export interface BillingDocumentListResponse {
+  items: BillingDocumentSummary[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface BillingSaleRow {
+  checkId: number;
+  sessionId: number;
+  label: string | null;
+  table: { id: number; number: string; name: string | null; isVirtual: boolean };
+  saleDate: string | null;
+  collectedAt: string;
+  total: string;
+  items: Array<{
+    id: number;
+    productId: number;
+    productName: string;
+    presentationName: string | null;
+    quantity: number;
+    lineTotal: string;
+  }>;
+  payments: Array<{ id: number; method: PaymentMethod; amount: string; createdAt: string }>;
+  customer: { id: number; documentType: DocumentType; documentNumber: string; name: string } | null;
+  billingDocument: BillingDocumentSummary | null;
+  billingStatus: 'con_comprobante' | 'sin_comprobante';
+}
+
+export interface BillingSalesResponse {
+  items: BillingSaleRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface EmitBillingResponse {
+  documents: BillingDocumentSummary[];
 }
 
 export interface RoleResponse {
@@ -88,6 +198,16 @@ export interface AreaResponse {
   updatedAt: string;
 }
 
+export interface UnitResponse {
+  id: number;
+  name: string;
+  abbreviation: string;
+  isActive: boolean;
+  productCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WorkAreaResponse {
   id: number;
   name: string;
@@ -102,6 +222,7 @@ export interface UserResponse {
   id: number;
   email: string;
   name: string;
+  avatarUrl: string | null;
   roleId: number;
   role: { id: number; name: string; isSystem: boolean };
   workArea: WorkAreaRef | null;
@@ -245,6 +366,20 @@ export interface SupplierResponse {
   updatedAt: string;
 }
 
+export interface ProductPresentationResponse {
+  id: number;
+  productId: number;
+  name: string;
+  factor: string;
+  salePrice: string;
+  takeawayPrice: string;
+  volumeDiscountMinQuantity: string | null;
+  volumeDiscountPercent: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ProductResponse {
   id: number;
   categoryId: number;
@@ -255,12 +390,19 @@ export interface ProductResponse {
   sku: string | null;
   barcode: string | null;
   description: string | null;
+  imageUrl: string | null;
+  taxAffectation: TaxAffectation;
   area: AreaRef;
   salePrice: string;
+  takeawayPrice: string;
+  volumeDiscountMinQuantity: string | null;
+  volumeDiscountPercent: string | null;
   priceIncludesIgv: boolean;
   taxRate: string;
   cost: string;
+  unitId: number;
   unit: string;
+  presentations: ProductPresentationResponse[];
   isActive: boolean;
   stock: { quantity: string; minStock: string; lowStock: boolean; updatedAt: string | null };
   createdAt: string;
@@ -295,7 +437,11 @@ export interface PurchaseItemResponse {
   id: number;
   productId: number;
   product: { id: number; name: string; sku: string | null; unit: string };
+  presentationId: number | null;
+  presentationName: string | null;
+  factor: string;
   quantity: string;
+  baseQuantity: string;
   unitCost: string;
   subtotal: string;
 }
@@ -417,7 +563,10 @@ export interface OpenRequestSummary {
   items: Array<{
     productId: number;
     name: string;
+    presentationId: number | null;
+    presentationName: string | null;
     quantity: number;
+    saleChannel?: 'LOCAL' | 'PARA_LLEVAR';
     notes: string | null;
     lineTotal: string;
   }>;
@@ -471,6 +620,8 @@ export interface PaymentSummaryResponse {
   id: number;
   method: PaymentMethod;
   amount: string;
+  cashReceived: string | null;
+  changeAmount: string | null;
   reference: string | null;
   createdAt: string;
   createdById: number;
@@ -482,9 +633,26 @@ export interface CheckResponse {
   guestId: number | null;
   guest: { id: number; alias: string } | null;
   customerId: number | null;
+  customer: {
+    id: number;
+    documentType: DocumentType;
+    documentNumber: string;
+    name: string;
+  } | null;
+  customerDebt: {
+    id: number;
+    totalAmount: string;
+    paidAmount: string;
+    balance: string;
+    status: CustomerDebtStatus;
+  } | null;
   label: string | null;
   status: CheckStatus;
   total: string;
+  discountType: 'PERCENT' | 'FIXED' | null;
+  discountValue: string | null;
+  discountAmount: string;
+  discountReason: string | null;
   paidAmount: string;
   remaining: string;
   itemCount: number;
@@ -492,13 +660,14 @@ export interface CheckResponse {
   createdAt: string;
   updatedAt: string;
   closedAt: string | null;
+  billing?: BillingDocumentSummary | null;
 }
 
 export interface OrderItemResponse {
   id: number;
   sessionId: number;
   checkId: number;
-  table: { id: number; number: string; name: string | null };
+  table: { id: number; number: string; name: string | null; isVirtual: boolean };
   product: {
     id: number;
     name: string;
@@ -507,8 +676,20 @@ export interface OrderItemResponse {
     area: AreaRef;
     isActive: boolean;
   };
+  presentationId: number | null;
+  presentationName: string | null;
+  factor: string;
+  baseQuantity: string;
   quantity: number;
   unitPrice: string;
+  saleChannel: 'LOCAL' | 'PARA_LLEVAR';
+  discountType: 'PERCENT' | 'FIXED' | null;
+  discountValue: string | null;
+  discountQuantity: number | null;
+  discountAmount: string;
+  accountDiscountAmount: string;
+  discountReason: string | null;
+  taxAffectation: TaxAffectation;
   taxRate: string;
   priceIncludesIgv: boolean;
   taxableBase: string;
@@ -538,8 +719,154 @@ export interface OrderItemResponse {
   cancelledAt: string | null;
   cancelReason: string | null;
   stockDeductedAt: string | null;
+  splitFromId: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TakeawaySaleItemResponse {
+  id: number;
+  productId: number;
+  productName: string;
+  presentationId: number | null;
+  presentationName: string | null;
+  factor: string;
+  baseQuantity: string;
+  quantity: number;
+  unitPrice: string;
+  discountAmount: string;
+  accountDiscountAmount: string;
+  lineTotal: string;
+  notes: string | null;
+  status: OrderItemStatus;
+}
+
+export interface TakeawaySaleDebtResponse {
+  id: number;
+  totalAmount: string;
+  paidAmount: string;
+  balance: string;
+  status: CustomerDebtStatus;
+}
+
+export interface TakeawaySaleResponse {
+  id: number;
+  checkId: number;
+  sessionId: number;
+  status: 'ABIERTA' | 'PAGADA' | 'ANULADA';
+  total: string;
+  netTotal: string;
+  refundedAmount: string;
+  paymentMethod: PaymentMethod | null;
+  reference: string | null;
+  cashReceived: string | null;
+  changeAmount: string | null;
+  paidAt: string;
+  customer: { id: number; name: string; documentNumber: string } | null;
+  debt: TakeawaySaleDebtResponse | null;
+  billing: BillingDocumentSummary | null;
+  items: TakeawaySaleItemResponse[];
+}
+
+export interface TakeawaySaleListResponse {
+  items: TakeawaySaleResponse[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+
+export interface CustomerResponse {
+  id: number;
+  documentType: DocumentType;
+  documentNumber: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  creditLimit: string | null;
+  isActive: boolean;
+  totalDebt: string;
+  openDebts: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerListResponse {
+  items: CustomerResponse[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface CustomerDebtPaymentResponse {
+  id: number;
+  amount: string;
+  method: PaymentMethod;
+  reference: string | null;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface CustomerDebtItemResponse {
+  id: number;
+  productName: string;
+  presentationName: string | null;
+  quantity: number;
+  lineTotal: string;
+  status: OrderItemStatus;
+}
+
+export interface CustomerDebtResponse {
+  id: number;
+  branchId: number;
+  customer: {
+    id: number;
+    documentType: DocumentType;
+    documentNumber: string;
+    name: string;
+    phone: string | null;
+  };
+  checkId: number;
+  checkLabel: string | null;
+  tableNumber: string;
+  totalAmount: string;
+  paidAmount: string;
+  refundedAmount: string;
+  balance: string;
+  status: CustomerDebtStatus;
+  dueDate: string | null;
+  daysUntilDue: number | null;
+  urgency: CustomerDebtUrgency | null;
+  notes: string | null;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  payments: CustomerDebtPaymentResponse[];
+  items: CustomerDebtItemResponse[];
+}
+
+export interface DocumentLookupResponse {
+  documentType: DocumentType;
+  documentNumber: string;
+  name: string;
+  address: string | null;
+  commercialName: string | null;
+  status: string | null;
+  condition: string | null;
+  cached: boolean;
+}
+
+export interface SplitFiadoResponse {
+  parent: CheckResponse;
+  checks: CheckResponse[];
+}
+
+export interface CustomerDebtListResponse {
+  items: CustomerDebtResponse[];
+  total: number;
+  page: number;
+  pageSize: number;
 }
 
 export interface OrderListResponse {

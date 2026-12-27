@@ -1,16 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import {
-  AlertTriangle,
-  CalendarClock,
-  RefreshCw,
-  SlidersHorizontal,
-  User,
-} from 'lucide-react';
+import { RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PERMISSIONS } from '@vintia/shared';
 import { Combobox } from '../components/Combobox';
-import { DatePicker } from '../components/DatePicker';
+import { DateRangePicker } from '../components/DatePicker';
 import {
   Badge,
   Button,
@@ -114,74 +108,18 @@ export function AdjustmentsPage(): React.JSX.Element {
         }
       />
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-3">
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-accent">
-            <SlidersHorizontal className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Movimientos</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">{total}</p>
-          </div>
-        </Card>
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--color-info)]/10 text-[var(--color-info)]">
-            <SlidersHorizontal className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Ajustes (página)</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
-              {pageAdjustments}
-            </p>
-          </div>
-        </Card>
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--color-danger)]/10 text-[var(--color-danger)]">
-            <AlertTriangle className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Mermas (página)</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
-              {pageMermas}
-            </p>
-          </div>
-        </Card>
-      </div>
-
       <Card className="mb-4">
         <div className="flex flex-wrap items-end gap-3">
           <div>
-            <label
-              htmlFor="adjustments-from"
-              className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
-            >
-              Desde
-            </label>
-            <DatePicker
-              id="adjustments-from"
-              className="w-44"
-              value={from}
-              max={to || undefined}
-              onChange={(event) => {
-                setFrom(event.target.value);
-                setPage(1);
-              }}
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="adjustments-to"
-              className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
-            >
-              Hasta
-            </label>
-            <DatePicker
-              id="adjustments-to"
-              className="w-44"
-              value={to}
-              min={from || undefined}
-              onChange={(event) => {
-                setTo(event.target.value);
+            <p className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
+              Rango de fechas
+            </p>
+            <DateRangePicker
+              from={from}
+              to={to}
+              onChange={(next) => {
+                setFrom(next.from);
+                setTo(next.to);
                 setPage(1);
               }}
             />
@@ -249,6 +187,18 @@ export function AdjustmentsPage(): React.JSX.Element {
             La fecha «Desde» no puede ser posterior a «Hasta».
           </p>
         ) : null}
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line pt-2 text-[11px] text-muted">
+          <span>
+            Movimientos <strong className="font-mono text-ink">{total}</strong>
+          </span>
+          <span>
+            Ajustes (página){' '}
+            <strong className="font-mono text-ink">{pageAdjustments}</strong>
+          </span>
+          <span>
+            Mermas (página) <strong className="font-mono text-ink">{pageMermas}</strong>
+          </span>
+        </div>
       </Card>
 
       {query.isLoading ? <LoadingBlock /> : null}
@@ -275,88 +225,89 @@ export function AdjustmentsPage(): React.JSX.Element {
       ) : null}
 
       {items.length > 0 ? (
-        <div className="space-y-2" data-tour="adjustments-list">
-          {items.map((item) => {
-            const quantity = Number(item.quantity);
-            const isMerma = item.type === 'MERMA';
-            const isNegative = quantity < 0;
-            return (
-              <Card key={item.id} className="p-0">
-                <div className="flex flex-wrap items-start gap-3 p-4">
-                  <span
-                    className={cn(
-                      'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border',
-                      isMerma
-                        ? 'border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10 text-[var(--color-danger)]'
-                        : 'border-[var(--color-info)]/35 bg-[var(--color-info)]/10 text-[var(--color-info)]',
-                    )}
-                    aria-hidden="true"
-                  >
-                    {isMerma ? (
-                      <AlertTriangle className="h-4 w-4" />
-                    ) : (
-                      <SlidersHorizontal className="h-4 w-4" />
-                    )}
-                  </span>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2
-                        className="font-display truncate text-base font-semibold text-ink"
-                        title={item.product.name}
+        <Card className="p-0 sm:p-0" data-tour="adjustments-list">
+          <div className="min-w-0">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">
+                  <th className="px-3 py-2 font-semibold">Producto</th>
+                  <th className="px-3 py-2 font-semibold">Tipo</th>
+                  <th className="px-3 py-2 font-semibold">Fecha / usuario</th>
+                  <th className="hidden px-3 py-2 font-semibold md:table-cell">Motivo</th>
+                  <th className="px-3 py-2 text-right font-semibold">Cantidad</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {items.map((item) => {
+                  const quantity = Number(item.quantity);
+                  const isMerma = item.type === 'MERMA';
+                  const isNegative = quantity < 0;
+                  return (
+                    <tr key={item.id} className="align-top">
+                      <td className="max-w-[280px] px-3 py-2.5">
+                        <p
+                          className="truncate font-semibold text-ink"
+                          title={item.product.name}
+                        >
+                          {item.product.name}
+                        </p>
+                        <p className="font-mono text-[11px] text-muted">
+                          N.° {item.id}
+                          {item.product.sku ? ` · ${item.product.sku}` : ''}
+                        </p>
+                        {item.reason ? (
+                          <p
+                            className="mt-0.5 line-clamp-2 text-[11px] text-muted md:hidden"
+                            title={item.reason}
+                          >
+                            Motivo: {item.reason}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Badge tone={isMerma ? 'danger' : 'info'}>
+                          {isMerma ? 'Merma' : 'Ajuste'}
+                        </Badge>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5">
+                        <p className="text-[11px] text-ink">{formatDateTime(item.createdAt)}</p>
+                        <p className="text-[11px] text-muted">
+                          {item.createdBy?.name ?? 'Sistema'}
+                        </p>
+                      </td>
+                      <td className="hidden max-w-[360px] px-3 py-2.5 md:table-cell">
+                        {item.reason ? (
+                          <p
+                            className="line-clamp-2 text-[11px] text-muted"
+                            title={item.reason}
+                          >
+                            {item.reason}
+                          </p>
+                        ) : (
+                          <span className="text-[11px] text-muted">—</span>
+                        )}
+                      </td>
+                      <td
+                        className={cn(
+                          'whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold',
+                          isNegative
+                            ? 'text-[var(--color-danger)]'
+                            : 'text-[var(--color-success)]',
+                        )}
                       >
-                        {item.product.name}
-                      </h2>
-                      <Badge tone={isMerma ? 'danger' : 'info'}>
-                        {isMerma ? 'Merma' : 'Ajuste'}
-                      </Badge>
-                      {item.product.sku ? (
-                        <span className="font-mono text-[10px] text-muted">
-                          {item.product.sku}
+                        {isNegative ? '−' : '+'}
+                        {formatQty(Math.abs(quantity))}
+                        <span className="ml-1 text-[11px] font-normal text-muted">
+                          {item.product.unit}
                         </span>
-                      ) : null}
-                    </div>
-                    <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-                      <span className="inline-flex items-center gap-1">
-                        <CalendarClock className="h-3 w-3" aria-hidden="true" />
-                        {formatDateTime(item.createdAt)}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <User className="h-3 w-3" aria-hidden="true" />
-                        {item.createdBy?.name ?? 'Sistema'}
-                      </span>
-                      <span className="font-mono text-[10px]">N.° {item.id}</span>
-                    </p>
-                    {item.reason ? (
-                      <p className="mt-2 rounded-lg bg-canvas px-3 py-2 text-xs text-ink">
-                        <span className="text-muted">Motivo: </span>
-                        {item.reason}
-                      </p>
-                    ) : null}
-                  </div>
-
-                  <div className="shrink-0 text-right">
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
-                      Cantidad
-                    </p>
-                    <p
-                      className={cn(
-                        'font-mono text-xl font-semibold leading-tight',
-                        isNegative ? 'text-[var(--color-danger)]' : 'text-[var(--color-success)]',
-                      )}
-                    >
-                      {isNegative ? '−' : '+'}
-                      {formatQty(Math.abs(quantity))}
-                      <span className="ml-1 text-[11px] font-normal text-muted">
-                        {item.product.unit}
-                      </span>
-                    </p>
-                  </div>
-                </div>
-              </Card>
-            );
-          })}
-        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       ) : null}
 
       {query.data && total > 0 ? (

@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { RedisService } from '../common/redis/redis.service';
 import { AttendanceService } from './attendance.service';
 
 /**
@@ -17,11 +18,20 @@ export class AttendanceScheduler {
   private readonly logger = new Logger(AttendanceScheduler.name);
   private running = false;
 
-  constructor(private readonly attendance: AttendanceService) {}
+  constructor(
+    private readonly attendance: AttendanceService,
+    private readonly redis: RedisService,
+  ) {}
 
   @Cron(CronExpression.EVERY_MINUTE, { name: 'attendance-auto-close' })
   async handleAutoClose(): Promise<void> {
     if (this.running) return;
+    const bucket = Math.floor(Date.now() / 60_000);
+    if (
+      !(await this.redis.tryAcquireLock(`vintia:cron:attendance-auto-close:${bucket}`, 90_000))
+    ) {
+      return;
+    }
     this.running = true;
     try {
       const closed = await this.attendance.autoCloseExpiredAttendances();

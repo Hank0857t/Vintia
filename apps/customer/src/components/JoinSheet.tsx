@@ -77,6 +77,10 @@ export function JoinSheet({
               ageConfirmed: true,
               items: items.map((item) => ({
                 productId: item.productId,
+                ...(item.presentationId !== null && item.presentationId !== undefined
+                  ? { presentationId: item.presentationId }
+                  : {}),
+                saleChannel: item.saleChannel ?? 'LOCAL',
                 quantity: item.quantity,
                 notes: item.notes.trim() || null,
               })),

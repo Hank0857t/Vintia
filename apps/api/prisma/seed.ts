@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import argon2 from 'argon2';
 import {
+  PERMISSIONS,
   PERMISSION_LEAF_KEYS,
   SYSTEM_ROLE_ADMIN,
   flattenPermissionTree,
@@ -184,6 +185,41 @@ async function seedAdminRole(permissionIdsByKey: Map<string, number>): Promise<{
  * Si el usuario ya existe no se sobrescribe su contraseña (evita resetearla
  * accidentalmente al volver a correr el seed).
  */
+/**
+ * Rol de demo "Cajero": si ya existe, asegura los permisos operativos nuevos
+ * (mostrador y descuentos) sin tocar los demas permisos configurados.
+ */
+async function seedCajeroDemoPermissions(
+  permissionIdsByKey: Map<string, number>,
+): Promise<number> {
+  const role = await prisma.role.findFirst({
+    where: { name: { equals: 'Cajero', mode: 'insensitive' }, isSystem: false },
+    select: { id: true },
+  });
+  if (!role) return 0;
+  const keys = [
+    PERMISSIONS.mostrador.vender,
+    PERMISSIONS.mostrador.anular,
+    PERMISSIONS.descuentos.aplicar,
+    PERMISSIONS.facturacion.ver,
+    PERMISSIONS.facturacion.emitir,
+  ];
+  const existing = await prisma.rolePermission.findMany({
+    where: { roleId: role.id },
+    select: { permissionId: true },
+  });
+  const held = new Set(existing.map((row) => row.permissionId));
+  const missing = keys
+    .map((key) => permissionIdsByKey.get(key))
+    .filter((id): id is number => id !== undefined && !held.has(id));
+  if (missing.length === 0) return 0;
+  await prisma.rolePermission.createMany({
+    data: missing.map((permissionId) => ({ roleId: role.id, permissionId })),
+    skipDuplicates: true,
+  });
+  return missing.length;
+}
+
 async function seedAdminUser(branchId: number, adminRoleId: number): Promise<string> {
   const email = requireEnv('SEED_ADMIN_EMAIL').toLowerCase();
   const password = requireEnv('SEED_ADMIN_PASSWORD');
@@ -246,6 +282,11 @@ async function main(): Promise<void> {
 
   const adminEmail = await seedAdminUser(branch.id, adminRole.id);
   console.log(`  · Usuario administrador: ${adminEmail}`);
+
+  const cajeroPermissions = await seedCajeroDemoPermissions(idByKey);
+  if (cajeroPermissions > 0) {
+    console.log(`  · Rol demo "Cajero": ${cajeroPermissions} permisos nuevos asignados`);
+  }
 
   console.log('Seed completado correctamente.');
 }

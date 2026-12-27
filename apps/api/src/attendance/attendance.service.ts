@@ -6,7 +6,6 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import {
   PERMISSIONS,
@@ -38,6 +37,7 @@ import {
   shiftWindow,
   subtractDaysDateOnly,
 } from './time.utils';
+import { OutboxService } from '../common/outbox/outbox.service';
 
 /** Namespace de los locks de transacción por empleado (evita asistencias abiertas duplicadas). */
 const ATTENDANCE_LOCK_NS = 4101;
@@ -199,7 +199,7 @@ export class AttendanceService {
     private readonly prisma: PrismaService,
     private readonly activity: ActivityService,
     private readonly qrService: AttendanceQrService,
-    private readonly eventEmitter: EventEmitter2,
+    private readonly outbox: OutboxService,
   ) {}
 
   // ------------------------------------------------------------------
@@ -309,10 +309,10 @@ export class AttendanceService {
         tx,
       );
 
+      await this.emitDutyChanged(tx, branch.id, resolved.targetUserId, true, 'clock_in', now);
       return created;
     });
 
-    this.emitDutyChanged(branch.id, resolved.targetUserId, true, 'clock_in', now);
     return this.toAttendanceResponse(attendance, now);
   }
 
@@ -358,14 +358,15 @@ export class AttendanceService {
         tx,
       );
 
-      return tx.attendance.findUniqueOrThrow({
+      const attendance = await tx.attendance.findUniqueOrThrow({
         where: { id: current.id },
         include: attendanceInclude,
       });
+      await this.emitDutyChanged(tx, attendance.branchId, actor.id, false, 'break_started', now);
+      return attendance;
     });
 
     // Mientras está en descanso no debe recibir avisos de pedidos.
-    this.emitDutyChanged(attendance.branchId, actor.id, false, 'break_started', now);
     return this.toAttendanceResponse(attendance, now);
   }
 
@@ -417,14 +418,15 @@ export class AttendanceService {
         tx,
       );
 
-      return tx.attendance.findUniqueOrThrow({
+      const attendance = await tx.attendance.findUniqueOrThrow({
         where: { id: current.id },
         include: attendanceInclude,
       });
+      await this.emitDutyChanged(tx, attendance.branchId, actor.id, true, 'break_ended', now);
+      return attendance;
     });
 
     // Al volver del descanso vuelve a recibir avisos de pedidos.
-    this.emitDutyChanged(attendance.branchId, actor.id, true, 'break_ended', now);
     return this.toAttendanceResponse(attendance, now);
   }
 
@@ -496,14 +498,15 @@ export class AttendanceService {
         tx,
       );
 
-      return tx.attendance.findUniqueOrThrow({
+      const attendance = await tx.attendance.findUniqueOrThrow({
         where: { id: current.id },
         include: attendanceInclude,
       });
+      await this.emitDutyChanged(tx, attendance.branchId, resolved.targetUserId, false, 'clock_out', now);
+      return attendance;
     });
 
     // Al terminar turno se desactivan sus avisos (sin borrar sus suscripciones Push).
-    this.emitDutyChanged(attendance.branchId, resolved.targetUserId, false, 'clock_out', now);
     return this.toAttendanceResponse(attendance, now);
   }
 
@@ -621,13 +624,12 @@ export class AttendanceService {
           },
           tx,
         );
-
+        await this.emitDutyChanged(tx, candidate.branchId, candidate.userId, false, 'auto_closed', now);
         return true;
       });
 
       if (closed) {
         closedCount += 1;
-        this.emitDutyChanged(candidate.branchId, candidate.userId, false, 'auto_closed', now);
       }
     }
 
@@ -790,24 +792,25 @@ export class AttendanceService {
         where: { id: current.id },
         include: attendanceInclude,
       });
+      const wasOpen = current.status === 'OPEN';
+      const isOpen = newStatus === 'OPEN';
+      if (wasOpen !== isOpen) {
+        await this.emitDutyChanged(
+          tx,
+          attendance.branchId,
+          attendance.userId,
+          isOpen,
+          'corrected',
+          now,
+        );
+      }
       return {
         changed: true as const,
         attendance,
-        wasOpen: current.status === 'OPEN',
-        isOpen: newStatus === 'OPEN',
+        wasOpen,
+        isOpen,
       };
     });
-
-    // Emite el cambio de disponibilidad solo si se abrió o cerró la asistencia.
-    if (result.changed && result.wasOpen !== result.isOpen) {
-      this.emitDutyChanged(
-        result.attendance.branchId,
-        result.attendance.userId,
-        result.isOpen,
-        'corrected',
-        now,
-      );
-    }
 
     return this.toAttendanceResponse(result.attendance, now);
   }
@@ -1234,16 +1237,16 @@ export class AttendanceService {
       if (!action.qrCode) {
         throw new BadRequestException('Ingresa el código QR que se muestra en el local.');
       }
-      this.qrService.assertCanAttempt(actor.branchId, actor.id);
+      await this.qrService.assertCanAttempt(actor.branchId, actor.id);
       const valid = await this.qrService.verify(actor.branchId, action.qrCode);
       if (!valid) {
         // Lanza 429 si se alcanzó el límite de intentos fallidos.
-        this.qrService.registerFailure(actor.branchId, actor.id);
+        await this.qrService.registerFailure(actor.branchId, actor.id);
         throw new BadRequestException(
           'Código QR inválido o vencido. Pide que actualicen la pantalla del local.',
         );
       }
-      this.qrService.resetFailures(actor.branchId, actor.id);
+      await this.qrService.resetFailures(actor.branchId, actor.id);
       return { method: 'QR', targetUserId: actor.id, note: null };
     }
 
@@ -1318,13 +1321,14 @@ export class AttendanceService {
     return where;
   }
 
-  private emitDutyChanged(
+  private async emitDutyChanged(
+    tx: Prisma.TransactionClient,
     branchId: number,
     userId: number,
     onDuty: boolean,
     reason: AttendanceDutyChangedEvent['reason'],
     at: Date,
-  ): void {
+  ): Promise<void> {
     const payload: AttendanceDutyChangedEvent = {
       branchId,
       userId,
@@ -1332,7 +1336,7 @@ export class AttendanceService {
       reason,
       occurredAt: at.toISOString(),
     };
-    this.eventEmitter.emit(DOMAIN_EVENTS.ATTENDANCE_DUTY_CHANGED, payload);
+    await this.outbox.enqueueInTx(tx, DOMAIN_EVENTS.ATTENDANCE_DUTY_CHANGED, payload);
   }
 
   /** Minutos trabajados = (salida o ahora) − entrada − descansos. */

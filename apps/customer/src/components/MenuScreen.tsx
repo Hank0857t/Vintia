@@ -3,8 +3,6 @@ import {
   Check,
   ClipboardList,
   Clock3,
-  Minus,
-  Plus,
   Search,
   ShoppingBag,
   Sparkles,
@@ -15,6 +13,8 @@ import { io } from 'socket.io-client';
 import { toast } from './toast';
 import { api, errorMessage } from '../lib/api';
 import { formatTime } from '../lib/format';
+import { formatQty } from '../lib/quantity';
+import { cartLineVolumePercent, volumeLineCents } from '../lib/volume';
 import {
   getDeviceId,
   newIdempotencyKey,
@@ -31,6 +31,7 @@ import type {
   TableOpenRequestResponse,
 } from '../lib/types';
 import { CartSheet } from './CartSheet';
+import { ProductCard } from './ProductCard';
 import { JoinSheet } from './JoinSheet';
 import { OrdersTab } from './OrdersTab';
 import { HelpSheet } from './HelpSheet';
@@ -96,119 +97,6 @@ function MenuSkeleton(): React.JSX.Element {
         ))}
       </div>
     </div>
-  );
-}
-
-function ProductCard({
-  product,
-  quantity,
-  canAdd,
-  index,
-  highlighted = false,
-  onAdd,
-  onQuantity,
-}: {
-  product: CartaProduct;
-  quantity: number;
-  canAdd: boolean;
-  index: number;
-  highlighted?: boolean;
-  onAdd: () => void;
-  onQuantity: (quantity: number) => void;
-}): React.JSX.Element {
-  const stock = Number(product.availableStock);
-  const soldOut = stock <= 0;
-  const lowStock = !soldOut && stock <= 3;
-  return (
-    <article
-      id={`menu-product-${product.id}`}
-      data-guide="menu-product"
-      className={`animate-rise hover-lift flex items-stretch gap-3 rounded-[1.45rem] border bg-surface p-3.5 transition-[border-color,box-shadow] duration-300 ${
-        highlighted
-          ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/35'
-          : 'border-line'
-      }`}
-      style={{ animationDelay: `${Math.min(index, 8) * 45}ms` }}
-    >
-      <div className="brand-tile relative flex h-[4.4rem] w-[4.4rem] shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-line">
-        <span className="font-display text-[1.75rem] leading-none text-ink/65">
-          {(product.name.trim().slice(0, 1) || '·').toUpperCase()}
-        </span>
-      </div>
-
-      <div className="flex min-w-0 flex-1 flex-col justify-between py-0.5">
-        <div>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3 className="font-display text-[1.06rem] font-medium leading-snug text-ink">
-              {product.name}
-            </h3>
-            {lowStock ? (
-              <span className="tag-warning font-mono rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide">
-                Últimas {stock}
-              </span>
-            ) : null}
-            {soldOut ? (
-              <span className="font-mono rounded-full border border-line bg-panel/60 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-muted">
-                Agotado
-              </span>
-            ) : null}
-          </div>
-          {product.brandName ? (
-            <p className="mt-0.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--brand)]">
-              {product.brandName}
-            </p>
-          ) : null}
-          {product.description ? (
-            <p className="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-muted">
-              {product.description}
-            </p>
-          ) : null}
-        </div>
-        <p className="font-mono mt-2 text-[14px] font-semibold tracking-tight text-ink">
-          {centsToMoney(toCents(product.salePrice))}
-        </p>
-      </div>
-
-      <div className="flex shrink-0 items-center">
-        {quantity > 0 ? (
-          <div className="animate-pop inline-flex items-center rounded-2xl border border-line bg-canvas p-0.5">
-            <button
-              type="button"
-              aria-label={`Quitar una unidad de ${product.name}`}
-              className="press flex h-11 w-9 items-center justify-center rounded-xl text-ink hover:bg-panel"
-              onClick={() => onQuantity(quantity - 1)}
-            >
-              <Minus className="h-4 w-4" />
-            </button>
-            <span
-              key={quantity}
-              className="font-mono animate-pop min-w-5 text-center text-sm font-semibold"
-            >
-              {quantity}
-            </span>
-            <button
-              type="button"
-              aria-label={`Agregar una unidad de ${product.name}`}
-              className="press flex h-11 w-9 items-center justify-center rounded-xl text-ink hover:bg-panel disabled:opacity-35"
-              disabled={!canAdd}
-              onClick={onAdd}
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            aria-label={`Agregar ${product.name} al pedido`}
-            disabled={!canAdd}
-            onClick={onAdd}
-            className="press flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--brand)] text-[var(--brand-ink)] transition-colors duration-200 hover:bg-[var(--brand-hover)] disabled:cursor-not-allowed disabled:bg-panel disabled:text-muted"
-          >
-            <Plus className="h-5 w-5" aria-hidden="true" />
-          </button>
-        )}
-      </div>
-    </article>
   );
 }
 
@@ -361,7 +249,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
       normalizeText(
         `${product.name} ${product.categoryName} ${product.brandName ?? ''} ${
           product.description ?? ''
-        }`,
+        } ${(product.presentations ?? []).map((presentation) => presentation.name).join(' ')}`,
       ).includes(term),
     );
   }, [baseProducts, search]);
@@ -455,7 +343,13 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotalCents = cart.reduce(
-    (sum, item) => sum + toCents(item.salePrice) * item.quantity,
+    (sum, item) =>
+      sum +
+      volumeLineCents(
+        item.salePrice,
+        item.quantity,
+        cartLineVolumePercent(item),
+      ).total,
     0,
   );
   const ordersCount =
@@ -480,6 +374,8 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
     const signature = JSON.stringify(
       orderItems.map((item) => ({
         productId: item.productId,
+        presentationId: item.presentationId ?? null,
+        saleChannel: item.saleChannel ?? 'LOCAL',
         quantity: item.quantity,
         notes: item.notes.trim(),
       })),
@@ -495,6 +391,10 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
         body: {
           items: orderItems.map((item) => ({
             productId: item.productId,
+            ...(item.presentationId !== null && item.presentationId !== undefined
+              ? { presentationId: item.presentationId }
+              : {}),
+            saleChannel: item.saleChannel ?? 'LOCAL',
             quantity: item.quantity,
             notes: item.notes.trim() || null,
           })),
@@ -634,16 +534,16 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                 </p>
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 aria-label="Abrir guía rápida"
                 title="Guía rápida"
                 onClick={() => setGuideOpen(true)}
-                className="press flex h-9 items-center justify-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[11px] font-semibold text-[var(--brand)] hover:bg-panel"
+                className="press flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-[var(--brand)] hover:bg-panel min-[400px]:w-auto min-[400px]:gap-1.5 min-[400px]:px-2.5"
               >
                 <Sparkles className="h-[17px] w-[17px]" />
-                <span className="hidden min-[400px]:inline">Guía</span>
+                <span className="hidden min-[400px]:inline text-[11px] font-semibold">Guía</span>
               </button>
               <button
                 type="button"
@@ -654,7 +554,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
               >
                 <HelpCircle className="h-[18px] w-[18px]" />
               </button>
-              <ThemeToggle />
+              <ThemeToggle compact />
               {guestSession ? (
                 <button
                   type="button"
@@ -731,7 +631,13 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                   Mesa {table.number}
                   {table.zone ? ` · ${table.zone}` : ''}
                 </p>
-                <h1 className="font-display mt-1.5 text-balance text-[2.2rem] font-medium leading-[1.03] tracking-[-0.02em] text-ink">
+                <h1
+                  className={
+                    guestSession
+                      ? 'font-display mt-1.5 text-balance text-[2.2rem] font-medium leading-[1.03] tracking-[-0.02em] text-[var(--brand)]'
+                      : 'font-promo mt-1.5 text-balance text-[2.5rem] font-normal uppercase leading-none tracking-[0.03em] text-[var(--brand)]'
+                  }
+                >
                   {guestSession ? `Hola, ${guestSession.alias}` : 'Elige tu pedido'}
                 </h1>
                 <p className="mt-2 max-w-[32ch] text-[13.5px] leading-relaxed text-muted">
@@ -894,10 +800,21 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                                       }`}
                                     >
                                       <span
-                                        className="brand-tile flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line font-display text-base text-ink/65"
+                                        className="brand-tile relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-line font-display text-base text-ink/65"
                                         aria-hidden="true"
                                       >
                                         {(product.name.trim().slice(0, 1) || '?').toUpperCase()}
+                                        {product.imageUrl ? (
+                                          <img
+                                            src={product.imageUrl}
+                                            alt=""
+                                            loading="lazy"
+                                            onError={(event) => {
+                                              event.currentTarget.style.display = 'none';
+                                            }}
+                                            className="absolute inset-0 h-full w-full object-cover"
+                                          />
+                                        ) : null}
                                       </span>
                                       <span className="min-w-0 flex-1">
                                         <span className="block truncate text-sm font-medium text-ink">
@@ -1091,27 +1008,32 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                               {category}
                             </h2>
                             <div className="space-y-2.5">
-                              {categoryItems.map((product, index) => {
-                                const inCart = cart.find((item) => item.productId === product.id);
-                                const quantity = inCart?.quantity ?? 0;
-                                const stock = Number(product.availableStock);
-                                const canAddOne = canAdd && stock > 0 && quantity < stock;
-                                return (
-                                  <ProductCard
-                                    key={product.id}
-                                    product={product}
-                                    quantity={quantity}
-                                    canAdd={canAddOne}
-                                    index={index}
-                                    highlighted={selectedProductId === product.id}
-                                    onAdd={() => {
-                                      addItem(product);
-                                      setActiveCategory(category);
-                                    }}
-                                    onQuantity={(next) => setQuantity(product.id, next)}
-                                  />
-                                );
-                              })}
+                              {categoryItems.map((product, index) => (
+                                <ProductCard
+                                  key={product.id}
+                                  product={product}
+                                  cart={cart}
+                                  canAdd={canAdd}
+                                  index={index}
+                                  highlighted={selectedProductId === product.id}
+                                  onAdd={(selection) => {
+                                    addItem({
+                                      id: product.id,
+                                      name: product.name,
+                                      salePrice: selection.salePrice,
+                                      presentationId: selection.presentationId,
+                                      presentationName: selection.presentationName,
+                                      saleChannel: selection.saleChannel,
+                                      volumeMinQuantity: selection.volumeMinQuantity,
+                                      volumePercent: selection.volumePercent,
+                                    });
+                                    setActiveCategory(category);
+                                  }}
+                                  onQuantity={(presentationId, saleChannel, next) =>
+                                    setQuantity(product.id, presentationId, saleChannel, next)
+                                  }
+                                />
+                              ))}
                             </div>
                           </section>
                         ))}
@@ -1191,10 +1113,10 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
             <span className="relative flex h-7 w-7 items-center justify-center rounded-full bg-black/10">
               <ShoppingBag className="h-4 w-4" aria-hidden="true" />
               <span
-                key={cartCount}
+                key={formatQty(cartCount)}
                 className="font-mono animate-pop absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--brand-ink)] px-1 text-[10px] font-bold text-[var(--brand)]"
               >
-                {cartCount}
+                {formatQty(cartCount)}
               </span>
             </span>
             Ver pedido

@@ -24,6 +24,7 @@ import {
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { cn } from '../lib/cn';
+import { normalizeSearch } from '../lib/search';
 import { usePermissions } from '../lib/permissions';
 import type { TableResponse } from '../lib/types';
 
@@ -38,7 +39,7 @@ function tableStatusLabel(table: TableResponse): string {
   if (!table.isActive || table.status === 'INACTIVA') return 'Inactiva';
   if (!table.activeSession && table.openRequest) return 'Solicita abrir';
   if (table.status === 'POR_COBRAR') return 'Por cobrar';
-  if (table.status === 'OCUPADA' || table.activeSession) return 'Con pedido';
+  if (table.status === 'OCUPADA' || table.activeSession) return 'Abierta';
   return 'Disponible';
 }
 
@@ -278,7 +279,7 @@ export function TablesPage(): React.JSX.Element {
   ).length;
 
   const visibleTables = useMemo(() => {
-    const term = search.trim().toLowerCase();
+    const term = normalizeSearch(search.trim());
     return zoneTables.filter((table) => {
       if (
         statusFilter === 'FREE' &&
@@ -303,11 +304,9 @@ export function TablesPage(): React.JSX.Element {
         return false;
       }
       if (term.length === 0) return true;
-      return (
-        table.number.toLowerCase().includes(term) ||
-        (table.name ?? '').toLowerCase().includes(term) ||
-        (table.zone ?? '').toLowerCase().includes(term)
-      );
+      return normalizeSearch(
+        `mesa ${table.number} ${table.name ?? ''} ${table.zone ?? ''}`,
+      ).includes(term);
     });
   }, [zoneTables, statusFilter, search]);
 
@@ -411,7 +410,7 @@ export function TablesPage(): React.JSX.Element {
       {tablesQuery.data && tables.length > 0 ? (
         <div className="space-y-4">
           <section aria-label="Filtrar por área">
-            <p className="font-promo mb-2 text-base font-normal uppercase tracking-[0.08em] text-accent">
+            <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
               Seleccionar área
             </p>
             <div className="flex flex-wrap gap-2">
@@ -420,10 +419,10 @@ export function TablesPage(): React.JSX.Element {
                 aria-pressed={zoneFilter === 'ALL'}
                 onClick={() => setZoneFilter('ALL')}
                 className={cn(
-                  'h-10 rounded-xl border px-4 text-xs font-semibold uppercase tracking-wide transition-colors duration-200',
+                  'h-9 rounded-lg border px-3.5 text-xs font-medium transition-colors duration-200',
                   zoneFilter === 'ALL'
                     ? 'border-transparent bg-accent text-accent-ink'
-                    : 'border-accent/40 text-accent/90 hover:bg-accent/10',
+                    : 'border-line bg-surface text-muted hover:border-accent/40 hover:text-ink',
                 )}
               >
                 Todas
@@ -437,10 +436,10 @@ export function TablesPage(): React.JSX.Element {
                     aria-pressed={active}
                     onClick={() => setZoneFilter(zoneLabel)}
                     className={cn(
-                      'h-10 rounded-xl border px-4 text-xs font-semibold uppercase tracking-wide transition-colors duration-200',
+                      'h-9 rounded-lg border px-3.5 text-xs font-medium transition-colors duration-200',
                       active
                         ? 'border-transparent bg-accent text-accent-ink'
-                        : 'border-accent/40 text-accent/90 hover:bg-accent/10',
+                        : 'border-line bg-surface text-muted hover:border-accent/40 hover:text-ink',
                     )}
                   >
                     {zoneLabel}
@@ -494,7 +493,7 @@ export function TablesPage(): React.JSX.Element {
                 placeholder="Buscar mesa"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                className="h-11 rounded-xl pl-9"
+                className="h-10 rounded-lg pl-9"
               />
             </div>
           </section>

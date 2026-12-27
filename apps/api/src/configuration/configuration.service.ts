@@ -1,85 +1,29 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, type LocalSettings } from '@prisma/client';
 import type {
   ClockMethod,
+  TaxAffectation,
   UpdateLocalSettingsInput,
   UploadBrandLogoInput,
 } from '@vintia/shared';
 import { ActivityService } from '../activity/activity.service';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
+import {
+  imageContentTypeForFilename,
+  parseImageDataUrl,
+} from '../common/image-data-url';
+import { normalizeImage } from '../common/image-processor';
 import { dec, formatRate } from '../common/money';
 import { PrismaService } from '../prisma/prisma.service';
 
 export const BRAND_LOGO_URL_PREFIX = '/api/uploads/branding/';
-const BRAND_LOGO_MAX_BYTES = 2 * 1024 * 1024;
 
 function brandingDir(): string {
   return join(process.cwd(), 'storage', 'branding');
 }
-
-type LogoFormat = 'png' | 'jpeg' | 'webp';
-
-interface ParsedLogo {
-  bytes: Buffer;
-  format: LogoFormat;
-}
-
-function detectLogoFormat(bytes: Buffer): LogoFormat | null {
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a
-  ) {
-    return 'png';
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'jpeg';
-  }
-  if (
-    bytes.length >= 12 &&
-    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    bytes.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return 'webp';
-  }
-  return null;
-}
-
-function parseLogoDataUrl(dataUrl: string): ParsedLogo {
-  const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim());
-  if (!match?.[2]) {
-    throw new BadRequestException('El logo debe ser una imagen PNG, JPG o WebP válida.');
-  }
-  const declared = match[1] as LogoFormat;
-  const bytes = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
-  if (bytes.length === 0) {
-    throw new BadRequestException('El archivo del logo está vacío.');
-  }
-  if (bytes.length > BRAND_LOGO_MAX_BYTES) {
-    throw new BadRequestException('El logo supera el tamaño máximo permitido (2 MB).');
-  }
-  const actual = detectLogoFormat(bytes);
-  if (actual !== declared) {
-    throw new BadRequestException('El contenido del logo no coincide con una imagen PNG, JPG o WebP.');
-  }
-  return { bytes, format: actual };
-}
-
-const LOGO_CONTENT_TYPES: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-};
 
 export interface LocalSettingsResponse {
   branchId: number;
@@ -90,6 +34,7 @@ export interface LocalSettingsResponse {
   logoUrl: string | null;
   primaryColor: string;
   taxRate: string;
+  defaultTaxAffectation: TaxAffectation;
   currency: string;
   requireOrderConfirmation: boolean;
   customerCancelWindowMinutes: number;
@@ -100,6 +45,11 @@ export interface LocalSettingsResponse {
   blockQrOrdersWithoutStaff: boolean;
   autoGuidesEnabled: boolean;
   attendanceQrRotationSeconds: number;
+  debtReminderDaysBefore: number;
+  debtOverdueGraceDays: number;
+  blockNewDebtsWhenOverdue: boolean;
+  ticketPaperWidth: number;
+  autoPrintTicket: boolean;
   updatedAt: string;
 }
 
@@ -113,6 +63,7 @@ function toResponse(settings: LocalSettings): LocalSettingsResponse {
     logoUrl: settings.logoUrl,
     primaryColor: settings.primaryColor,
     taxRate: formatRate(settings.taxRate),
+    defaultTaxAffectation: settings.defaultTaxAffectation,
     currency: settings.currency,
     requireOrderConfirmation: settings.requireOrderConfirmation,
     customerCancelWindowMinutes: settings.customerCancelWindowMinutes,
@@ -123,6 +74,11 @@ function toResponse(settings: LocalSettings): LocalSettingsResponse {
     blockQrOrdersWithoutStaff: settings.blockQrOrdersWithoutStaff,
     autoGuidesEnabled: settings.autoGuidesEnabled,
     attendanceQrRotationSeconds: settings.attendanceQrRotationSeconds,
+    debtReminderDaysBefore: settings.debtReminderDaysBefore,
+    debtOverdueGraceDays: settings.debtOverdueGraceDays,
+    blockNewDebtsWhenOverdue: settings.blockNewDebtsWhenOverdue,
+    ticketPaperWidth: settings.ticketPaperWidth,
+    autoPrintTicket: settings.autoPrintTicket,
     updatedAt: settings.updatedAt.toISOString(),
   };
 }
@@ -166,11 +122,12 @@ export class ConfigurationService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<LocalSettingsResponse> {
-    const { bytes, format } = parseLogoDataUrl(input.dataUrl);
+    const parsed = parseImageDataUrl(input.dataUrl, 'logo');
+    const { extension } = parsed;
+    const bytes = await normalizeImage(parsed.bytes, parsed.format, 'logo', input.crop ?? null);
     const dir = brandingDir();
     await mkdir(dir, { recursive: true });
-    const ext = format === 'jpeg' ? 'jpg' : format;
-    const filename = `${actor.branchId}-${randomBytes(8).toString('hex')}.${ext}`;
+    const filename = `${actor.branchId}-${randomBytes(8).toString('hex')}.${extension}`;
     const target = join(dir, filename);
     await writeFile(target, bytes);
     try {
@@ -189,8 +146,7 @@ export class ConfigurationService {
     if (!/^[A-Za-z0-9._-]+$/.test(filename) || filename.includes('..')) {
       throw new NotFoundException('El logo no existe.');
     }
-    const ext = filename.split('.').pop()?.toLowerCase() ?? '';
-    const contentType = LOGO_CONTENT_TYPES[ext];
+    const contentType = imageContentTypeForFilename(filename);
     if (!contentType) throw new NotFoundException('El logo no existe.');
     try {
       const data = await readFile(join(brandingDir(), filename));
@@ -232,6 +188,9 @@ export class ConfigurationService {
       if (input.logoUrl !== undefined) data.logoUrl = input.logoUrl;
       if (input.primaryColor !== undefined) data.primaryColor = input.primaryColor;
       if (input.taxRate !== undefined) data.taxRate = dec(input.taxRate);
+      if (input.defaultTaxAffectation !== undefined) {
+        data.defaultTaxAffectation = input.defaultTaxAffectation;
+      }
       if (input.requireOrderConfirmation !== undefined) {
         data.requireOrderConfirmation = input.requireOrderConfirmation;
       }
@@ -258,6 +217,21 @@ export class ConfigurationService {
       }
       if (input.attendanceQrRotationSeconds !== undefined) {
         data.attendanceQrRotationSeconds = input.attendanceQrRotationSeconds;
+      }
+      if (input.debtReminderDaysBefore !== undefined) {
+        data.debtReminderDaysBefore = input.debtReminderDaysBefore;
+      }
+      if (input.debtOverdueGraceDays !== undefined) {
+        data.debtOverdueGraceDays = input.debtOverdueGraceDays;
+      }
+      if (input.blockNewDebtsWhenOverdue !== undefined) {
+        data.blockNewDebtsWhenOverdue = input.blockNewDebtsWhenOverdue;
+      }
+      if (input.ticketPaperWidth !== undefined) {
+        data.ticketPaperWidth = input.ticketPaperWidth;
+      }
+      if (input.autoPrintTicket !== undefined) {
+        data.autoPrintTicket = input.autoPrintTicket;
       }
 
       const after = await tx.localSettings.update({

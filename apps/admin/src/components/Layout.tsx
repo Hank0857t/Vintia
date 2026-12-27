@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, LogOut, Menu, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, LogOut, Menu, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
@@ -39,6 +39,16 @@ function isNotificationPayload(value: unknown): value is NotificationPayload {
   return true;
 }
 
+const SIDEBAR_STORAGE_KEY = 'vintia.admin.sidebar-collapsed';
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 const ORDER_REALTIME_EVENTS = [
   'order.item.confirmation_requested',
   'order.item.confirmed',
@@ -64,6 +74,7 @@ export function Layout(): React.JSX.Element {
   const queryClient = useQueryClient();
   const { can } = usePermissions();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
   const [loggingOut, setLoggingOut] = useState(false);
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({});
 
@@ -173,6 +184,14 @@ export function Layout(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0');
+    } catch {
+      // Sin almacenamiento persistente: el menú sigue funcionando en memoria.
+    }
+  }, [collapsed]);
+
+  useEffect(() => {
     setExpandedMenus((current) => {
       let changed = false;
       const next = { ...current };
@@ -206,14 +225,21 @@ export function Layout(): React.JSX.Element {
     }
   };
 
-  const navigation = (
-    <nav aria-label="Navegación principal" className="space-y-5">
-      {groups.map((group) => (
-        <div key={group.group}>
-          <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-muted">
-            {group.group}
-          </p>
-          <ul className="space-y-0.5">
+  const renderNavigation = (isCollapsed: boolean): React.JSX.Element => (
+    <nav aria-label="Navegación principal" className={isCollapsed ? 'space-y-1' : 'space-y-5'}>
+      {groups.map((group, groupIndex) => (
+        <div
+          key={group.group}
+          className={cn(
+            groupIndex > 0 && isCollapsed && 'mt-2 border-t border-line/80 pt-2',
+          )}
+        >
+          {!isCollapsed ? (
+            <p className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted/70">
+              {group.group}
+            </p>
+          ) : null}
+          <ul className={isCollapsed ? 'space-y-1' : 'space-y-0.5'}>
             {group.routes.map((route) => {
               const Icon = route.icon;
               const children = route.children?.filter((child) => routeAllowed(child, user)) ?? [];
@@ -225,6 +251,29 @@ export function Layout(): React.JSX.Element {
                 );
                 const expanded = expandedMenus[route.path] ?? childActive;
                 const childrenId = `nav-children-${route.path.replace(/\W+/g, '-')}`;
+                if (isCollapsed) {
+                  return (
+                    <li key={route.path}>
+                      <button
+                        type="button"
+                        title={route.label}
+                        aria-label={`Abrir sección ${route.label}`}
+                        onClick={() => {
+                          setCollapsed(false);
+                          setExpandedMenus((current) => ({ ...current, [route.path]: true }));
+                        }}
+                        className={cn(
+                          'flex h-10 w-full items-center justify-center rounded-xl transition-colors',
+                          childActive
+                            ? 'bg-accent/15 text-accent'
+                            : 'text-muted hover:bg-panel hover:text-ink',
+                        )}
+                      >
+                        <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                }
                 return (
                   <li key={route.path}>
                     <button
@@ -238,17 +287,17 @@ export function Layout(): React.JSX.Element {
                         }))
                       }
                       className={cn(
-                        'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+                        'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium transition-colors',
                         childActive
-                          ? 'bg-accent/15 font-medium text-accent'
-                          : 'text-muted hover:bg-panel hover:text-ink',
+                          ? 'text-accent hover:bg-panel/60'
+                          : 'text-muted hover:bg-panel/80 hover:text-ink',
                       )}
                     >
                       <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span className="flex-1">{route.label}</span>
+                      <span className="flex-1 truncate">{route.label}</span>
                       <ChevronDown
                         className={cn(
-                          'h-3.5 w-3.5 shrink-0 transition-transform',
+                          'h-3.5 w-3.5 shrink-0 transition-transform duration-200',
                           expanded && 'rotate-180',
                         )}
                         aria-hidden="true"
@@ -257,7 +306,7 @@ export function Layout(): React.JSX.Element {
                     {expanded ? (
                       <ul
                         id={childrenId}
-                        className="mt-0.5 ml-5 space-y-0.5 border-l border-line pl-2.5"
+                        className="mt-1 ml-4 space-y-0.5 border-l border-line pl-3"
                       >
                         {children.map((child) => {
                           const ChildIcon = child.icon;
@@ -269,15 +318,15 @@ export function Layout(): React.JSX.Element {
                                 onClick={() => setMobileOpen(false)}
                                 className={({ isActive }) =>
                                   cn(
-                                    'flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors',
+                                    'flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors',
                                     isActive
                                       ? 'bg-accent/10 font-medium text-accent'
-                                      : 'text-muted hover:bg-panel hover:text-ink',
+                                      : 'text-muted hover:bg-panel/70 hover:text-ink',
                                   )
                                 }
                               >
                                 <ChildIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                {child.label}
+                                <span className="truncate">{child.label}</span>
                               </NavLink>
                             </li>
                           );
@@ -292,25 +341,38 @@ export function Layout(): React.JSX.Element {
                   <NavLink
                     to={route.path}
                     end
+                    title={isCollapsed ? route.label : undefined}
+                    aria-label={isCollapsed ? route.label : undefined}
                     onClick={() => setMobileOpen(false)}
                     className={({ isActive }) =>
                       cn(
-                        'flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
+                        'relative flex items-center rounded-xl text-[13px] font-medium transition-colors',
+                        isCollapsed ? 'h-10 justify-center' : 'gap-2.5 px-3 py-2',
                         isActive
-                          ? 'bg-accent/15 font-medium text-accent'
-                          : 'text-muted hover:bg-panel hover:text-ink',
+                          ? 'bg-accent/15 text-accent'
+                          : 'text-muted hover:bg-panel/80 hover:text-ink',
                       )
                     }
                   >
-                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    {route.label}
+                    <Icon
+                      className={cn('shrink-0', isCollapsed ? 'h-[18px] w-[18px]' : 'h-4 w-4')}
+                      aria-hidden="true"
+                    />
+                    {!isCollapsed ? <span className="truncate">{route.label}</span> : null}
                     {route.path === '/pedidos' && pendingCount > 0 ? (
-                      <span
-                        aria-label={`${pendingCount} pedidos pendientes`}
-                        className="ml-auto min-w-5 rounded-full bg-accent px-1.5 text-center text-[11px] font-semibold text-accent-ink"
-                      >
-                        {pendingCount > 99 ? '99+' : pendingCount}
-                      </span>
+                      isCollapsed ? (
+                        <span
+                          aria-label={`${pendingCount} pedidos pendientes`}
+                          className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent ring-2 ring-surface"
+                        />
+                      ) : (
+                        <span
+                          aria-label={`${pendingCount} pedidos pendientes`}
+                          className="ml-auto min-w-5 rounded-full bg-accent px-1.5 text-center text-[10px] font-semibold leading-5 text-accent-ink"
+                        >
+                          {pendingCount > 99 ? '99+' : pendingCount}
+                        </span>
+                      )
                     ) : null}
                   </NavLink>
                 </li>
@@ -324,50 +386,127 @@ export function Layout(): React.JSX.Element {
 
   return (
     <div className="min-h-dvh bg-canvas lg:flex">
-      <aside className="no-print hidden w-60 shrink-0 flex-col border-r border-line bg-surface p-4 lg:flex lg:min-h-dvh">
-        <div className="mb-6 flex items-center gap-2.5 px-2">
+      <aside
+        className={cn(
+          'no-print sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-line bg-surface transition-[width,padding] duration-200 lg:flex',
+          collapsed ? 'w-[74px] p-3' : 'w-[252px] p-4',
+        )}
+      >
+        <div
+          className={cn(
+            'mb-5 flex items-center',
+            collapsed ? 'justify-center' : 'gap-2.5 px-1',
+          )}
+        >
           {user.settings.logoUrl ? (
             <img
               src={user.settings.logoUrl}
               alt=""
-              className="h-9 w-9 shrink-0 rounded-lg border border-line object-cover"
+              className="h-8 w-8 shrink-0 rounded-lg border border-line object-cover"
             />
           ) : (
             <span
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-bold text-black"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-black"
               style={{ backgroundColor: user.settings.primaryColor }}
               aria-hidden="true"
             >
               {user.settings.brandName.slice(0, 1).toUpperCase()}
             </span>
           )}
-          <div className="min-w-0">
-            <p className="font-display truncate text-[15px] font-semibold text-ink">
-              {user.settings.brandName}
-            </p>
-            <p className="font-promo text-xs font-normal uppercase tracking-[0.08em] text-muted">
-              Panel del personal
-            </p>
-          </div>
+          {!collapsed ? (
+            <div className="min-w-0">
+              <p className="font-display truncate text-[15px] font-bold tracking-tight text-ink">
+                {user.settings.brandName}
+              </p>
+              <p className="truncate text-[9px] font-semibold uppercase tracking-[0.14em] text-muted">
+                Panel del personal
+              </p>
+            </div>
+          ) : null}
         </div>
-        <div className="flex-1 overflow-y-auto scrollbar-thin">{navigation}</div>
+
+        <div className="flex-1 overflow-x-hidden overflow-y-auto scrollbar-thin">
+          {renderNavigation(collapsed)}
+        </div>
+
         <div className="mt-4 border-t border-line pt-3">
-          <div className="mb-3 flex justify-start px-2">
-            <ThemeToggle />
-          </div>
-          <p className="truncate px-2 text-sm font-medium text-ink">{user.name}</p>
-          <p className="truncate px-2 text-xs text-muted">{user.role.name}</p>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="mt-2 w-full justify-start"
-            loading={loggingOut}
-            onClick={() => void onLogout()}
-          >
-            <LogOut className="h-4 w-4" aria-hidden="true" />
-            Cerrar sesión
-          </Button>
+          {collapsed ? (
+            <div className="flex flex-col items-center gap-2">
+              <ThemeToggle compact />
+              <NavLink
+                to="/perfil"
+                title="Mi perfil"
+                aria-label="Mi perfil"
+                onClick={() => setMobileOpen(false)}
+                className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full border border-line bg-panel text-xs font-semibold text-ink transition-colors hover:border-accent/50"
+              >
+                {user.avatarUrl ? (
+                  <img src={user.avatarUrl} alt="" className="h-full w-full object-cover" />
+                ) : (
+                  (user.name.trim().slice(0, 1).toUpperCase() || 'U')
+                )}
+              </NavLink>
+              <button
+                type="button"
+                aria-label="Cerrar sesión"
+                title="Cerrar sesión"
+                disabled={loggingOut}
+                onClick={() => void onLogout()}
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-muted transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:opacity-50"
+              >
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="mb-3 flex justify-start px-1">
+                <ThemeToggle />
+              </div>
+              <NavLink
+                to="/perfil"
+                title="Ver mi perfil"
+                onClick={() => setMobileOpen(false)}
+                className="flex items-center gap-2.5 rounded-xl px-1 py-1.5 transition-colors hover:bg-panel/70"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-panel text-xs font-semibold text-ink">
+                  {user.avatarUrl ? (
+                    <img src={user.avatarUrl} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    (user.name.trim().slice(0, 1).toUpperCase() || 'U')
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-[13px] font-semibold text-ink">{user.name}</p>
+                  <p className="truncate text-[11px] text-muted">{user.role.name}</p>
+                </div>
+              </NavLink>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="mt-2 w-full justify-start rounded-xl px-2.5 text-muted hover:text-ink"
+                loading={loggingOut}
+                onClick={() => void onLogout()}
+              >
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+                Cerrar sesión
+              </Button>
+            </>
+          )}
         </div>
+
+        <button
+          type="button"
+          aria-label={collapsed ? 'Expandir menú lateral' : 'Contraer menú lateral'}
+          title={collapsed ? 'Expandir menú' : 'Contraer menú'}
+          onClick={() => setCollapsed((value) => !value)}
+          className="absolute -right-3 top-1/2 z-30 hidden h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-surface text-muted shadow-sm transition-colors hover:border-accent/50 hover:text-accent lg:flex"
+        >
+          {collapsed ? (
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+        </button>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -431,10 +570,27 @@ export function Layout(): React.JSX.Element {
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <div className="flex-1 overflow-y-auto scrollbar-thin">{navigation}</div>
+              <div className="flex-1 overflow-x-hidden overflow-y-auto scrollbar-thin">
+                {renderNavigation(false)}
+              </div>
               <div className="mt-3 border-t border-line pt-3">
-                <p className="truncate text-sm font-medium">{user.name}</p>
-                <p className="mb-2 truncate text-xs text-muted">{user.role.name}</p>
+                <NavLink
+                  to="/perfil"
+                  onClick={() => setMobileOpen(false)}
+                  className="mb-2 flex items-center gap-2.5 rounded-xl px-1 py-1.5 transition-colors hover:bg-panel/70"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-panel text-xs font-semibold text-ink">
+                    {user.avatarUrl ? (
+                      <img src={user.avatarUrl} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      (user.name.trim().slice(0, 1).toUpperCase() || 'U')
+                    )}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium text-ink">{user.name}</span>
+                    <span className="block truncate text-xs text-muted">{user.role.name}</span>
+                  </span>
+                </NavLink>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -450,7 +606,7 @@ export function Layout(): React.JSX.Element {
           </div>
         ) : null}
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
+        <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 pb-24 pt-5 sm:px-6 lg:px-8 lg:pt-7">
           <Outlet />
         </main>
       </div>

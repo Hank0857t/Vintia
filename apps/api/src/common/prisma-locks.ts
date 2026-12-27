@@ -125,6 +125,28 @@ export async function lockCatalogName(
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${CATALOG_NAME_LOCK_NS}::int, hashtext(${key}::text))`;
 }
 
+/** Bloquea la fila de un cliente (serializa limite de credito y fiados). */
+export async function lockCustomerRow(
+  tx: Prisma.TransactionClient,
+  customerId: number,
+): Promise<boolean> {
+  const rows = await tx.$queryRaw<Array<{ id: number }>>`
+    SELECT "id" FROM "Customer" WHERE "id" = ${customerId} FOR UPDATE
+  `;
+  return rows.length > 0;
+}
+
+/** Bloquea la fila de una deuda para registrar abonos sin sobrepasar el saldo. */
+export async function lockCustomerDebtRow(
+  tx: Prisma.TransactionClient,
+  debtId: number,
+): Promise<boolean> {
+  const rows = await tx.$queryRaw<Array<{ id: number }>>`
+    SELECT "id" FROM "CustomerDebt" WHERE "id" = ${debtId} FOR UPDATE
+  `;
+  return rows.length > 0;
+}
+
 /** Bloquea la fila de una mesa (`SELECT ... FOR UPDATE`). */
 export async function lockTableRow(
   tx: Prisma.TransactionClient,

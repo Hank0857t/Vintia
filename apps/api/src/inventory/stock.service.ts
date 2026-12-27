@@ -64,6 +64,7 @@ export interface AdjustStockResponse {
 const stockProductInclude = {
   category: { select: { id: true, name: true } },
   area: { select: { id: true, name: true, color: true } },
+  unit: { select: { abbreviation: true } },
   stockLevels: {
     select: { branchId: true, quantity: true, minStock: true, updatedAt: true },
   },
@@ -72,7 +73,9 @@ const stockProductInclude = {
 type StockProduct = Prisma.ProductGetPayload<{ include: typeof stockProductInclude }>;
 
 const movementInclude = {
-  product: { select: { id: true, name: true, sku: true, unit: true } },
+  product: {
+    select: { id: true, name: true, sku: true, unit: { select: { abbreviation: true } } },
+  },
   createdBy: { select: { id: true, name: true } },
 } satisfies Prisma.InventoryMovementInclude;
 
@@ -90,7 +93,7 @@ function toStockItem(product: StockProduct, branchId: number): StockItemResponse
       id: product.id,
       name: product.name,
       sku: product.sku,
-      unit: product.unit,
+      unit: product.unit.abbreviation,
       area: product.area,
       isActive: product.isActive,
       category: product.category,
@@ -107,7 +110,7 @@ function toMovementResponse(movement: MovementWithRelations): InventoryMovementR
     id: movement.id,
     branchId: movement.branchId,
     productId: movement.productId,
-    product: movement.product,
+    product: { ...movement.product, unit: movement.product.unit.abbreviation },
     type: movement.type,
     quantity: formatQuantity(movement.quantity),
     unitCost: movement.unitCost ? formatMoney(movement.unitCost) : null,
@@ -276,7 +279,7 @@ export class StockService {
           id: product.id,
           name: product.name,
           sku: product.sku,
-          unit: product.unit,
+          unit: product.unit.abbreviation,
           area: product.area,
           isActive: product.isActive,
           category: product.category,
@@ -308,6 +311,15 @@ export class StockService {
         { name: { contains: query.search, mode: 'insensitive' } },
         { sku: { contains: query.search, mode: 'insensitive' } },
         { barcode: { contains: query.search, mode: 'insensitive' } },
+        { description: { contains: query.search, mode: 'insensitive' } },
+        { category: { name: { contains: query.search, mode: 'insensitive' } } },
+        { brand: { name: { contains: query.search, mode: 'insensitive' } } },
+        { area: { name: { contains: query.search, mode: 'insensitive' } } },
+        {
+          presentations: {
+            some: { name: { contains: query.search, mode: 'insensitive' } },
+          },
+        },
       ];
     }
     const products = await this.prisma.product.findMany({

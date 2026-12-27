@@ -21,6 +21,7 @@ import {
   lockCashBranch,
   lockOpenCashRegister,
 } from '../common/prisma-locks';
+import { isPrismaUniqueError } from '../common/prisma-errors';
 import { PrismaService } from '../prisma/prisma.service';
 
 const registerInclude = {
@@ -301,7 +302,8 @@ export class CashService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<CashRegisterResponse> {
-    return this.prisma.$transaction(async (tx) => {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
       await lockCashBranch(tx, actor.branchId);
 
       const attendance = await tx.attendance.findFirst({
@@ -341,7 +343,13 @@ export class CashService {
       );
 
       return toRegisterResponse(register, emptyTotals(initialAmount));
-    });
+      });
+    } catch (error: unknown) {
+      if (isPrismaUniqueError(error)) {
+        throw new ConflictException('Ya hay una caja abierta en este local.');
+      }
+      throw error;
+    }
   }
 
   async addMovement(
@@ -478,18 +486,22 @@ export class CashService {
         type: true,
         amount: true,
         payment: { select: { method: true } },
+        paymentRefund: { select: { payment: { select: { method: true } } } },
       },
     });
     let income = new Prisma.Decimal(0);
     let expense = new Prisma.Decimal(0);
+    let cashExpense = new Prisma.Decimal(0);
     let manualIncome = new Prisma.Decimal(0);
+    const grossByMethod = emptyPaymentMethods();
+    const refundsByMethod = emptyPaymentMethods();
     const byPaymentMethod = emptyPaymentMethods();
 
     for (const row of rows) {
       if (row.type === 'INGRESO') {
         income = income.plus(row.amount);
         if (row.payment) {
-          byPaymentMethod[row.payment.method] = byPaymentMethod[row.payment.method].plus(
+          grossByMethod[row.payment.method] = grossByMethod[row.payment.method].plus(
             row.amount,
           );
         } else {
@@ -497,17 +509,30 @@ export class CashService {
         }
       } else {
         expense = expense.plus(row.amount);
+        if (row.paymentRefund) {
+          const method = row.paymentRefund.payment.method;
+          refundsByMethod[method] = refundsByMethod[method].plus(row.amount);
+          // Los reembolsos por medios distintos a efectivo no salen del cajon.
+          if (method === 'EFECTIVO') cashExpense = cashExpense.plus(row.amount);
+        } else {
+          cashExpense = cashExpense.plus(row.amount);
+        }
       }
     }
 
     income = roundMoney(income);
     expense = roundMoney(expense);
+    cashExpense = roundMoney(cashExpense);
     manualIncome = roundMoney(manualIncome);
     for (const method of PAYMENT_METHODS) {
-      byPaymentMethod[method] = roundMoney(byPaymentMethod[method]);
+      grossByMethod[method] = roundMoney(grossByMethod[method]);
+      refundsByMethod[method] = roundMoney(refundsByMethod[method]);
+      byPaymentMethod[method] = roundMoney(
+        grossByMethod[method].minus(refundsByMethod[method]),
+      );
     }
-    const cashIncome = roundMoney(manualIncome.plus(byPaymentMethod.EFECTIVO));
-    const expected = roundMoney(initialAmount.plus(cashIncome).minus(expense));
+    const cashIncome = roundMoney(manualIncome.plus(grossByMethod.EFECTIVO));
+    const expected = roundMoney(initialAmount.plus(cashIncome).minus(cashExpense));
     return { income, expense, expected, manualIncome, cashIncome, byPaymentMethod };
   }
 }

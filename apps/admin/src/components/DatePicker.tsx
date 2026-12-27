@@ -31,7 +31,78 @@ function formatDisplay(date: Date): string {
 }
 
 const triggerClass =
-  'flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-line bg-canvas/60 px-3 text-left text-sm text-ink transition-colors hover:border-line focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
+  'flex h-10 w-full items-center justify-between gap-2 rounded-[10px] border border-line bg-panel/45 px-3 text-left text-sm text-ink transition-colors hover:border-slate-500/50 focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
+
+export function DateRangePicker({
+  from,
+  to,
+  onChange,
+  className,
+}: {
+  from: string;
+  to: string;
+  onChange: (next: { from: string; to: string }) => void;
+  className?: string;
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const [range, setRange] = useState<{ from?: Date; to?: Date }>({ from: undefined, to: undefined });
+  const fromDate = parseDateOnly(from);
+  const toDate = parseDateOnly(to);
+  const label = `${fromDate ? formatDisplay(fromDate) : 'Desde'} — ${
+    toDate ? formatDisplay(toDate) : 'Hasta'
+  }`;
+
+  const handleOpenChange = (next: boolean): void => {
+    if (next) setRange({ from: fromDate, to: toDate });
+    setOpen(next);
+  };
+
+  return (
+    <PopoverPrimitive.Root open={open} onOpenChange={handleOpenChange}>
+      <PopoverPrimitive.Trigger asChild>
+        <button
+          type="button"
+          aria-label={`Rango de fechas: ${label}`}
+          className={cn(
+            'flex h-9 items-center justify-between gap-2.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink transition-colors hover:border-accent/40 focus:border-accent focus:outline-none',
+            className,
+          )}
+        >
+          <CalendarDays className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+          <span className="whitespace-nowrap">{label}</span>
+        </button>
+      </PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          align="end"
+          sideOffset={6}
+          className="z-[80] rounded-2xl border border-line bg-surface p-3 text-ink shadow-2xl"
+        >
+          <DayPicker
+            mode="range"
+            locale={es}
+            selected={range.from || range.to ? { from: range.from, to: range.to } : undefined}
+            defaultMonth={range.from ?? fromDate ?? new Date()}
+            numberOfMonths={1}
+            showOutsideDays
+            fixedWeeks
+            onSelect={(next) => {
+              const nextRange = { from: next?.from, to: next?.to };
+              setRange(nextRange);
+              if (next?.from && next?.to) {
+                onChange({ from: toDateOnly(next.from), to: toDateOnly(next.to) });
+                setOpen(false);
+              }
+            }}
+          />
+          <p className="mt-2 border-t border-line pt-2 text-[11px] text-muted">
+            Selecciona la fecha de inicio y la fecha final.
+          </p>
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  );
+}
 
 export function DatePicker({
   id,

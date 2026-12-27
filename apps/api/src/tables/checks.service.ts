@@ -1,24 +1,38 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { EventEmitter2 } from '@nestjs/event-emitter';
-import type {
-  ChargeCheckInput,
-  MoveItemsInput,
-  SplitCheckInput,
+import {
+  PERMISSIONS,
+  type ApplyCheckDiscountsInput,
+  type ChargeCheckInput,
+  type MoveItemEntry,
+  type MoveItemsInput,
+  type SplitCheckInput,
 } from '@vintia/shared';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
-import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
-import { paidAmountForCheck, recalculateCheckTotal } from '../common/check-totals';
+import { BillingService, type BillingDocumentSummary } from '../billing/billing.service';
+import { can, type AuthUser, type RequestMeta } from '../common/auth/auth-user';
+import {
+  createOpenCheck,
+  paidAmountForCheck,
+  recalculateCheckTotal,
+} from '../common/check-totals';
 import {
   DOMAIN_EVENTS,
   type CheckPaidEvent,
 } from '../common/events/domain-events';
-import { dec, formatMoney, roundMoney } from '../common/money';
+import {
+  calculateLineTotals,
+  dec,
+  formatMoney,
+  roundMoney,
+  roundQuantity,
+} from '../common/money';
 import {
   lockCheckRow,
   lockCheckRows,
@@ -31,11 +45,19 @@ import {
   toCheckResponse,
   type CheckResponse,
 } from './table.types';
+import { OutboxService } from '../common/outbox/outbox.service';
 
 export interface MoveItemsResponse {
   from: CheckResponse;
   to: CheckResponse;
   movedItemIds: number[];
+  createdItemIds: number[];
+}
+
+interface MoveSourceCheck {
+  id: number;
+  sessionId: number;
+  session: { tableId: number };
 }
 
 const BLOCKING_ITEM_STATUSES = [
@@ -56,7 +78,8 @@ export class ChecksService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly activity: ActivityService,
-    private readonly events: EventEmitter2,
+    private readonly outbox: OutboxService,
+    private readonly billing: BillingService,
   ) {}
 
   async split(
@@ -90,15 +113,9 @@ export class ChecksService {
         throw new ConflictException('Solo se puede dividir una cuenta abierta.');
       }
 
-      const count = await tx.check.count({ where: { sessionId: source.sessionId } });
-      const label = input.label ?? `Cuenta ${count + 1}`;
-      const check = await tx.check.create({
-        data: {
-          sessionId: source.sessionId,
-          label,
-          status: 'ABIERTA',
-          total: new Prisma.Decimal(0),
-        },
+      const check = await createOpenCheck(tx, source.sessionId, { label: input.label });
+      const freshCheck = await tx.check.findUniqueOrThrow({
+        where: { id: check.id },
         include: checkInclude,
       });
 
@@ -111,7 +128,8 @@ export class ChecksService {
           {
             sourceCheckId: source.id,
             newCheckId: check.id,
-            label,
+            label: check.label,
+            items: input.items ?? [],
           },
           {
             tableId: source.session.tableId,
@@ -120,7 +138,18 @@ export class ChecksService {
         ),
         tx,
       );
-      return check;
+
+      if (input.items && input.items.length > 0) {
+        await this.applyItemMoves(
+          tx,
+          { id: source.id, sessionId: source.sessionId, session: source.session },
+          check,
+          input.items,
+          actor,
+          meta,
+        );
+      }
+      return tx.check.findUniqueOrThrow({ where: { id: freshCheck.id }, include: checkInclude });
     });
     return toCheckResponse(created);
   }
@@ -130,106 +159,421 @@ export class ChecksService {
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<MoveItemsResponse> {
-    return this.prisma.$transaction(async (tx) => {
-      await lockCheckRows(tx, [input.fromCheckId, input.toCheckId]);
-      const checks = await tx.check.findMany({
-        where: { id: { in: [input.fromCheckId, input.toCheckId] } },
-        include: {
-          session: { select: { id: true, branchId: true, closedAt: true, tableId: true } },
-        },
-      });
-      const fromCheck = checks.find((check) => check.id === input.fromCheckId);
-      const toCheck = checks.find((check) => check.id === input.toCheckId);
-      if (
-        !fromCheck ||
-        !toCheck ||
-        fromCheck.session.branchId !== actor.branchId ||
-        toCheck.session.branchId !== actor.branchId
-      ) {
-        throw new NotFoundException('La cuenta no existe.');
-      }
-      if (fromCheck.sessionId !== toCheck.sessionId) {
-        throw new BadRequestException('Las cuentas deben pertenecer a la misma sesión.');
-      }
-      if (fromCheck.session.closedAt) {
-        throw new ConflictException('La sesión ya está cerrada.');
-      }
-      if (fromCheck.status !== 'ABIERTA' || toCheck.status !== 'ABIERTA') {
-        throw new ConflictException('Solo se pueden mover ítems entre cuentas abiertas.');
-      }
+    return this.prisma
+      .$transaction(async (tx) => {
+        await lockCheckRows(tx, [input.fromCheckId, input.toCheckId]);
+        const checks = await tx.check.findMany({
+          where: { id: { in: [input.fromCheckId, input.toCheckId] } },
+          include: {
+            session: { select: { id: true, branchId: true, closedAt: true, tableId: true } },
+          },
+        });
+        const fromCheck = checks.find((check) => check.id === input.fromCheckId);
+        const toCheck = checks.find((check) => check.id === input.toCheckId);
+        if (
+          !fromCheck ||
+          !toCheck ||
+          fromCheck.session.branchId !== actor.branchId ||
+          toCheck.session.branchId !== actor.branchId
+        ) {
+          throw new NotFoundException('La cuenta no existe.');
+        }
+        if (fromCheck.sessionId !== toCheck.sessionId) {
+          throw new BadRequestException('Las cuentas deben pertenecer a la misma sesión.');
+        }
+        if (fromCheck.session.closedAt) {
+          throw new ConflictException('La sesión ya está cerrada.');
+        }
+        if (fromCheck.status !== 'ABIERTA' || toCheck.status !== 'ABIERTA') {
+          throw new ConflictException('Solo se pueden mover ítems entre cuentas abiertas.');
+        }
 
-      const items = await tx.orderItem.findMany({
-        where: { id: { in: input.orderItemIds }, sessionId: fromCheck.sessionId },
-        select: { id: true, checkId: true, status: true },
-      });
-      if (items.length !== input.orderItemIds.length) {
+        const result = await this.applyItemMoves(
+          tx,
+          fromCheck,
+          toCheck,
+          input.items,
+          actor,
+          meta,
+        );
+
+        const freshFrom = await tx.check.findUniqueOrThrow({
+          where: { id: fromCheck.id },
+          include: checkInclude,
+        });
+        const freshTo = await tx.check.findUniqueOrThrow({
+          where: { id: toCheck.id },
+          include: checkInclude,
+        });
+        return {
+          from: freshFrom,
+          to: freshTo,
+          movedItemIds: result.movedItemIds,
+          createdItemIds: result.createdItemIds,
+        };
+      })
+      .then((result) => ({
+        from: toCheckResponse(result.from),
+        to: toCheckResponse(result.to),
+        movedItemIds: result.movedItemIds,
+        createdItemIds: result.createdItemIds,
+      }));
+  }
+
+  /**
+   * Mueve cantidades totales o parciales de ítems de una cuenta abierta a otra de
+   * la misma sesión. Un movimiento parcial reduce la línea de origen y crea una
+   * línea nueva enlazada con `splitFromId`, conservando snapshot fiscal y estado.
+   */
+  private async applyItemMoves(
+    tx: Prisma.TransactionClient,
+    fromCheck: MoveSourceCheck,
+    toCheck: { id: number },
+    entries: MoveItemEntry[],
+    actor: AuthUser,
+    meta: RequestMeta,
+  ): Promise<{ movedItemIds: number[]; createdItemIds: number[] }> {
+    const itemIds = entries.map((entry) => entry.orderItemId);
+    const items = await tx.orderItem.findMany({
+      where: { id: { in: itemIds }, sessionId: fromCheck.sessionId },
+    });
+    const itemById = new Map(items.map((item) => [item.id, item]));
+    for (const entry of entries) {
+      const item = itemById.get(entry.orderItemId);
+      if (!item) {
         throw new BadRequestException(
           'Alguno de los ítems indicados no existe en la sesión.',
         );
       }
-      for (const item of items) {
-        if (item.checkId !== fromCheck.id) {
+      if (item.checkId !== fromCheck.id) {
+        throw new BadRequestException(
+          'Todos los ítems deben pertenecer a la cuenta de origen.',
+        );
+      }
+      if (item.status === 'ANULADO') {
+        throw new ConflictException('No se pueden mover ítems anulados.');
+      }
+      const movedCheck = dec(entry.quantity);
+      if (
+        movedCheck.lessThan(item.quantity) &&
+        (item.discountType !== null || item.discountAmount.greaterThan(0))
+      ) {
+        throw new ConflictException(
+          'No se puede mover o dividir parcialmente una linea con descuento. Quita el descuento primero.',
+        );
+      }
+      if (movedCheck.greaterThan(item.quantity)) {
+        throw new BadRequestException(
+          `La cantidad a mover (${entry.quantity}) supera la del ítem #${item.id} (${item.quantity.toFixed(3)}).`,
+        );
+      }
+    }
+
+    const movedItemIds: number[] = [];
+    const createdItemIds: number[] = [];
+    for (const entry of entries) {
+      const item = itemById.get(entry.orderItemId);
+      if (!item) continue;
+      const movedQuantity = dec(entry.quantity);
+      const remaining = item.quantity.minus(movedQuantity);
+      if (remaining.isZero()) {
+        await tx.orderItem.update({
+          where: { id: item.id },
+          data: { checkId: toCheck.id },
+        });
+        movedItemIds.push(item.id);
+        continue;
+      }
+
+      const sourceTotals = calculateLineTotals(
+        item.unitPrice,
+        remaining,
+        item.taxRate,
+        item.priceIncludesIgv,
+        item.taxAffectation,
+      );
+      await tx.orderItem.update({
+        where: { id: item.id },
+        data: {
+          quantity: remaining,
+          baseQuantity: roundQuantity(item.factor.times(remaining)),
+          taxableBase: sourceTotals.taxableBase,
+          igvAmount: sourceTotals.igvAmount,
+          lineTotal: sourceTotals.lineTotal,
+        },
+      });
+      const movedTotals = calculateLineTotals(
+        item.unitPrice,
+        movedQuantity,
+        item.taxRate,
+        item.priceIncludesIgv,
+        item.taxAffectation,
+      );
+      if (
+        movedQuantity.lessThan(item.quantity) &&
+        (item.discountType !== null || item.discountAmount.greaterThan(0))
+      ) {
+        throw new ConflictException(
+          'No se puede mover o dividir parcialmente una linea con descuento. Quita el descuento primero.',
+        );
+      }
+      const created = await tx.orderItem.create({
+        data: {
+          sessionId: item.sessionId,
+          checkId: toCheck.id,
+          productId: item.productId,
+          presentationId: item.presentationId,
+          presentationName: item.presentationName,
+          factor: item.factor,
+          baseQuantity: roundQuantity(item.factor.times(movedQuantity)),
+          quantity: movedQuantity,
+          unitPrice: item.unitPrice,
+          saleChannel: item.saleChannel,
+          discountType: item.discountType,
+          discountValue: item.discountValue,
+          discountQuantity: item.discountQuantity,
+          discountAmount: item.discountAmount,
+          discountReason: item.discountReason,
+          taxAffectation: item.taxAffectation,
+          taxRate: item.taxRate,
+          priceIncludesIgv: item.priceIncludesIgv,
+          taxableBase: movedTotals.taxableBase,
+          igvAmount: movedTotals.igvAmount,
+          lineTotal: movedTotals.lineTotal,
+          notes: item.notes,
+          status: item.status,
+          createdByGuestId: item.createdByGuestId,
+          createdByUserId: item.createdByUserId,
+          confirmedById: item.confirmedById,
+          confirmedAt: item.confirmedAt,
+          acceptedById: item.acceptedById,
+          acceptedAt: item.acceptedAt,
+          preparedById: item.preparedById,
+          preparedAt: item.preparedAt,
+          readyAt: item.readyAt,
+          deliveredById: item.deliveredById,
+          deliveredAt: item.deliveredAt,
+          cancelledById: item.cancelledById,
+          cancelledAt: item.cancelledAt,
+          cancelReason: item.cancelReason,
+          escalatedAt: item.escalatedAt,
+          stockDeductedAt: item.stockDeductedAt,
+          splitFromId: item.id,
+          createdAt: item.createdAt,
+        },
+        select: { id: true },
+      });
+      movedItemIds.push(item.id);
+      createdItemIds.push(created.id);
+    }
+
+    const fromTotal = await recalculateCheckTotal(tx, fromCheck.id);
+    const toTotal = await recalculateCheckTotal(tx, toCheck.id);
+    const fromPaid = await paidAmountForCheck(tx, fromCheck.id);
+    if (fromTotal.lessThan(fromPaid)) {
+      throw new ConflictException(
+        `El total de la cuenta de origen quedaría por debajo de lo ya pagado (S/ ${formatMoney(fromPaid)}).`,
+      );
+    }
+
+    await this.activity.record(
+      this.buildActivity(
+        actor,
+        meta,
+        'check.items_moved',
+        fromCheck.id,
+        {
+          fromCheckId: fromCheck.id,
+          toCheckId: toCheck.id,
+          orderItemIds: movedItemIds,
+          items: entries,
+          createdItemIds,
+          fromTotal: formatMoney(fromTotal),
+          toTotal: formatMoney(toTotal),
+        },
+        {
+          tableId: fromCheck.session.tableId,
+          sessionId: fromCheck.sessionId,
+        },
+      ),
+      tx,
+    );
+    return { movedItemIds, createdItemIds };
+  }
+
+  async applyDiscounts(
+    checkId: number,
+    input: ApplyCheckDiscountsInput,
+    actor: AuthUser,
+    meta: RequestMeta,
+  ): Promise<CheckResponse> {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const locked = await lockCheckRow(tx, checkId);
+      if (!locked) throw new NotFoundException('La cuenta no existe.');
+      const check = await tx.check.findFirst({
+        where: { id: checkId, session: { branchId: actor.branchId } },
+        include: {
+          session: { select: { id: true, branchId: true, closedAt: true, tableId: true } },
+        },
+      });
+      if (!check) throw new NotFoundException('La cuenta no existe.');
+      if (check.session.closedAt) {
+        throw new ConflictException('La sesion ya esta cerrada.');
+      }
+      if (check.status === 'PAGADA') {
+        throw new ConflictException('La cuenta ya fue pagada.');
+      }
+      if (check.status === 'ANULADA') {
+        throw new ConflictException('La cuenta esta anulada.');
+      }
+      const beforeTotal = check.total;
+
+      for (const entry of input.items ?? []) {
+        const item = await tx.orderItem.findFirst({
+          where: { id: entry.orderItemId, checkId },
+          select: {
+            id: true,
+            quantity: true,
+            unitPrice: true,
+            status: true,
+          },
+        });
+        if (!item) {
           throw new BadRequestException(
-            'Todos los ítems deben pertenecer a la cuenta de origen.',
+            `El pedido #${entry.orderItemId} no pertenece a la cuenta.`,
           );
         }
         if (item.status === 'ANULADO') {
-          throw new ConflictException('No se pueden mover ítems anulados.');
+          throw new ConflictException('No se puede descontar un pedido anulado.');
+        }
+        if (entry.discount === null) {
+          await tx.orderItem.update({
+            where: { id: item.id },
+            data: {
+              discountType: null,
+              discountValue: null,
+              discountQuantity: null,
+              discountReason: null,
+            },
+          });
+          continue;
+        }
+        const quantity =
+          entry.discount.quantity !== undefined ? dec(entry.discount.quantity) : item.quantity;
+        if (quantity.greaterThan(item.quantity)) {
+          throw new BadRequestException(
+            `La cantidad con descuento (${quantity.toFixed(3)}) supera la del pedido #${item.id} (${item.quantity.toFixed(3)}).`,
+          );
+        }
+        const value = dec(entry.discount.value);
+        if (entry.discount.type === 'FIXED') {
+          const maxDiscount = roundMoney(item.unitPrice.times(quantity));
+          if (value.greaterThan(maxDiscount)) {
+            throw new BadRequestException(
+              `El descuento fijo (S/ ${formatMoney(value)}) supera el importe de la linea (S/ ${formatMoney(maxDiscount)}).`,
+            );
+          }
+        }
+        await tx.orderItem.update({
+          where: { id: item.id },
+          data: {
+            discountType: entry.discount.type,
+            discountValue: value,
+            discountQuantity: quantity,
+            discountReason: input.reason ?? null,
+          },
+        });
+      }
+
+      if (input.checkDiscount !== undefined) {
+        if (input.checkDiscount === null) {
+          await tx.check.update({
+            where: { id: checkId },
+            data: {
+              discountType: null,
+              discountValue: null,
+              discountReason: null,
+            },
+          });
+        } else {
+          await tx.check.update({
+            where: { id: checkId },
+            data: {
+              discountType: input.checkDiscount.type,
+              discountValue: dec(input.checkDiscount.value),
+              discountReason: input.reason ?? null,
+            },
+          });
         }
       }
 
-      await tx.orderItem.updateMany({
-        where: { id: { in: input.orderItemIds }, checkId: fromCheck.id },
-        data: { checkId: toCheck.id },
-      });
-      const fromTotal = await recalculateCheckTotal(tx, fromCheck.id);
-      const toTotal = await recalculateCheckTotal(tx, toCheck.id);
-      const fromPaid = await paidAmountForCheck(tx, fromCheck.id);
-      if (fromTotal.lessThan(fromPaid)) {
+      const newTotal = await recalculateCheckTotal(tx, checkId);
+      const paid = await paidAmountForCheck(tx, checkId);
+      if (newTotal.lessThan(paid)) {
         throw new ConflictException(
-          `El total de la cuenta de origen quedaría por debajo de lo ya pagado (S/ ${formatMoney(fromPaid)}).`,
+          `El total con descuento (S/ ${formatMoney(newTotal)}) queda por debajo de lo ya pagado (S/ ${formatMoney(paid)}).`,
         );
       }
 
+      const updatedCheck = await tx.check.findUniqueOrThrow({
+        where: { id: checkId },
+        select: {
+          discountType: true,
+          discountValue: true,
+          discountAmount: true,
+          discountReason: true,
+        },
+      });
       await this.activity.record(
         this.buildActivity(
           actor,
           meta,
-          'check.items_moved',
-          fromCheck.id,
+          'check.discount_applied',
+          checkId,
           {
-            fromCheckId: fromCheck.id,
-            toCheckId: toCheck.id,
-            orderItemIds: input.orderItemIds,
-            fromTotal: formatMoney(fromTotal),
-            toTotal: formatMoney(toTotal),
+            reason: input.reason ?? null,
+            beforeTotal: formatMoney(beforeTotal),
+            afterTotal: formatMoney(newTotal),
+            checkDiscount:
+              input.checkDiscount === undefined
+                ? null
+                : updatedCheck.discountType
+                  ? {
+                      type: updatedCheck.discountType,
+                      value:
+                        updatedCheck.discountValue === null
+                          ? null
+                          : formatMoney(updatedCheck.discountValue),
+                      amount: formatMoney(updatedCheck.discountAmount),
+                      reason: updatedCheck.discountReason,
+                    }
+                  : null,
+            items: (input.items ?? []).map((entry) => ({
+              orderItemId: entry.orderItemId,
+              discount:
+                entry.discount === null
+                  ? null
+                  : {
+                      type: entry.discount.type,
+                      value: formatMoney(dec(entry.discount.value)),
+                      quantity: entry.discount.quantity ?? null,
+                    },
+            })),
           },
           {
-            tableId: fromCheck.session.tableId,
-            sessionId: fromCheck.sessionId,
+            tableId: check.session.tableId,
+            sessionId: check.sessionId,
           },
         ),
         tx,
       );
 
-      const freshFrom = await tx.check.findUniqueOrThrow({
-        where: { id: fromCheck.id },
+      return tx.check.findUniqueOrThrow({
+        where: { id: checkId },
         include: checkInclude,
       });
-      const freshTo = await tx.check.findUniqueOrThrow({
-        where: { id: toCheck.id },
-        include: checkInclude,
-      });
-      return {
-        from: freshFrom,
-        to: freshTo,
-        movedItemIds: input.orderItemIds,
-      };
-    }).then((result) => ({
-      from: toCheckResponse(result.from),
-      to: toCheckResponse(result.to),
-      movedItemIds: result.movedItemIds,
-    }));
+    });
+    return toCheckResponse(result);
   }
 
   async pay(
@@ -306,6 +650,24 @@ export class ChecksService {
           `El monto (S/ ${formatMoney(amount)}) supera el saldo pendiente (S/ ${formatMoney(remaining)}).`,
         );
       }
+      if (input.method !== 'EFECTIVO' && input.cashReceived !== undefined) {
+        throw new BadRequestException(
+          'Solo el pago en efectivo permite indicar efectivo recibido.',
+        );
+      }
+      let cashReceived: Prisma.Decimal | null = null;
+      let changeAmount: Prisma.Decimal | null = null;
+      if (input.method === 'EFECTIVO') {
+        const received =
+          input.cashReceived !== undefined ? roundMoney(dec(input.cashReceived)) : amount;
+        if (received.lessThan(amount)) {
+          throw new BadRequestException(
+            `El efectivo recibido (S/ ${formatMoney(received)}) no alcanza para el pago (S/ ${formatMoney(amount)}).`,
+          );
+        }
+        cashReceived = received;
+        changeAmount = roundMoney(received.minus(amount));
+      }
 
       const cashRegisterId = await lockOpenCashRegister(tx, actor.branchId);
       if (cashRegisterId === null) {
@@ -317,6 +679,14 @@ export class ChecksService {
       const now = new Date();
       const after = roundMoney(remaining.minus(amount));
       const fullyPaid = after.isZero();
+      if (input.billing && !fullyPaid) {
+        throw new BadRequestException(
+          'El comprobante se emite al completar el pago de la cuenta.',
+        );
+      }
+      if (input.billing && !can(actor, PERMISSIONS.facturacion.emitir)) {
+        throw new ForbiddenException('No tienes permiso para emitir comprobantes electronicos.');
+      }
       const paidTotal = roundMoney(paidBefore.plus(amount));
       const labelSuffix = check.label ? ` - ${check.label}` : '';
       const concept = `Cobro cuenta #${check.id}${labelSuffix}`.slice(0, 200);
@@ -341,6 +711,8 @@ export class ChecksService {
           cashMovementId: movement.id,
           method: input.method,
           amount,
+          cashReceived,
+          changeAmount,
           reference,
           createdById: actor.id,
         },
@@ -354,18 +726,6 @@ export class ChecksService {
         },
       });
 
-      if (fullyPaid) {
-        const openChecks = await tx.check.count({
-          where: { sessionId: check.sessionId, status: 'ABIERTA' },
-        });
-        if (openChecks === 0) {
-          await tx.table.update({
-            where: { id: check.session.tableId },
-            data: { status: 'POR_COBRAR' },
-          });
-        }
-      }
-
       await this.activity.record(
         this.buildActivity(
           actor,
@@ -378,6 +738,8 @@ export class ChecksService {
             cashRegisterId,
             method: input.method,
             amount: formatMoney(amount),
+            cashReceived: cashReceived === null ? null : formatMoney(cashReceived),
+            changeAmount: changeAmount === null ? null : formatMoney(changeAmount),
             reference,
             total: formatMoney(total),
             paidTotal: formatMoney(paidTotal),
@@ -417,6 +779,29 @@ export class ChecksService {
         );
       }
 
+      if (fullyPaid) {
+        const payload: CheckPaidEvent = {
+          branchId: actor.branchId,
+          checkId: check.id,
+          sessionId: check.sessionId,
+          tableId: check.session.tableId,
+          tableNumber: check.session.table.number,
+          total: formatMoney(total),
+          paidById: actor.id,
+          paidAt: now.toISOString(),
+        };
+        await this.outbox.enqueueInTx(tx, DOMAIN_EVENTS.CHECK_PAID, payload);
+      }
+      const billingDoc =
+        input.billing && fullyPaid
+          ? await this.billing.createForCheckInTx(tx, {
+              checkId: check.id,
+              branchId: actor.branchId,
+              actor,
+              meta,
+              request: input.billing,
+            })
+          : null;
       const fresh = await tx.check.findUniqueOrThrow({
         where: { id: check.id },
         include: checkInclude,
@@ -428,23 +813,20 @@ export class ChecksService {
         sessionId: check.sessionId,
         tableId: check.session.tableId,
         tableNumber: check.session.table.number,
+        billingId: billingDoc?.id ?? null,
       };
     });
 
-    if (result.fullyPaid) {
-      const payload: CheckPaidEvent = {
-        branchId: actor.branchId,
-        checkId: result.check.id,
-        sessionId: result.sessionId,
-        tableId: result.tableId,
-        tableNumber: result.tableNumber,
-        total: formatMoney(result.total),
-        paidById: actor.id,
-        paidAt: new Date().toISOString(),
-      };
-      this.events.emit(DOMAIN_EVENTS.CHECK_PAID, payload);
+    let billing: BillingDocumentSummary | null = null;
+    if (result.billingId !== null) {
+      try {
+        billing = await this.billing.processDocument(result.billingId);
+      } catch {
+        billing = await this.billing.getSummary(result.billingId);
+      }
     }
-    return toCheckResponse(result.check);
+    const response = toCheckResponse(result.check);
+    return billing ? { ...response, billing } : response;
   }
 
   private buildActivity(

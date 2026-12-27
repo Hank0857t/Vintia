@@ -37,29 +37,51 @@ function leafKeys(node: PermissionTreeNode): PermissionKey[] {
   return node.children.flatMap(leafKeys);
 }
 
+function filterPermissionTree(
+  nodes: readonly PermissionTreeNode[],
+  term: string,
+): PermissionTreeNode[] {
+  if (!term) return [...nodes];
+  const result: PermissionTreeNode[] = [];
+  for (const node of nodes) {
+    if (normalizeSearch(node.name).includes(term) || node.key.toLowerCase().includes(term)) {
+      result.push(node);
+      continue;
+    }
+    if (!node.children || node.children.length === 0) continue;
+    const children = filterPermissionTree(node.children, term);
+    if (children.length > 0) result.push({ ...node, children });
+  }
+  return result;
+}
+
 function PermissionGroup({
   node,
   selected,
   canGrant,
   onToggle,
+  forceOpen = false,
 }: {
   node: PermissionTreeNode;
   selected: PermissionKey[];
   canGrant: (key: PermissionKey) => boolean;
   onToggle: (keys: PermissionKey[], checked: boolean) => void;
+  forceOpen?: boolean;
 }): React.JSX.Element {
   const leaves = leafKeys(node);
   const grantable = leaves.filter(canGrant);
   const chosen = grantable.filter((key) => selected.includes(key));
   const all = grantable.length > 0 && chosen.length === grantable.length;
   const partial = chosen.length > 0 && !all;
+  const [open, setOpen] = useState(() => chosen.length > 0);
+  const isOpen = forceOpen || open;
   return (
-    <fieldset className="rounded-xl border border-line bg-canvas/40 p-3.5">
-      <legend className="px-1">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-semibold text-ink">
+    <div className="rounded-xl border border-line bg-canvas/40 p-3.5">
+      <div className="flex items-start justify-between gap-2">
+        <label className="inline-flex cursor-pointer items-start gap-2 text-sm font-semibold text-ink">
           <input
             type="checkbox"
-            className="h-4 w-4 accent-[var(--color-accent)]"
+            className="mt-0.5 h-4 w-4 accent-[var(--color-accent)]"
             checked={all}
             disabled={grantable.length === 0}
             ref={(element) => {
@@ -67,47 +89,60 @@ function PermissionGroup({
             }}
             onChange={() => onToggle(grantable, !all)}
           />
-          {node.name}
-          <span className="text-[11px] font-normal text-muted">
-            ({chosen.length}/{grantable.length})
+          <span>
+            {node.name}{' '}
+            <span className="text-[11px] font-normal text-muted">
+              ({chosen.length}/{grantable.length})
+            </span>
           </span>
         </label>
-      </legend>
-      <div className="grid gap-1 sm:grid-cols-2">
-        {node.children?.map((child) =>
-          child.children && child.children.length > 0 ? (
-            <div key={child.key} className="sm:col-span-2">
-              <PermissionGroup
-                node={child}
-                selected={selected}
-                canGrant={canGrant}
-                onToggle={onToggle}
-              />
-            </div>
-          ) : (
-            <label
-              key={child.key}
-              className={cn(
-                'flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-panel',
-                selected.includes(child.key as PermissionKey) ? 'text-ink' : 'text-muted',
-                !canGrant(child.key as PermissionKey) && 'cursor-not-allowed opacity-45',
-              )}
-            >
-              <input
-                type="checkbox"
-                className="mt-0.5 h-4 w-4 accent-[var(--color-accent)]"
-                checked={selected.includes(child.key as PermissionKey)}
-                disabled={!canGrant(child.key as PermissionKey)}
-                onChange={(event) =>
-                  onToggle([child.key as PermissionKey], event.target.checked)
-                }
-              />
-              <span>{child.name}</span>
-            </label>
-          ),
-        )}
+        <button
+          type="button"
+          onClick={() => setOpen((current) => !current)}
+          aria-expanded={isOpen}
+          className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-panel"
+        >
+          {isOpen ? 'Ocultar' : 'Ver permisos'}
+        </button>
       </div>
-    </fieldset>
+      {isOpen ? (
+        <div className="mt-3 grid gap-1 sm:grid-cols-2">
+          {node.children?.map((child) =>
+            child.children && child.children.length > 0 ? (
+              <div key={child.key} className="sm:col-span-2">
+                <PermissionGroup
+                  node={child}
+                  selected={selected}
+                  canGrant={canGrant}
+                  onToggle={onToggle}
+                  forceOpen={forceOpen}
+                />
+              </div>
+            ) : (
+              <label
+                key={child.key}
+                className={cn(
+                  'flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-panel',
+                  selected.includes(child.key as PermissionKey) ? 'text-ink' : 'text-muted',
+                  !canGrant(child.key as PermissionKey) && 'cursor-not-allowed opacity-45',
+                )}
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 accent-[var(--color-accent)]"
+                  checked={selected.includes(child.key as PermissionKey)}
+                  disabled={!canGrant(child.key as PermissionKey)}
+                  onChange={(event) =>
+                    onToggle([child.key as PermissionKey], event.target.checked)
+                  }
+                />
+                <span>{child.name}</span>
+              </label>
+            ),
+          )}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -123,6 +158,7 @@ export function RolesPage(): React.JSX.Element {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [permissions, setPermissions] = useState<PermissionKey[]>([]);
+  const [permSearch, setPermSearch] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
   const rolesQuery = useQuery({
@@ -135,6 +171,7 @@ export function RolesPage(): React.JSX.Element {
     setName('');
     setDescription('');
     setPermissions([]);
+    setPermSearch('');
     setFormError(null);
     setDialogOpen(true);
   };
@@ -144,6 +181,7 @@ export function RolesPage(): React.JSX.Element {
     setName(role.name);
     setDescription(role.description ?? '');
     setPermissions([...role.permissions]);
+    setPermSearch('');
     setFormError(null);
     setDialogOpen(true);
   };
@@ -558,16 +596,42 @@ export function RolesPage(): React.JSX.Element {
             </Badge>
           </div>
 
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label="Buscar permisos"
+              placeholder="Buscar permiso o módulo..."
+              value={permSearch}
+              className="h-9 pl-8"
+              onChange={(event) => setPermSearch(event.target.value)}
+            />
+          </div>
+
           <div className="scrollbar-thin max-h-[52vh] space-y-3 overflow-y-auto pr-1">
-            {PERMISSION_TREE.map((module) => (
-              <PermissionGroup
-                key={module.key}
-                node={module}
-                selected={permissions}
-                canGrant={(key) => can(key)}
-                onToggle={togglePermissions}
-              />
-            ))}
+            {(() => {
+              const term = normalizeSearch(permSearch);
+              const visibleTree = filterPermissionTree(PERMISSION_TREE, term);
+              if (visibleTree.length === 0) {
+                return (
+                  <p className="rounded-xl border border-line bg-canvas/40 px-3 py-6 text-center text-xs text-muted">
+                    Sin permisos que coincidan con la búsqueda.
+                  </p>
+                );
+              }
+              return visibleTree.map((module) => (
+                <PermissionGroup
+                  key={module.key}
+                  node={module}
+                  selected={permissions}
+                  canGrant={(key) => can(key)}
+                  onToggle={togglePermissions}
+                  forceOpen={term.length > 0}
+                />
+              ));
+            })()}
           </div>
 
           {formError ? (

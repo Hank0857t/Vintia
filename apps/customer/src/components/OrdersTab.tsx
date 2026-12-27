@@ -10,6 +10,7 @@ import {
   orderStatusTone,
 } from '../lib/format';
 import { newIdempotencyKey } from '../lib/store';
+import { formatQty } from '../lib/quantity';
 import type { GuestOrderItem, GuestOrderListResponse, GuestOrderStatus } from '../lib/types';
 import { Badge, Button, Card, ErrorState, LoadingBlock, centsToMoney, toCents } from './ui';
 
@@ -88,10 +89,14 @@ function OrderCard({
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
           <span className="font-mono flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-panel text-sm font-semibold text-[var(--brand)]">
-            {item.quantity}×
+            {formatQty(item.quantity)}×
           </span>
           <div className="min-w-0">
-            <p className="font-display text-[1.08rem] font-medium leading-snug">{item.productName}</p>
+            <p className="font-display text-[1.08rem] font-medium leading-snug">
+              {item.productName}
+              {item.presentationName ? ` (${item.presentationName})` : ''}
+              {item.saleChannel === 'PARA_LLEVAR' ? ' · Para llevar' : ''}
+            </p>
             <p className="font-mono mt-0.5 text-[11px] text-muted">
               {formatTime(item.createdAt)} · {centsToMoney(toCents(item.lineTotal))}
             </p>

@@ -351,14 +351,22 @@ export function UsersPage(): React.JSX.Element {
                 <div className="flex items-start gap-3">
                   <span
                     className={cn(
-                      'flex h-11 w-11 shrink-0 items-center justify-center rounded-full border text-sm font-semibold',
+                      'flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full border text-sm font-semibold',
                       user.isActive
                         ? 'border-accent/35 bg-accent/10 text-accent'
                         : 'border-line bg-panel text-muted',
                     )}
                     aria-hidden="true"
                   >
-                    {initials(user.name)}
+                    {user.avatarUrl ? (
+                      <img
+                        src={user.avatarUrl}
+                        alt=""
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      initials(user.name)
+                    )}
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-start justify-between gap-2">

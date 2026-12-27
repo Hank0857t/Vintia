@@ -5,7 +5,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import argon2 from 'argon2';
 import {
@@ -26,11 +25,13 @@ import {
 import { isPrismaUniqueError } from '../common/prisma-errors';
 import { lockAdminInvariant, lockRoleRow } from '../common/prisma-locks';
 import { PrismaService } from '../prisma/prisma.service';
+import { OutboxService } from '../common/outbox/outbox.service';
 
 export interface UserResponse {
   id: number;
   email: string;
   name: string;
+  avatarUrl: string | null;
   roleId: number;
   role: { id: number; name: string; isSystem: boolean };
   workArea: WorkAreaRef | null;
@@ -54,6 +55,7 @@ const userSelect = {
   id: true,
   email: true,
   name: true,
+  avatarUrl: true,
   roleId: true,
   workArea: { select: { id: true, name: true } },
   isActive: true,
@@ -124,7 +126,7 @@ function rolePermissionKeys(role: {
 export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly eventEmitter: EventEmitter2,
+    private readonly outbox: OutboxService,
     private readonly activity: ActivityService,
   ) {}
 
@@ -306,7 +308,7 @@ export class UsersService {
         reason: 'user.role.changed',
         updatedAt: new Date().toISOString(),
       };
-      this.eventEmitter.emit(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
+      await this.outbox.enqueue(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
     }
 
     return this.getById(id);
@@ -648,6 +650,7 @@ export class UsersService {
       id: user.id,
       email: user.email,
       name: user.name,
+      avatarUrl: user.avatarUrl,
       roleId: user.roleId,
       role: user.role,
       workArea: user.workArea,

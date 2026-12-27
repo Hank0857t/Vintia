@@ -100,7 +100,14 @@ try {
   );
   const ROUTE_DECORATORS = new Set(['Get', 'Post', 'Patch', 'Put', 'Delete']);
   const WRITE_DECORATORS = new Set(['Post', 'Patch', 'Put', 'Delete']);
-  const AUTH_ONLY_ROUTES = new Set(['logout', 'me']);
+  // EX-03: perfil propio (cualquier JWT del personal, sin permiso específico).
+  const AUTH_ONLY_ROUTES = new Set([
+    'logout',
+    'me',
+    'updateMe',
+    'uploadAvatar',
+    'removeAvatar',
+  ]);
   // Excepción EX-02 de CONSTRAINTS.md: progreso de guías solo con JWT del personal.
   const JWT_ONLY_ROUTE_EXCEPTIONS = new Set([
     'guides.controller.ts:getProgress',

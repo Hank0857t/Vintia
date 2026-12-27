@@ -16,6 +16,9 @@ function readTheme(): AppTheme {
 function applyTheme(theme: AppTheme): void {
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.theme = theme;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', theme === 'dark' ? '#0b0b0d' : '#fbf6ef');
   }
 }
 

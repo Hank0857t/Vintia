@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { HttpException, HttpStatus, Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { RedisService } from '../common/redis/redis.service';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface AttendanceQrCodeResponse {
@@ -35,9 +36,9 @@ interface QrFailureState {
  * base de datos. Se acepta también el código de la franja anterior para
  * tolerar que la pantalla haya rotado mientras el empleado escribía.
  *
- * Los intentos fallidos se limitan por usuario con un contador en memoria
- * (5 fallos en 10 minutos bloquean 5 minutos). El contador es local al proceso:
- * con varias instancias de la API el límite se aplica por instancia.
+ * Los intentos fallidos se limitan por usuario (5 fallos en 10 minutos
+ * bloquean 5 minutos). Con Redis el contador y el bloqueo son compartidos
+ * entre instancias; sin Redis se usa un mapa en memoria local.
  */
 @Injectable()
 export class AttendanceQrService {
@@ -46,10 +47,28 @@ export class AttendanceQrService {
   constructor(
     private readonly config: ConfigService,
     private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
   ) {}
 
+  private redisKey(branchId: number, userId: number): string {
+    return `vintia:attendance-qr:${branchId}:${userId}`;
+  }
+
   /** Lanza 429 si el usuario tiene el intento de QR bloqueado temporalmente. */
-  assertCanAttempt(branchId: number, userId: number): void {
+  async assertCanAttempt(branchId: number, userId: number): Promise<void> {
+    if (this.redis.isEnabled()) {
+      const lockMs = await this.redis.pttl(`${this.redisKey(branchId, userId)}:fail:lock`);
+      if (lockMs !== null) {
+        if (lockMs > 0) {
+          const seconds = Math.max(1, Math.ceil(lockMs / 1000));
+          throw new HttpException(
+            `Demasiados códigos QR incorrectos. Intenta de nuevo en ${seconds} s.`,
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+        return;
+      }
+    }
     const key = this.key(branchId, userId);
     const state = this.failures.get(key);
     if (!state || state.lockedUntil === 0) return;
@@ -62,12 +81,29 @@ export class AttendanceQrService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    // El bloqueo venció: se limpia el estado.
+    // El bloqueo vencio: se limpia el estado.
     this.failures.delete(key);
   }
 
-  /** Registra un código QR incorrecto; lanza 429 si se alcanza el límite. */
-  registerFailure(branchId: number, userId: number): void {
+  /** Registra un codigo QR incorrecto; lanza 429 si se alcanza el limite. */
+  async registerFailure(branchId: number, userId: number): Promise<void> {
+    if (this.redis.isEnabled()) {
+      const lockedMs = await this.redis.recordFailureWithLockout(
+        `${this.redisKey(branchId, userId)}:fail`,
+        QR_FAILURE_WINDOW_MS,
+        QR_MAX_FAILURES,
+        QR_LOCKOUT_MS,
+      );
+      if (lockedMs !== null) {
+        if (lockedMs > 0) {
+          throw new HttpException(
+            'Demasiados códigos QR incorrectos. Espera unos minutos antes de intentar nuevamente.',
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+        return;
+      }
+    }
     const key = this.key(branchId, userId);
     const now = Date.now();
     const state = this.failures.get(key) ?? { failures: [], lockedUntil: 0 };
@@ -87,9 +123,13 @@ export class AttendanceQrService {
     }
   }
 
-  /** Limpia el contador de fallos tras un código válido. */
-  resetFailures(branchId: number, userId: number): void {
+  /** Limpia el contador de fallos tras un codigo valido. */
+  async resetFailures(branchId: number, userId: number): Promise<void> {
     this.failures.delete(this.key(branchId, userId));
+    if (this.redis.isEnabled()) {
+      const base = this.redisKey(branchId, userId);
+      await this.redis.deleteKeys([`${base}:fail`, `${base}:fail:lock`]);
+    }
   }
 
   async getCurrentCode(branchId: number): Promise<AttendanceQrCodeResponse> {

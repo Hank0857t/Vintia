@@ -7,10 +7,9 @@
  * - Variable `DATABASE_URL` disponible (el script `test` carga el `.env` raíz).
  *
  * Son pruebas de caja negra contra la API; usan Prisma directamente solo para
- * verificar efectos en base de datos y para montar/limpiar fixtures. La suite
- * limita los logins a 10 por minuto (límite del endpoint), así que si se
- * ejecuta dos veces seguidas en menos de un minuto el segundo login puede
- * responder 429: espera un minuto o reinicia la API.
+ * verificar efectos en base de datos y para montar/limpiar fixtures. El login
+ * limita a 10 intentos/min por IP y correo normalizado; la cuenta de bloqueo
+ * usa un correo ?nico por corrida para poder repetir la suite sin esperar.
  */
 import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -21,6 +20,7 @@ import { withoutImmutableGuards } from './immutable-cleanup';
 const prisma = new PrismaClient();
 const API_URL = process.env.API_URL ?? 'http://localhost:3000/api';
 const RUN_STARTED_AT = new Date(Date.now() - 5_000);
+const RUN_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
 const PASSWORD = 'AuditPass2026!';
 const NEW_PASSWORD = 'AuditPassNueva2026!';
@@ -38,7 +38,7 @@ const IP = {
 const MAIL = {
   actor: 'actor.audit@audit.test',
   employee: 'empleado.audit@audit.test',
-  lock: 'lock.audit@audit.test',
+  lock: `lock.${RUN_ID}@audit.test`,
   inactive: 'inactivo.audit@audit.test',
   escalate: 'escalada.audit@audit.test',
 } as const;
@@ -109,7 +109,7 @@ async function api(path: string, options: ApiOptions = {}): Promise<ApiResult> {
     body,
   });
   const text = await response.text();
-  let parsed: unknown = null;
+  let parsed: unknown;
   try {
     parsed = text.length > 0 ? JSON.parse(text) : null;
   } catch {
@@ -164,7 +164,10 @@ function dateOnlyInLima(offsetDays = 0): string {
 }
 
 function shiftDate(dateOnly: string, days: number): string {
-  const [year, month, day] = dateOnly.split('-').map(Number);
+  const parts = dateOnly.split('-').map(Number);
+  const year = parts[0] ?? 0;
+  const month = parts[1] ?? 1;
+  const day = parts[2] ?? 1;
   const date = new Date(Date.UTC(year, month - 1, day + days));
   return date.toISOString().slice(0, 10);
 }
@@ -301,7 +304,12 @@ before(async () => {
   });
   state.branchSecondId = secondBranch.id;
   await prisma.localSettings.create({
-    data: { branchId: secondBranch.id, businessName: 'Audit Local 2', activeClockMethods: ['APP'] },
+    data: {
+      branchId: secondBranch.id,
+      businessName: 'Audit Local 2',
+      defaultTaxAffectation: 'GRAVADO',
+      activeClockMethods: ['APP'],
+    },
   });
 
   // Login del administrador (login #1).
@@ -769,7 +777,7 @@ test('asistencia: descansos y salida respetan el local y la corrección cierra e
   });
   assert.equal(untouched.status, 'OPEN');
   assert.equal(untouched.breaks.length, 1, 'No debe haberse creado un segundo descanso');
-  assert.equal(untouched.breaks[0].endAt, null, 'El descanso sigue abierto en el local principal');
+  assert.equal(untouched.breaks[0]?.endAt, null, 'El descanso sigue abierto en el local principal');
 
   // El supervisor corrige la salida sin cerrar antes el descanso.
   const clockOutAt = new Date(Date.now() + 10_000).toISOString();
@@ -996,7 +1004,7 @@ test('CSV: neutraliza fórmulas, trunca a 5000 filas y expone la cabecera de tru
 
     const lines = truncatedCsv.text.replace(/^\uFEFF/, '').split('\r\n').filter((line) => line.length > 0);
     assert.equal(lines.length, 5001, 'Cabecera + 5000 filas exportadas');
-    assert.equal(lines[0].split(',')[0], 'ID');
+    assert.equal(lines[0]?.split(',')[0], 'ID');
   } finally {
     await prisma.attendance.deleteMany({ where: { userId: state.lockId } });
   }

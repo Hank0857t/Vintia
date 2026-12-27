@@ -9,11 +9,13 @@ import {
   Clock3,
   Cog,
   CreditCard,
+  FileText,
   History,
   LayoutDashboard,
   LayoutGrid,
   Package,
   Palette,
+  Ruler,
   Settings,
   ShieldCheck,
   ShoppingCart,
@@ -35,21 +37,26 @@ import type { MeResponse } from './lib/types';
 import { AdjustmentsPage } from './pages/AdjustmentsPage';
 import { AttendancePage } from './pages/AttendancePage';
 import { CashPage } from './pages/CashPage';
+import { ComprobantesPage } from './pages/ComprobantesPage';
 import {
   AreasPage,
   BrandsPage,
   CatalogRedirect,
   CategoriesPage,
   SuppliersPage,
+  UnitsPage,
   WorkAreasPage,
 } from './pages/CatalogPage';
 import { ConfigPage } from './pages/ConfigPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { FiadosPage } from './pages/FiadosPage';
 import { HistoryPage } from './pages/HistoryPage';
+import { MostradorPage } from './pages/MostradorPage';
 import { MyAttendancePage } from './pages/MyAttendancePage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { ProductsPage } from './pages/ProductsPage';
+import { ProfilePage } from './pages/ProfilePage';
 import { PurchasesPage } from './pages/PurchasesPage';
 import { RolesPage } from './pages/RolesPage';
 import { ShiftsPage } from './pages/ShiftsPage';
@@ -157,6 +164,39 @@ export const appRoutes: readonly AppRoute[] = [
     element: <TablesPage />,
   },
   {
+    path: '/mostrador',
+    label: 'Mostrador',
+    group: 'Salón',
+    icon: ShoppingCart,
+    permissions: [
+      PERMISSIONS.mostrador.vender,
+      PERMISSIONS.mesas.cuentas.cobrar,
+    ],
+    element: <MostradorPage />,
+  },
+  {
+    path: '/fiados',
+    label: 'Deudas',
+    group: 'Salón',
+    icon: CreditCard,
+    permissions: [
+      PERMISSIONS.fiados.ver,
+      PERMISSIONS.fiados.clientes.ver,
+      PERMISSIONS.fiados.autorizar,
+      PERMISSIONS.fiados.cobrar,
+      PERMISSIONS.fiados.clientes.gestionar,
+    ],
+    element: <FiadosPage />,
+  },
+  {
+    path: '/comprobantes',
+    label: 'Comprobantes',
+    group: 'Salón',
+    icon: FileText,
+    permissions: [PERMISSIONS.facturacion.ver],
+    element: <ComprobantesPage />,
+  },
+  {
     path: '/pedidos',
     label: 'Pedidos',
     group: 'Salón',
@@ -210,6 +250,7 @@ export const appRoutes: readonly AppRoute[] = [
       PERMISSIONS.inventario.marcas.ver,
       PERMISSIONS.inventario.proveedores.ver,
       PERMISSIONS.inventario.areas.ver,
+      PERMISSIONS.inventario.unidades.ver,
     ],
     element: <CatalogRedirect />,
     children: [
@@ -244,6 +285,14 @@ export const appRoutes: readonly AppRoute[] = [
         icon: Palette,
         permissions: [PERMISSIONS.inventario.areas.ver],
         element: <AreasPage />,
+      },
+      {
+        path: '/inventario/catalogo/unidades',
+        label: 'Unidades de medida',
+        group: 'Inventario',
+        icon: Ruler,
+        permissions: [PERMISSIONS.inventario.unidades.ver],
+        element: <UnitsPage />,
       },
     ],
   },
@@ -374,6 +423,15 @@ export const appRoutes: readonly AppRoute[] = [
     hidden: true,
   },
   {
+    path: '/perfil',
+    label: 'Mi perfil',
+    group: 'General',
+    icon: UserRound,
+    permissions: [],
+    element: <ProfilePage />,
+    hidden: true,
+  },
+  {
     path: '/mesas/:id',
     label: 'Detalle de mesa',
     group: 'Salón',
@@ -392,6 +450,7 @@ export const allAppRoutes: readonly AppRoute[] = appRoutes.flatMap((route) => [
 
 export function routeAllowed(route: AppRoute, user: MeResponse | null): boolean {
   if (!user) return false;
+  if (route.permissions.length === 0) return true;
   if (user.role.isSystem) return true;
   return route.permissions.some((permission) => user.permissions.includes(permission));
 }

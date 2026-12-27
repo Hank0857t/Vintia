@@ -1,20 +1,28 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
+  ConflictException,
   Injectable,
+  NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import argon2 from 'argon2';
 import type {
   ClockMethod,
+  TaxAffectation,
   WorkAreaRef,
   LoginInput,
   LogoutInput,
   PermissionKey,
   RefreshTokenInput,
+  UploadAvatarInput,
+  UpdateProfileInput,
 } from '@vintia/shared';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
 import type {
@@ -22,6 +30,11 @@ import type {
   RefreshTokenPayload,
 } from '../common/auth/token-payloads';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
+import {
+  imageContentTypeForFilename,
+  parseImageDataUrl,
+} from '../common/image-data-url';
+import { normalizeImage } from '../common/image-processor';
 import { formatRate } from '../common/money';
 import { PrismaService } from '../prisma/prisma.service';
 import { hashToken, parseDurationToSeconds } from './auth.utils';
@@ -38,6 +51,7 @@ export interface MeResponse {
   id: number;
   email: string;
   name: string;
+  avatarUrl: string | null;
   roleId: number;
   role: { id: number; name: string; isSystem: boolean };
   workArea: WorkAreaRef | null;
@@ -52,8 +66,11 @@ export interface MeResponse {
     logoUrl: string | null;
     primaryColor: string;
     taxRate: string;
+    defaultTaxAffectation: TaxAffectation;
     activeClockMethods: ClockMethod[];
     autoGuidesEnabled: boolean;
+    ticketPaperWidth: number;
+    autoPrintTicket: boolean;
   };
 }
 
@@ -61,6 +78,19 @@ export interface MeResponse {
 const MAX_FAILED_ATTEMPTS = 5;
 /** Minutos de bloqueo temporal tras superar los intentos fallidos. */
 const LOCK_MINUTES = 15;
+
+export const AVATAR_URL_PREFIX = '/api/uploads/avatars/';
+
+function avatarsDir(): string {
+  return join(process.cwd(), 'storage', 'avatars');
+}
+
+function avatarFilenameFromUrl(url: string): string | null {
+  if (!url.startsWith(AVATAR_URL_PREFIX)) return null;
+  const filename = url.slice(AVATAR_URL_PREFIX.length);
+  if (!/^[A-Za-z0-9._-]+$/.test(filename) || filename.includes('..')) return null;
+  return filename;
+}
 
 type LoginFailureReason = 'user_not_found' | 'bad_password' | 'locked' | 'inactive';
 
@@ -83,6 +113,13 @@ export class AuthService {
     private readonly config: ConfigService,
     private readonly activity: ActivityService,
   ) {}
+
+  @Cron(CronExpression.EVERY_HOUR, { name: 'refresh-token-cleanup' })
+  async cleanupExpiredRefreshTokens(): Promise<void> {
+    await this.prisma.refreshToken.deleteMany({
+      where: { expiresAt: { lte: new Date() } },
+    });
+  }
 
   async login(input: LoginInput, meta: RequestMeta): Promise<AuthTokensResponse> {
     const email = input.email.trim().toLowerCase();
@@ -330,6 +367,7 @@ export class AuthService {
         id: true,
         email: true,
         name: true,
+        avatarUrl: true,
         roleId: true,
         workArea: { select: { id: true, name: true } },
         isActive: true,
@@ -359,8 +397,11 @@ export class AuthService {
             logoUrl: true,
             primaryColor: true,
             taxRate: true,
+            defaultTaxAffectation: true,
             activeClockMethods: true,
             autoGuidesEnabled: true,
+            ticketPaperWidth: true,
+            autoPrintTicket: true,
           },
         },
       },
@@ -371,6 +412,7 @@ export class AuthService {
       id: record.id,
       email: record.email,
       name: record.name,
+      avatarUrl: record.avatarUrl,
       roleId: record.roleId,
       role: record.role,
       workArea: record.workArea,
@@ -392,10 +434,192 @@ export class AuthService {
         logoUrl: settings?.logoUrl ?? null,
         primaryColor: settings?.primaryColor ?? '#f59e0b',
         taxRate: formatRate(settings?.taxRate ?? new Prisma.Decimal(18)),
+        defaultTaxAffectation: settings?.defaultTaxAffectation ?? 'EXONERADO',
         activeClockMethods: settings?.activeClockMethods ?? ['APP'],
         autoGuidesEnabled: settings?.autoGuidesEnabled ?? true,
+        ticketPaperWidth: settings?.ticketPaperWidth ?? 80,
+        autoPrintTicket: settings?.autoPrintTicket ?? true,
       },
     };
+  }
+
+  /** Actualiza el nombre o correo del propio usuario autenticado. */
+  async updateProfile(
+    actor: AuthUser,
+    input: UpdateProfileInput,
+    meta: RequestMeta,
+  ): Promise<MeResponse> {
+    const nextEmail = input.email !== undefined ? input.email.trim().toLowerCase() : undefined;
+    const nextName = input.name !== undefined ? input.name.trim() : undefined;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${actor.id} FOR UPDATE`;
+      const existing = await tx.user.findUnique({
+        where: { id: actor.id },
+        select: { id: true, name: true, email: true },
+      });
+      if (!existing) {
+        throw new UnauthorizedException('Tu usuario está inactivo o ya no existe.');
+      }
+
+      if (nextEmail !== undefined && nextEmail !== existing.email.toLowerCase()) {
+        const duplicate = await tx.user.findFirst({
+          where: {
+            email: { equals: nextEmail, mode: 'insensitive' },
+            id: { not: actor.id },
+          },
+          select: { id: true },
+        });
+        if (duplicate) {
+          throw new ConflictException('Ya existe un usuario con ese correo electrónico.');
+        }
+      }
+
+      const name = nextName ?? existing.name;
+      const email = nextEmail ?? existing.email;
+      const changedFields: string[] = [];
+      if (name !== existing.name) changedFields.push('name');
+      if (email !== existing.email) changedFields.push('email');
+      if (changedFields.length === 0) return;
+
+      await tx.user.update({
+        where: { id: actor.id },
+        data: {
+          ...(name !== existing.name ? { name } : {}),
+          ...(email !== existing.email ? { email } : {}),
+        },
+      });
+      await this.activity.record(
+        {
+          branchId: actor.branchId,
+          actorType: 'USER',
+          actorId: String(actor.id),
+          actorName: actor.name,
+          action: 'user.updated',
+          entityType: 'User',
+          entityId: String(actor.id),
+          metadata: {
+            self: true,
+            email,
+            name,
+            changedFields,
+            before: { name: existing.name, email: existing.email },
+          },
+          ip: meta.ip,
+          deviceInfo: meta.deviceInfo,
+        },
+        tx,
+      );
+    });
+
+    return this.me(actor);
+  }
+
+  /** Sube o reemplaza la foto de perfil del usuario autenticado. */
+  async uploadAvatar(
+    actor: AuthUser,
+    input: UploadAvatarInput,
+    meta: RequestMeta,
+  ): Promise<MeResponse> {
+    const parsed = parseImageDataUrl(input.dataUrl, 'foto');
+    const { extension } = parsed;
+    const bytes = await normalizeImage(parsed.bytes, parsed.format, 'avatar', input.crop ?? null);
+    const dir = avatarsDir();
+    await mkdir(dir, { recursive: true });
+    const filename = `${actor.id}-${randomBytes(8).toString('hex')}.${extension}`;
+    const target = join(dir, filename);
+    await writeFile(target, bytes);
+    let previousUrl: string | null = null;
+
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${actor.id} FOR UPDATE`;
+        const existing = await tx.user.findUnique({
+          where: { id: actor.id },
+          select: { id: true, name: true, avatarUrl: true },
+        });
+        if (!existing) {
+          throw new UnauthorizedException('Tu usuario está inactivo o ya no existe.');
+        }
+        previousUrl = existing.avatarUrl;
+        const avatarUrl = `${AVATAR_URL_PREFIX}${filename}`;
+        await tx.user.update({ where: { id: actor.id }, data: { avatarUrl } });
+        await this.activity.record(
+          {
+            branchId: actor.branchId,
+            actorType: 'USER',
+            actorId: String(actor.id),
+            actorName: actor.name,
+            action: 'user.avatar_updated',
+            entityType: 'User',
+            entityId: String(actor.id),
+            metadata: { name: existing.name, avatarUrl },
+            ip: meta.ip,
+            deviceInfo: meta.deviceInfo,
+          },
+          tx,
+        );
+      });
+      if (previousUrl) await this.deleteAvatarFile(previousUrl);
+      return this.me(actor);
+    } catch (error: unknown) {
+      await unlink(target).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /** Quita la foto de perfil del usuario autenticado. */
+  async removeAvatar(actor: AuthUser, meta: RequestMeta): Promise<MeResponse> {
+    const previousUrl = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${actor.id} FOR UPDATE`;
+      const existing = await tx.user.findUnique({
+        where: { id: actor.id },
+        select: { id: true, name: true, avatarUrl: true },
+      });
+      if (!existing) {
+        throw new UnauthorizedException('Tu usuario está inactivo o ya no existe.');
+      }
+      if (!existing.avatarUrl) return null;
+      await tx.user.update({ where: { id: actor.id }, data: { avatarUrl: null } });
+      await this.activity.record(
+        {
+          branchId: actor.branchId,
+          actorType: 'USER',
+          actorId: String(actor.id),
+          actorName: actor.name,
+          action: 'user.avatar_removed',
+          entityType: 'User',
+          entityId: String(actor.id),
+          metadata: { name: existing.name },
+          ip: meta.ip,
+          deviceInfo: meta.deviceInfo,
+        },
+        tx,
+      );
+      return existing.avatarUrl;
+    });
+    if (previousUrl) await this.deleteAvatarFile(previousUrl);
+    return this.me(actor);
+  }
+
+  async readAvatarFile(filename: string): Promise<{ data: Buffer; contentType: string }> {
+    if (!/^[A-Za-z0-9._-]+$/.test(filename) || filename.includes('..')) {
+      throw new NotFoundException('La foto no existe.');
+    }
+    const contentType = imageContentTypeForFilename(filename);
+    if (!contentType) throw new NotFoundException('La foto no existe.');
+    try {
+      const data = await readFile(join(avatarsDir(), filename));
+      return { data, contentType };
+    } catch {
+      throw new NotFoundException('La foto no existe.');
+    }
+  }
+
+  private async deleteAvatarFile(avatarUrl: string): Promise<void> {
+    const filename = avatarFilenameFromUrl(avatarUrl);
+    if (!filename) return;
+    await unlink(join(avatarsDir(), filename)).catch(() => undefined);
   }
 
   /** Crea el par de tokens (acceso + refresco) y guarda el hash del refresco. */

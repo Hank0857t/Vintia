@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { roundQty } from './quantity';
 
 export interface GuestSession {
   token: string;
@@ -12,10 +13,23 @@ export interface GuestSession {
 
 export interface CartItem {
   productId: number;
+  presentationId: number | null;
+  presentationName: string | null;
+  saleChannel: 'LOCAL' | 'PARA_LLEVAR';
   name: string;
   salePrice: string;
   quantity: number;
   notes: string;
+  volumeMinQuantity?: number | null;
+  volumePercent?: number | null;
+}
+
+export function cartItemKey(item: {
+  productId: number;
+  presentationId?: number | null;
+  saleChannel?: 'LOCAL' | 'PARA_LLEVAR';
+}): string {
+  return `${item.productId}:${item.presentationId ?? 0}:${item.saleChannel ?? 'LOCAL'}`;
 }
 
 interface GuestState {
@@ -23,10 +37,33 @@ interface GuestState {
   cart: CartItem[];
   setSession: (session: GuestSession) => void;
   clearSession: () => void;
-  addItem: (product: { id: number; name: string; salePrice: string }) => void;
-  setQuantity: (productId: number, quantity: number) => void;
-  setNotes: (productId: number, notes: string) => void;
-  removeItem: (productId: number) => void;
+  addItem: (product: {
+    id: number;
+    name: string;
+    salePrice: string;
+    presentationId?: number | null;
+    presentationName?: string | null;
+    saleChannel?: 'LOCAL' | 'PARA_LLEVAR';
+    volumeMinQuantity?: number | null;
+    volumePercent?: number | null;
+  }) => void;
+  setQuantity: (
+    productId: number,
+    presentationId: number | null,
+    saleChannel: 'LOCAL' | 'PARA_LLEVAR',
+    quantity: number,
+  ) => void;
+  setNotes: (
+    productId: number,
+    presentationId: number | null,
+    saleChannel: 'LOCAL' | 'PARA_LLEVAR',
+    notes: string,
+  ) => void;
+  removeItem: (
+    productId: number,
+    presentationId: number | null,
+    saleChannel: 'LOCAL' | 'PARA_LLEVAR',
+  ) => void;
   clearCart: () => void;
 }
 
@@ -39,12 +76,17 @@ export const useGuestStore = create<GuestState>()(
       clearSession: () => set({ session: null }),
       addItem: (product) =>
         set((state) => {
-          const existing = state.cart.find((item) => item.productId === product.id);
+          const key = cartItemKey({
+            productId: product.id,
+            presentationId: product.presentationId ?? null,
+            saleChannel: product.saleChannel ?? 'LOCAL',
+          });
+          const existing = state.cart.find((item) => cartItemKey(item) === key);
           if (existing) {
             return {
               cart: state.cart.map((item) =>
-                item.productId === product.id
-                  ? { ...item, quantity: Math.min(999, item.quantity + 1) }
+                cartItemKey(item) === key
+                  ? { ...item, quantity: Math.min(999, roundQty(item.quantity + 1)) }
                   : item,
               ),
             };
@@ -54,35 +96,49 @@ export const useGuestStore = create<GuestState>()(
               ...state.cart,
               {
                 productId: product.id,
+                presentationId: product.presentationId ?? null,
+                presentationName: product.presentationName ?? null,
+                saleChannel: product.saleChannel ?? 'LOCAL',
                 name: product.name,
                 salePrice: product.salePrice,
                 quantity: 1,
                 notes: '',
+                volumeMinQuantity: product.volumeMinQuantity ?? null,
+                volumePercent: product.volumePercent ?? null,
               },
             ],
           };
         }),
-      setQuantity: (productId, quantity) =>
-        set((state) => ({
-          cart:
-            quantity <= 0
-              ? state.cart.filter((item) => item.productId !== productId)
-              : state.cart.map((item) =>
-                  item.productId === productId
-                    ? { ...item, quantity: Math.min(999, Math.max(1, quantity)) }
-                    : item,
-                ),
-        })),
-      setNotes: (productId, notes) =>
-        set((state) => ({
-          cart: state.cart.map((item) =>
-            item.productId === productId ? { ...item, notes: notes.slice(0, 300) } : item,
-          ),
-        })),
-      removeItem: (productId) =>
-        set((state) => ({
-          cart: state.cart.filter((item) => item.productId !== productId),
-        })),
+      setQuantity: (productId, presentationId, saleChannel, quantity) =>
+        set((state) => {
+          const key = cartItemKey({ productId, presentationId, saleChannel });
+          return {
+            cart:
+              !Number.isFinite(quantity) || quantity <= 0
+                ? state.cart.filter((item) => cartItemKey(item) !== key)
+                : state.cart.map((item) =>
+                    cartItemKey(item) === key
+                      ? { ...item, quantity: Math.min(999, Math.max(0.001, roundQty(quantity))) }
+                      : item,
+                  ),
+          };
+        }),
+      setNotes: (productId, presentationId, saleChannel, notes) =>
+        set((state) => {
+          const key = cartItemKey({ productId, presentationId, saleChannel });
+          return {
+            cart: state.cart.map((item) =>
+              cartItemKey(item) === key ? { ...item, notes: notes.slice(0, 300) } : item,
+            ),
+          };
+        }),
+      removeItem: (productId, presentationId, saleChannel) =>
+        set((state) => {
+          const key = cartItemKey({ productId, presentationId, saleChannel });
+          return {
+            cart: state.cart.filter((item) => cartItemKey(item) !== key),
+          };
+        }),
       clearCart: () => set({ cart: [] }),
     }),
     {

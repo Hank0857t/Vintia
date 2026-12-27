@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
-import type { AreaRef, OrderItemStatus } from '@vintia/shared';
-import { formatMoney, formatRate } from '../common/money';
+import type { AreaRef, OrderItemStatus, SaleChannel, TaxAffectation } from '@vintia/shared';
+import { formatMoney, formatQuantity, formatRate } from '../common/money';
 
 /** Relaciones que se cargan siempre al devolver un ítem de pedido. */
 export const orderItemInclude = {
@@ -9,7 +9,7 @@ export const orderItemInclude = {
       id: true,
       name: true,
       sku: true,
-      unit: true,
+      unit: { select: { abbreviation: true } },
       area: { select: { id: true, name: true, color: true } },
       isActive: true,
     },
@@ -26,7 +26,7 @@ export const orderItemInclude = {
       branchId: true,
       closedAt: true,
       tableId: true,
-      table: { select: { id: true, number: true, name: true } },
+      table: { select: { id: true, number: true, name: true, isVirtual: true } },
     },
   },
   check: { select: { status: true } },
@@ -40,7 +40,7 @@ export interface OrderItemResponse {
   id: number;
   sessionId: number;
   checkId: number;
-  table: { id: number; number: string; name: string | null };
+  table: { id: number; number: string; name: string | null; isVirtual: boolean };
   product: {
     id: number;
     name: string;
@@ -49,8 +49,20 @@ export interface OrderItemResponse {
     area: AreaRef;
     isActive: boolean;
   };
+  presentationId: number | null;
+  presentationName: string | null;
+  factor: string;
+  baseQuantity: string;
   quantity: number;
   unitPrice: string;
+  saleChannel: SaleChannel;
+  discountType: 'PERCENT' | 'FIXED' | null;
+  discountValue: string | null;
+  discountQuantity: number | null;
+  discountAmount: string;
+  accountDiscountAmount: string;
+  discountReason: string | null;
+  taxAffectation: TaxAffectation;
   taxRate: string;
   priceIncludesIgv: boolean;
   taxableBase: string;
@@ -80,6 +92,7 @@ export interface OrderItemResponse {
   cancelledAt: Date | null;
   cancelReason: string | null;
   stockDeductedAt: Date | null;
+  splitFromId: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -90,9 +103,22 @@ export function toOrderItemResponse(item: OrderItemWithRelations): OrderItemResp
     sessionId: item.sessionId,
     checkId: item.checkId,
     table: item.session.table,
-    product: item.product,
-    quantity: item.quantity,
+    product: { ...item.product, unit: item.product.unit.abbreviation },
+    presentationId: item.presentationId,
+    presentationName: item.presentationName,
+    factor: formatQuantity(item.factor),
+    baseQuantity: formatQuantity(item.baseQuantity),
+    quantity: Number(item.quantity),
     unitPrice: formatMoney(item.unitPrice),
+    saleChannel: item.saleChannel,
+    discountType: item.discountType,
+    discountValue: item.discountValue === null ? null : formatMoney(item.discountValue),
+    discountQuantity:
+      item.discountQuantity === null ? null : Number(item.discountQuantity),
+    discountAmount: formatMoney(item.discountAmount),
+    accountDiscountAmount: formatMoney(item.accountDiscountAmount),
+    discountReason: item.discountReason,
+    taxAffectation: item.taxAffectation,
     taxRate: formatRate(item.taxRate),
     priceIncludesIgv: item.priceIncludesIgv,
     taxableBase: formatMoney(item.taxableBase),
@@ -122,6 +148,7 @@ export function toOrderItemResponse(item: OrderItemWithRelations): OrderItemResp
     cancelledAt: item.cancelledAt,
     cancelReason: item.cancelReason,
     stockDeductedAt: item.stockDeductedAt,
+    splitFromId: item.splitFromId,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
   };

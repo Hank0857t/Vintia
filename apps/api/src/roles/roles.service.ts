@@ -5,7 +5,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import {
   PERMISSION_LEAF_KEYS,
@@ -24,6 +23,7 @@ import { lockRoleName, lockRoleRow } from '../common/prisma-locks';
 import { ActivityService } from '../activity/activity.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PermissionsService, sortLeafPermissionKeys } from './permissions.service';
+import { OutboxService } from '../common/outbox/outbox.service';
 
 export interface RoleResponse {
   id: number;
@@ -81,7 +81,7 @@ export class RolesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly permissionsService: PermissionsService,
-    private readonly eventEmitter: EventEmitter2,
+    private readonly outbox: OutboxService,
     private readonly activity: ActivityService,
   ) {}
 
@@ -289,7 +289,7 @@ export class RolesService {
       reason: 'role.updated',
       updatedAt: new Date().toISOString(),
     };
-    this.eventEmitter.emit(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
+    await this.outbox.enqueue(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
 
     return this.toRoleResponse(result.role);
   }
@@ -360,7 +360,7 @@ export class RolesService {
       reason: 'role.deleted',
       updatedAt: new Date().toISOString(),
     };
-    this.eventEmitter.emit(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
+    await this.outbox.enqueue(DOMAIN_EVENTS.PERMISSIONS_UPDATED, permissionsEvent);
 
     return { success: true, id };
   }

@@ -1,19 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  CalendarClock,
-  Package,
-  Plus,
-  Receipt,
-  RefreshCw,
-  Trash2,
-  Wallet,
-  XCircle,
-} from 'lucide-react';
+import { Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
 import { Combobox } from '../components/Combobox';
-import { DatePicker } from '../components/DatePicker';
+import { DateRangePicker } from '../components/DatePicker';
 import {
   Badge,
   Button,
@@ -41,11 +32,17 @@ import type {
 
 interface PurchaseLine {
   productId: string;
+  presentationId: string;
   quantity: string;
   unitCost: string;
 }
 
-const EMPTY_LINE: PurchaseLine = { productId: '', quantity: '1', unitCost: '' };
+const EMPTY_LINE: PurchaseLine = {
+  productId: '',
+  presentationId: '',
+  quantity: '1',
+  unitCost: '',
+};
 
 function formatQty(value: string): string {
   const parsed = Number(value);
@@ -175,6 +172,7 @@ export function PurchasesPage(): React.JSX.Element {
       }
       const items = lines.map((line) => ({
         productId: Number(line.productId),
+        ...(line.presentationId ? { presentationId: Number(line.presentationId) } : {}),
         quantity: Number(line.quantity),
         unitCost: Number(line.unitCost),
       }));
@@ -268,76 +266,18 @@ export function PurchasesPage(): React.JSX.Element {
         </p>
       ) : null}
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-3">
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-accent">
-            <Receipt className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Compras</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">{total}</p>
-          </div>
-        </Card>
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--color-success)]/10 text-[var(--color-success)]">
-            <Package className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Recibidas (página)</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
-              {pageReceived.length}
-            </p>
-          </div>
-        </Card>
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/10 text-amber-300">
-            <Wallet className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">
-              Invertido (página)
-            </p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
-              S/ {pageInvested.toFixed(2)}
-            </p>
-          </div>
-        </Card>
-      </div>
-
       <Card className="mb-4">
         <div className="flex flex-wrap items-end gap-3">
           <div>
-            <label
-              htmlFor="purchases-from"
-              className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
-            >
-              Desde
-            </label>
-            <DatePicker
-              id="purchases-from"
-              className="w-44"
-              value={filterFrom}
-              max={filterTo || undefined}
-              onChange={(event) => {
-                setFilterFrom(event.target.value);
-                setPage(1);
-              }}
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="purchases-to"
-              className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
-            >
-              Hasta
-            </label>
-            <DatePicker
-              id="purchases-to"
-              className="w-44"
-              value={filterTo}
-              min={filterFrom || undefined}
-              onChange={(event) => {
-                setFilterTo(event.target.value);
+            <p className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
+              Rango de fechas
+            </p>
+            <DateRangePicker
+              from={filterFrom}
+              to={filterTo}
+              onChange={(next) => {
+                setFilterFrom(next.from);
+                setFilterTo(next.to);
                 setPage(1);
               }}
             />
@@ -402,6 +342,19 @@ export function PurchasesPage(): React.JSX.Element {
             La fecha «Desde» no puede ser posterior a «Hasta».
           </p>
         ) : null}
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line pt-2 text-[11px] text-muted">
+          <span>
+            Compras <strong className="font-mono text-ink">{total}</strong>
+          </span>
+          <span>
+            Recibidas (página){' '}
+            <strong className="font-mono text-ink">{pageReceived.length}</strong>
+          </span>
+          <span>
+            Invertido (página){' '}
+            <strong className="font-mono text-ink">S/ {pageInvested.toFixed(2)}</strong>
+          </span>
+        </div>
       </Card>
 
       {purchasesQuery.isLoading ? <LoadingBlock /> : null}
@@ -431,101 +384,123 @@ export function PurchasesPage(): React.JSX.Element {
       ) : null}
 
       {purchases.length > 0 ? (
-        <div className="space-y-3" data-tour="purchases-list">
-          {purchases.map((purchase) => {
-            const annulled = purchase.status === 'ANULADA';
-            return (
-              <Card key={purchase.id} className={cn('overflow-hidden p-0', annulled && 'border-[var(--color-danger)]/35')}>
-                <div className="flex flex-wrap items-start justify-between gap-3 p-4 pb-3">
-                  <div className="flex min-w-0 items-start gap-3">
-                    <span
-                      className={cn(
-                        'flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border',
-                        annulled
-                          ? 'border-[var(--color-danger)]/35 bg-[var(--color-danger)]/10 text-[var(--color-danger)]'
-                          : 'border-[var(--color-success)]/35 bg-[var(--color-success)]/10 text-[var(--color-success)]',
-                      )}
+        <Card className="p-0 sm:p-0" data-tour="purchases-list">
+          <div className="min-w-0">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">
+                  <th className="px-3 py-2 font-semibold">Compra</th>
+                  <th className="hidden px-3 py-2 font-semibold md:table-cell">Proveedor</th>
+                  <th className="hidden px-3 py-2 font-semibold lg:table-cell">Productos</th>
+                  <th className="px-3 py-2 text-right font-semibold">Total</th>
+                  <th className="px-3 py-2 text-right font-semibold">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {purchases.map((purchase) => {
+                  const annulled = purchase.status === 'ANULADA';
+                  const itemsSummary = purchase.items
+                    .map(
+                      (item) =>
+                        `${formatQty(item.quantity)} × ${item.product.name}${
+                          item.presentationName
+                            ? ` (${item.presentationName}: ${item.baseQuantity} ${item.product.unit})`
+                            : ''
+                        }`,
+                    )
+                    .join(' · ');
+                  return (
+                    <tr
+                      key={purchase.id}
+                      className={cn('align-top', annulled && 'bg-red-500/[0.04]')}
                     >
-                      <Package className="h-5 w-5" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="font-display text-lg font-semibold leading-tight text-ink">
-                          Compra N.° {purchase.id}
-                        </h2>
-                        <Badge tone={annulled ? 'danger' : 'success'}>
-                          {annulled ? 'Anulada' : 'Recibida'}
-                        </Badge>
-                        {purchase.documentNumber ? (
-                          <Badge tone="neutral">{purchase.documentNumber}</Badge>
-                        ) : null}
-                      </div>
-                      <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-                        <span className="font-medium text-ink">{purchase.supplier.name}</span>
-                        <span className="inline-flex items-center gap-1">
-                          <CalendarClock className="h-3 w-3" aria-hidden="true" />
+                      <td className="max-w-[280px] px-3 py-2.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-ink">
+                            Compra N.° {purchase.id}
+                          </span>
+                          <Badge tone={annulled ? 'danger' : 'success'}>
+                            {annulled ? 'Anulada' : 'Recibida'}
+                          </Badge>
+                          {purchase.documentNumber ? (
+                            <span className="text-[11px] text-muted">
+                              {purchase.documentNumber}
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-muted">
                           {formatDateTime(purchase.receivedAt)}
-                        </span>
-                        <span>Registró {purchase.createdBy.name}</span>
-                      </p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[10px] font-semibold uppercase tracking-wide text-muted">
-                      Total
-                    </p>
-                    <p
-                      className={cn(
-                        'font-mono text-2xl font-bold leading-tight',
-                        annulled ? 'text-muted line-through' : 'text-ink',
-                      )}
-                    >
-                      S/ {purchase.total}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="border-t border-line px-4 py-3">
-                  <div className="flex flex-wrap gap-1.5">
-                    {purchase.items.map((item) => (
-                      <span
-                        key={item.id}
-                        className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-canvas px-2.5 py-1 text-xs text-ink"
+                        </p>
+                        <p className="text-[11px] text-muted md:hidden">
+                          {purchase.supplier.name}
+                        </p>
+                        <p
+                          className="mt-0.5 line-clamp-2 text-[11px] text-muted lg:hidden"
+                          title={itemsSummary}
+                        >
+                          {itemsSummary}
+                        </p>
+                        {purchase.notes ? (
+                          <p
+                            className="mt-0.5 line-clamp-1 text-[11px] text-muted"
+                            title={purchase.notes}
+                          >
+                            Nota: {purchase.notes}
+                          </p>
+                        ) : null}
+                        {annulled ? (
+                          <p className="mt-1 text-[11px] text-red-300">
+                            Anulada
+                            {purchase.annulledAt
+                              ? ` el ${formatDateTime(purchase.annulledAt)}`
+                              : ''}
+                            {purchase.annulledBy ? ` por ${purchase.annulledBy.name}` : ''}
+                            {purchase.annulReason ? ` · ${purchase.annulReason}` : ''}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td className="hidden max-w-[220px] px-3 py-2.5 md:table-cell">
+                        <p className="truncate font-medium text-ink" title={purchase.supplier.name}>
+                          {purchase.supplier.name}
+                        </p>
+                        <p className="truncate text-[11px] text-muted">
+                          Registró {purchase.createdBy.name}
+                        </p>
+                      </td>
+                      <td className="hidden max-w-[360px] px-3 py-2.5 lg:table-cell">
+                        <p
+                          className="line-clamp-2 text-[11px] text-muted"
+                          title={itemsSummary}
+                        >
+                          {itemsSummary}
+                        </p>
+                      </td>
+                      <td
+                        className={cn(
+                          'whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold',
+                          annulled ? 'text-muted line-through' : 'text-ink',
+                        )}
                       >
-                        <span className="max-w-[240px] truncate" title={item.product.name}>
-                          {item.product.name}
-                        </span>
-                        <span className="font-mono text-muted">
-                          × {formatQty(item.quantity)}
-                        </span>
-                      </span>
-                    ))}
-                  </div>
-                  {purchase.notes ? (
-                    <p className="mt-2 text-xs text-muted">Nota: {purchase.notes}</p>
-                  ) : null}
-                  {annulled ? (
-                    <div className="mt-3 rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger)]/10 px-3 py-2 text-xs text-[var(--color-danger)]">
-                      Anulada
-                      {purchase.annulledAt ? ` el ${formatDateTime(purchase.annulledAt)}` : ''}
-                      {purchase.annulledBy ? ` por ${purchase.annulledBy.name}` : ''}
-                      {purchase.annulReason ? ` · ${purchase.annulReason}` : ''}
-                    </div>
-                  ) : null}
-                </div>
-
-                {canAnnul && !annulled ? (
-                  <div className="flex justify-end border-t border-line bg-canvas/30 px-4 py-2.5">
-                    <Button variant="danger" size="sm" onClick={() => openAnnul(purchase)}>
-                      <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                      Anular compra
-                    </Button>
-                  </div>
-                ) : null}
-              </Card>
-            );
-          })}
-        </div>
+                        S/ {purchase.total}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        {canAnnul && !annulled ? (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            onClick={() => openAnnul(purchase)}
+                          >
+                            Anular
+                          </Button>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
       ) : null}
 
       {purchasesQuery.data && total > 0 ? (
@@ -643,23 +618,32 @@ export function PurchasesPage(): React.JSX.Element {
               </Button>
             </div>
 
-            <div className="hidden gap-2 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted sm:grid sm:grid-cols-[minmax(0,1fr)_96px_112px_90px_32px]">
+            <div className="hidden gap-2 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)_96px_112px_90px_32px]">
               <span>Producto</span>
+              <span>Presentacion</span>
               <span>Cantidad</span>
               <span>Costo unit. (S/)</span>
               <span className="text-right">Subtotal</span>
               <span />
             </div>
 
-            {lines.map((line, index) => (
+            {lines.map((line, index) => {
+              const lineProduct = products.find(
+                (product) => String(product.id) === line.productId,
+              );
+              const activePresentations =
+                lineProduct?.presentations.filter((presentation) => presentation.isActive) ?? [];
+              return (
               <div
                 key={index}
-                className="grid gap-2 rounded-xl border border-line bg-canvas/40 p-3 sm:grid-cols-[minmax(0,1fr)_96px_112px_90px_32px] sm:items-center sm:border-0 sm:bg-transparent sm:p-0"
+                className="grid gap-2 rounded-xl border border-line bg-canvas/40 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)_96px_112px_90px_32px] sm:items-center sm:border-0 sm:bg-transparent sm:p-0"
               >
                 <Combobox
                   aria-label={`Producto línea ${index + 1}`}
                   value={line.productId}
-                  onChange={(next) => updateLine(index, { productId: next })}
+                  onChange={(next) =>
+                    updateLine(index, { productId: next, presentationId: '' })
+                  }
                   placeholder="Buscar producto…"
                   searchPlaceholder="Buscar por nombre, SKU o código…"
                   onSearchChange={setProductSearch}
@@ -672,6 +656,24 @@ export function PurchasesPage(): React.JSX.Element {
                     keywords: `${product.sku ?? ''} ${product.barcode ?? ''}`,
                   }))}
                 />
+                <Select
+                  aria-label={`Presentacion linea ${index + 1}`}
+                  className="h-10"
+                  value={line.presentationId}
+                  disabled={!lineProduct}
+                  onChange={(event) =>
+                    updateLine(index, { presentationId: event.target.value })
+                  }
+                >
+                  <option value="">
+                    {lineProduct ? `${lineProduct.unit} (unidad base)` : 'Unidad base'}
+                  </option>
+                  {activePresentations.map((presentation) => (
+                    <option key={presentation.id} value={presentation.id}>
+                      {presentation.name} ({presentation.factor} {lineProduct?.unit})
+                    </option>
+                  ))}
+                </Select>
                 <Input
                   aria-label={`Cantidad línea ${index + 1}`}
                   type="number"
@@ -705,7 +707,8 @@ export function PurchasesPage(): React.JSX.Element {
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-canvas/50 px-4 py-3">

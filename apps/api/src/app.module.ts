@@ -7,13 +7,19 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ActivityModule } from './activity/activity.module';
 import { AttendanceModule } from './attendance/attendance.module';
 import { AuthModule } from './auth/auth.module';
+import { BillingModule } from './billing/billing.module';
 import { CashModule } from './cash/cash.module';
 import { ConfigurationModule } from './configuration/configuration.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { FiadosModule } from './fiados/fiados.module';
 import { GuidesModule } from './guides/guides.module';
 import { HistoryModule } from './history/history.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
+import { OutboxModule } from './common/outbox/outbox.module';
+import { RedisModule } from './common/redis/redis.module';
+import { RedisService } from './common/redis/redis.service';
+import { RedisThrottlerStorage } from './common/redis/redis-throttler.storage';
 import { HealthController } from './health/health.controller';
 import { IdempotencyInterceptor } from './idempotency/idempotency.interceptor';
 import { IdempotencyModule } from './idempotency/idempotency.module';
@@ -25,6 +31,7 @@ import { PublicModule } from './public/public.module';
 import { RolesModule } from './roles/roles.module';
 import { ShiftsModule } from './shifts/shifts.module';
 import { TablesModule } from './tables/tables.module';
+import { TakeawayModule } from './takeaway/takeaway.module';
 import { UsersModule } from './users/users.module';
 
 @Module({
@@ -35,10 +42,20 @@ import { UsersModule } from './users/users.module';
       // como alternativa para despliegues de la API por separado.
       envFilePath: ['../../.env', '.env'],
     }),
+    RedisModule,
+    OutboxModule,
     EventEmitterModule.forRoot(),
     ScheduleModule.forRoot(),
-    // Límite general por IP; login y refresh tienen límites más estrictos con @Throttle.
-    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 120 }]),
+    // Límite general por IP (un local con varios invitados comparte salida);
+    // login y refresh mantienen límites más estrictos con @Throttle.
+    ThrottlerModule.forRootAsync({
+      imports: [RedisModule],
+      inject: [RedisService],
+      useFactory: (redis: RedisService) => ({
+        throttlers: [{ name: 'default', ttl: 60_000, limit: 1200 }],
+        ...(redis.isEnabled() ? { storage: new RedisThrottlerStorage(redis) } : {}),
+      }),
+    }),
     PrismaModule,
     ActivityModule,
     IdempotencyModule,
@@ -57,6 +74,9 @@ import { UsersModule } from './users/users.module';
     DashboardModule,
     ConfigurationModule,
     GuidesModule,
+    TakeawayModule,
+    FiadosModule,
+    BillingModule,
   ],
   controllers: [HealthController],
   providers: [

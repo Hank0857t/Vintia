@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -9,7 +9,6 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import {
   Prisma,
@@ -21,12 +20,16 @@ import type {
   CreateGuestOrderInput,
   GuestJoinInput,
   TableOpenRequestInput,
+  TaxAffectation,
 } from '@vintia/shared';
 import {
-  calculateLineTotals,
+  calculateLineTotalsFromNet,
+  calculateManualDiscount,
+  dec,
   formatMoney,
   formatQuantity,
   formatRate,
+  roundMoney,
 } from '../common/money';
 import type { GuestAuthUser, RequestMeta } from '../common/auth/auth-user';
 import type { GuestTokenPayload } from '../common/auth/token-payloads';
@@ -41,9 +44,16 @@ import {
   lockTableRow,
 } from '../common/prisma-locks';
 import {
+  baseQuantityFor,
+  priceForSaleChannel,
+  resolvePresentation,
+  volumeDiscountPercentForLine,
+} from '../common/presentations';
+import {
   availableQuantitiesByProduct,
   reservedQuantitiesByProduct,
 } from '../common/stock-reservations';
+import { createOpenCheck } from '../common/check-totals';
 import { ActivityService } from '../activity/activity.service';
 import { OrderRecipientsService } from '../notifications/order-recipients.service';
 import {
@@ -54,6 +64,8 @@ import {
 } from '../orders/orders.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { parseDurationToSeconds } from '../auth/auth.utils';
+import { OutboxService } from '../common/outbox/outbox.service';
+import { RedisService } from '../common/redis/redis.service';
 
 export interface PublicBrand {
   id: number;
@@ -127,10 +139,26 @@ export interface CartaProduct {
   id: number;
   name: string;
   description: string | null;
+  imageUrl: string | null;
   categoryName: string;
   brandName: string | null;
   area: AreaRef;
+  taxAffectation: TaxAffectation;
   salePrice: string;
+  takeawayPrice: string;
+  volumeDiscountMinQuantity: string | null;
+  volumeDiscountPercent: string | null;
+  unit: string;
+  unitName: string;
+  presentations: Array<{
+    id: number;
+    name: string;
+    factor: string;
+    salePrice: string;
+    takeawayPrice: string;
+    volumeDiscountMinQuantity: string | null;
+    volumeDiscountPercent: string | null;
+  }>;
   taxRate: string;
   priceIncludesIgv: boolean;
   availableStock: string;
@@ -179,7 +207,8 @@ export class PublicService {
     private readonly activity: ActivityService,
     private readonly orders: OrdersService,
     private readonly recipients: OrderRecipientsService,
-    private readonly events: EventEmitter2,
+    private readonly outbox: OutboxService,
+    private readonly redis: RedisService,
   ) {}
 
   async getTableByQr(qrToken: string): Promise<PublicTableResponse> {
@@ -312,7 +341,23 @@ export class PublicService {
       }
 
       const productIds = Array.from(new Set(input.items.map((item) => item.productId)));
-      const products = await tx.product.findMany({ where: { id: { in: productIds } } });
+      const products = await tx.product.findMany({
+        where: { id: { in: productIds } },
+        include: {
+          presentations: {
+            select: {
+              id: true,
+              name: true,
+              factor: true,
+              salePrice: true,
+              takeawayPrice: true,
+              volumeDiscountMinQuantity: true,
+              volumeDiscountPercent: true,
+              isActive: true,
+            },
+          },
+        },
+      });
       const productById = new Map(products.map((product) => [product.id, product]));
       for (const line of input.items) {
         const product = productById.get(line.productId);
@@ -329,12 +374,20 @@ export class PublicService {
         freshTable.branchId,
         productIds,
       );
-      const neededByProduct = new Map<number, number>();
-      for (const line of input.items) {
-        neededByProduct.set(
-          line.productId,
-          (neededByProduct.get(line.productId) ?? 0) + line.quantity,
-        );
+      const resolvedLines = input.items.map((line) => {
+        const product = productById.get(line.productId);
+        if (!product) {
+          throw new BadRequestException(`El producto ${line.productId} no existe.`);
+        }
+        const presentation = resolvePresentation(product, line.presentationId);
+        const baseQuantity = baseQuantityFor(line.quantity, presentation.factor);
+        return { line, product, presentation, baseQuantity };
+      });
+      const neededByProduct = new Map<number, Prisma.Decimal>();
+      for (const resolved of resolvedLines) {
+        const current =
+          neededByProduct.get(resolved.line.productId) ?? new Prisma.Decimal(0);
+        neededByProduct.set(resolved.line.productId, current.plus(resolved.baseQuantity));
       }
       for (const [productId, needed] of neededByProduct) {
         const available = availableByProduct.get(productId) ?? new Prisma.Decimal(0);
@@ -350,19 +403,45 @@ export class PublicService {
       const snapshots = input.items.map((line) => {
         const product = productById.get(line.productId);
         if (!product) throw new BadRequestException('Producto inválido.');
-        const lineTotals = calculateLineTotals(
-          product.salePrice,
+        const presentation = resolvePresentation(product, line.presentationId);
+        const saleChannel = line.saleChannel ?? 'LOCAL';
+        const unitPrice = priceForSaleChannel(presentation, saleChannel);
+        const baseQuantity = baseQuantityFor(line.quantity, presentation.factor);
+        const volumePercent = volumeDiscountPercentForLine(
+          product,
+          presentation,
+          dec(line.quantity),
+          baseQuantity,
+        );
+        const discountAmount = calculateManualDiscount(
+          unitPrice,
           line.quantity,
+          volumePercent ? 'PERCENT' : null,
+          volumePercent,
+          volumePercent ? dec(line.quantity) : null,
+        );
+        const gross = roundMoney(unitPrice.times(dec(line.quantity)));
+        const net = gross.minus(discountAmount).lessThan(0)
+          ? new Prisma.Decimal(0)
+          : gross.minus(discountAmount);
+        const lineTotals = calculateLineTotalsFromNet(
+          net,
           product.taxRate,
           product.priceIncludesIgv,
+          product.taxAffectation,
         );
         total = total.plus(lineTotals.lineTotal);
         return {
           productId: product.id,
           name: product.name,
+          presentationId: presentation.presentationId,
+          presentationName: presentation.presentationName,
+          factor: formatQuantity(presentation.factor),
           quantity: line.quantity,
+          baseQuantity: formatQuantity(baseQuantity),
+          saleChannel,
           notes: line.notes ?? null,
-          unitPrice: formatMoney(product.salePrice),
+          unitPrice: formatMoney(unitPrice),
           lineTotal: formatMoney(lineTotals.lineTotal),
         };
       });
@@ -417,20 +496,19 @@ export class PublicService {
         },
         tx,
       );
+      const payload: TableOpenRequestEvent = {
+        branchId: freshTable.branchId,
+        requestId: request.id,
+        tableId: freshTable.id,
+        tableNumber: freshTable.number,
+        alias: input.alias,
+        itemCount,
+        estimatedTotal,
+        occurredAt: new Date().toISOString(),
+      };
+      await this.outbox.enqueueInTx(tx, DOMAIN_EVENTS.TABLE_OPEN_REQUESTED, payload);
       return { request, tableNumber: freshTable.number, itemCount, estimatedTotal };
     });
-
-    const payload: TableOpenRequestEvent = {
-      branchId: table.branch.id,
-      requestId: result.request.id,
-      tableId: table.id,
-      tableNumber: result.tableNumber,
-      alias: input.alias,
-      itemCount: result.itemCount,
-      estimatedTotal: result.estimatedTotal,
-      occurredAt: new Date().toISOString(),
-    };
-    this.events.emit(DOMAIN_EVENTS.TABLE_OPEN_REQUESTED, payload);
 
     return {
       id: result.request.id,
@@ -447,7 +525,7 @@ export class PublicService {
     meta: RequestMeta,
   ): Promise<GuestJoinResponse> {
     const failureKey = `${qrToken}:${input.deviceId}`;
-    this.assertJoinRateLimit(failureKey);
+    await this.assertJoinRateLimit(failureKey);
 
     const table = await this.findTableByToken(qrToken);
     const preview = await this.prisma.tableSession.findFirst({
@@ -461,7 +539,7 @@ export class PublicService {
       );
     }
     if (input.pin !== undefined && !safePinEquals(preview.pin, input.pin)) {
-      this.recordJoinFailure(failureKey);
+      await this.recordJoinFailure(failureKey);
       throw new UnauthorizedException('PIN incorrecto. Verifica el PIN que muestra el personal.');
     }
 
@@ -534,12 +612,9 @@ export class PublicService {
             orderBy: { id: 'asc' },
             select: { id: true },
           });
-          if (!sharedCheck) {
-            throw new ConflictException(
-              'La mesa no tiene una cuenta abierta. Pide ayuda al personal.',
-            );
-          }
-          checkId = sharedCheck.id;
+          checkId = sharedCheck
+            ? sharedCheck.id
+            : (await createOpenCheck(tx, session.id)).id;
         } else {
           const ownCheck = await tx.check.findFirst({
             where: { sessionId: session.id, guestId: guest.id, status: 'ABIERTA' },
@@ -549,15 +624,9 @@ export class PublicService {
           if (ownCheck) {
             checkId = ownCheck.id;
           } else {
-            const created = await tx.check.create({
-              data: {
-                sessionId: session.id,
-                guestId: guest.id,
-                label: guest.alias,
-                status: 'ABIERTA',
-                total: new Prisma.Decimal(0),
-              },
-              select: { id: true },
+            const created = await createOpenCheck(tx, session.id, {
+              label: guest.alias,
+              guestId: guest.id,
             });
             checkId = created.id;
           }
@@ -603,11 +672,11 @@ export class PublicService {
       });
     } catch (error: unknown) {
       if (error instanceof UnauthorizedException) {
-        this.recordJoinFailure(failureKey);
+        await this.recordJoinFailure(failureKey);
       }
       throw error;
     }
-    this.joinFailures.delete(failureKey);
+    await this.clearJoinFailures(failureKey);
 
     const expiresIn = parseDurationToSeconds(
       this.config.get<string>('JWT_GUEST_EXPIRES_IN') ?? '6h',
@@ -743,6 +812,20 @@ export class PublicService {
         category: { select: { name: true } },
         brand: { select: { name: true } },
         area: { select: { id: true, name: true, color: true } },
+        unit: { select: { name: true, abbreviation: true } },
+        presentations: {
+          where: { isActive: true },
+          select: {
+            id: true,
+            name: true,
+            factor: true,
+            salePrice: true,
+            takeawayPrice: true,
+            volumeDiscountMinQuantity: true,
+            volumeDiscountPercent: true,
+          },
+          orderBy: [{ factor: 'asc' }, { id: 'asc' }],
+        },
         stockLevels: { where: { branchId }, select: { quantity: true } },
       },
       orderBy: [{ category: { name: 'asc' } }, { name: 'asc' }],
@@ -762,10 +845,38 @@ export class PublicService {
           id: product.id,
           name: product.name,
           description: product.description,
+          imageUrl: product.imageUrl,
           categoryName: product.category.name,
           brandName: product.brand?.name ?? null,
           area: product.area,
+          taxAffectation: product.taxAffectation,
           salePrice: formatMoney(product.salePrice),
+          takeawayPrice: formatMoney(product.takeawayPrice ?? product.salePrice),
+          volumeDiscountMinQuantity:
+            product.volumeDiscountMinQuantity === null
+              ? null
+              : formatQuantity(product.volumeDiscountMinQuantity),
+          volumeDiscountPercent:
+            product.volumeDiscountPercent === null
+              ? null
+              : formatRate(product.volumeDiscountPercent),
+          unit: product.unit.abbreviation,
+          unitName: product.unit.name,
+          presentations: product.presentations.map((presentation) => ({
+            id: presentation.id,
+            name: presentation.name,
+            factor: formatQuantity(presentation.factor),
+            salePrice: formatMoney(presentation.salePrice),
+            takeawayPrice: formatMoney(presentation.takeawayPrice ?? presentation.salePrice),
+            volumeDiscountMinQuantity:
+              presentation.volumeDiscountMinQuantity === null
+                ? null
+                : formatQuantity(presentation.volumeDiscountMinQuantity),
+            volumeDiscountPercent:
+              presentation.volumeDiscountPercent === null
+                ? null
+                : formatRate(presentation.volumeDiscountPercent),
+          })),
           taxRate: formatRate(product.taxRate),
           priceIncludesIgv: product.priceIncludesIgv,
           availableStock: formatQuantity(available),
@@ -857,7 +968,24 @@ export class PublicService {
     return table;
   }
 
-  private assertJoinRateLimit(failureKey: string): void {
+  private redisJoinKey(failureKey: string): string {
+    const digest = createHash('sha256').update(failureKey).digest('hex').slice(0, 32);
+    return `vintia:join-failures:${digest}`;
+  }
+
+  private async assertJoinRateLimit(failureKey: string): Promise<void> {
+    if (this.redis.isEnabled()) {
+      const raw = await this.redis.get(this.redisJoinKey(failureKey));
+      if (raw !== null) {
+        if (Number(raw) >= MAX_JOIN_FAILURES) {
+          throw new HttpException(
+            'Demasiados intentos de PIN. Espera unos minutos antes de intentar nuevamente.',
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+        return;
+      }
+    }
     const entry = this.joinFailures.get(failureKey);
     if (!entry) return;
     if (Date.now() >= entry.resetAt) {
@@ -872,7 +1000,14 @@ export class PublicService {
     }
   }
 
-  private recordJoinFailure(failureKey: string): void {
+  private async recordJoinFailure(failureKey: string): Promise<void> {
+    if (this.redis.isEnabled()) {
+      const hits = await this.redis.incrementWindowed(
+        this.redisJoinKey(failureKey),
+        JOIN_FAILURE_WINDOW_MS,
+      );
+      if (hits !== null) return;
+    }
     const now = Date.now();
     const entry = this.joinFailures.get(failureKey);
     if (!entry || now >= entry.resetAt) {
@@ -880,8 +1015,25 @@ export class PublicService {
         count: 1,
         resetAt: now + JOIN_FAILURE_WINDOW_MS,
       });
-      return;
+    } else {
+      entry.count += 1;
     }
-    entry.count += 1;
+    if (this.joinFailures.size > 1000) {
+      for (const [key, value] of this.joinFailures) {
+        if (now >= value.resetAt) this.joinFailures.delete(key);
+      }
+      while (this.joinFailures.size > 1000) {
+        const oldest = this.joinFailures.keys().next().value;
+        if (oldest === undefined) break;
+        this.joinFailures.delete(oldest);
+      }
+    }
+  }
+
+  private async clearJoinFailures(failureKey: string): Promise<void> {
+    this.joinFailures.delete(failureKey);
+    if (this.redis.isEnabled()) {
+      await this.redis.deleteKeys([this.redisJoinKey(failureKey)]);
+    }
   }
 }

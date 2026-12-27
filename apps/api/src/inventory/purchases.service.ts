@@ -24,6 +24,7 @@ import {
   roundMoney,
   sumMoney,
 } from '../common/money';
+import { baseQuantityFor, resolvePresentation } from '../common/presentations';
 import { lockPurchaseRow, lockStockProducts } from '../common/prisma-locks';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -32,7 +33,11 @@ const purchaseInclude = {
   createdBy: { select: { id: true, name: true } },
   annulledBy: { select: { id: true, name: true } },
   items: {
-    include: { product: { select: { id: true, name: true, sku: true, unit: true } } },
+    include: {
+      product: {
+        select: { id: true, name: true, sku: true, unit: { select: { abbreviation: true } } },
+      },
+    },
     orderBy: { id: 'asc' },
   },
 } satisfies Prisma.PurchaseInclude;
@@ -43,7 +48,11 @@ export interface PurchaseItemResponse {
   id: number;
   productId: number;
   product: { id: number; name: string; sku: string | null; unit: string };
+  presentationId: number | null;
+  presentationName: string | null;
+  factor: string;
   quantity: string;
+  baseQuantity: string;
   unitCost: string;
   subtotal: string;
 }
@@ -98,8 +107,12 @@ function toPurchaseResponse(purchase: PurchaseWithRelations): PurchaseResponse {
     items: purchase.items.map((item) => ({
       id: item.id,
       productId: item.productId,
-      product: item.product,
+      product: { ...item.product, unit: item.product.unit.abbreviation },
+      presentationId: item.presentationId,
+      presentationName: item.presentationName,
+      factor: formatQuantity(item.factor),
       quantity: formatQuantity(item.quantity),
+      baseQuantity: formatQuantity(item.baseQuantity),
       unitCost: formatMoney(item.unitCost),
       subtotal: formatMoney(item.subtotal),
     })),
@@ -204,7 +217,14 @@ export class PurchasesService {
       }
 
       const productIds = input.items.map((item) => item.productId);
-      const products = await tx.product.findMany({ where: { id: { in: productIds } } });
+      const products = await tx.product.findMany({
+        where: { id: { in: productIds } },
+        include: {
+          presentations: {
+            select: { id: true, name: true, factor: true, salePrice: true, isActive: true },
+          },
+        },
+      });
       const productById = new Map(products.map((product) => [product.id, product]));
       for (const item of input.items) {
         const product = productById.get(item.productId);
@@ -220,14 +240,25 @@ export class PurchasesService {
 
       const lines = input.items.map((item) => {
         const product = productById.get(item.productId);
+        if (!product) {
+          throw new BadRequestException(`El producto ${item.productId} no existe.`);
+        }
+        const presentation = resolvePresentation(product, item.presentationId);
         const quantity = dec(item.quantity);
+        const baseQuantity = baseQuantityFor(quantity, presentation.factor);
         const unitCost = dec(item.unitCost);
+        const baseUnitCost = roundMoney(unitCost.div(presentation.factor));
         const subtotal = roundMoney(quantity.times(unitCost));
         return {
           productId: item.productId,
-          productName: product?.name ?? `#${item.productId}`,
+          productName: product.name,
+          presentationId: presentation.presentationId,
+          presentationName: presentation.presentationName,
+          factor: presentation.factor,
           quantity,
+          baseQuantity,
           unitCost,
+          baseUnitCost,
           subtotal,
         };
       });
@@ -250,7 +281,11 @@ export class PurchasesService {
           data: {
             purchaseId: purchase.id,
             productId: line.productId,
+            presentationId: line.presentationId,
+            presentationName: line.presentationName,
+            factor: line.factor,
             quantity: line.quantity,
+            baseQuantity: line.baseQuantity,
             unitCost: line.unitCost,
             subtotal: line.subtotal,
           },
@@ -259,11 +294,11 @@ export class PurchasesService {
           where: {
             productId_branchId: { productId: line.productId, branchId: actor.branchId },
           },
-          update: { quantity: { increment: line.quantity } },
+          update: { quantity: { increment: line.baseQuantity } },
           create: {
             productId: line.productId,
             branchId: actor.branchId,
-            quantity: line.quantity,
+            quantity: line.baseQuantity,
             minStock: new Prisma.Decimal(0),
           },
         });
@@ -272,8 +307,8 @@ export class PurchasesService {
             branchId: actor.branchId,
             productId: line.productId,
             type: 'COMPRA',
-            quantity: line.quantity,
-            unitCost: line.unitCost,
+            quantity: line.baseQuantity,
+            unitCost: line.baseUnitCost,
             reason: `Compra #${purchase.id}`,
             purchaseId: purchase.id,
             purchaseItemId: purchaseItem.id,
@@ -292,7 +327,11 @@ export class PurchasesService {
           items: lines.map((line) => ({
             productId: line.productId,
             productName: line.productName,
+            presentationId: line.presentationId,
+            presentationName: line.presentationName,
+            factor: formatQuantity(line.factor),
             quantity: formatQuantity(line.quantity),
+            baseQuantity: formatQuantity(line.baseQuantity),
             unitCost: formatMoney(line.unitCost),
             subtotal: formatMoney(line.subtotal),
           })),
@@ -337,7 +376,7 @@ export class PurchasesService {
           },
         });
         const available = level?.quantity ?? new Prisma.Decimal(0);
-        if (available.lessThan(item.quantity)) {
+        if (available.lessThan(item.baseQuantity)) {
           throw new ConflictException(
             `No hay stock suficiente para revertir la compra de "${item.product.name}" (disponible: ${formatQuantity(available)}).`,
           );
@@ -347,7 +386,7 @@ export class PurchasesService {
 
       for (const item of purchase.items) {
         const available = levels.get(item.productId) ?? new Prisma.Decimal(0);
-        const next = available.minus(item.quantity);
+        const next = available.minus(item.baseQuantity);
         await tx.stockLevel.update({
           where: {
             productId_branchId: { productId: item.productId, branchId: actor.branchId },
@@ -361,8 +400,8 @@ export class PurchasesService {
             branchId: actor.branchId,
             productId: item.productId,
             type: 'REVERSA',
-            quantity: item.quantity.negated(),
-            unitCost: item.unitCost,
+            quantity: item.baseQuantity.negated(),
+            unitCost: roundMoney(item.unitCost.div(item.factor)),
             reason: `Anulación de compra: ${input.reason}`,
             purchaseId: purchase.id,
             purchaseItemId: item.id,
@@ -390,7 +429,11 @@ export class PurchasesService {
           items: purchase.items.map((item) => ({
             productId: item.productId,
             productName: item.product.name,
+            presentationId: item.presentationId,
+            presentationName: item.presentationName,
+            factor: formatQuantity(item.factor),
             quantity: formatQuantity(item.quantity),
+            baseQuantity: formatQuantity(item.baseQuantity),
             unitCost: formatMoney(item.unitCost),
             subtotal: formatMoney(item.subtotal),
           })),

@@ -255,7 +255,7 @@ export function StockPage(): React.JSX.Element {
               }}
             />
           </div>
-          <div className="w-44">
+          <div className="w-52">
             <Combobox
               aria-label="Filtrar por categoría"
               value={categoryFilter}
@@ -271,7 +271,7 @@ export function StockPage(): React.JSX.Element {
               ]}
             />
           </div>
-          <div className="w-32">
+          <div className="w-40">
             <Select
               aria-label="Filtrar por área"
               className="h-10"
