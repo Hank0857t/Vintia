@@ -43,6 +43,7 @@ RUN mkdir -p storage/branding storage/products storage/avatars storage/billing \
  && chown -R node:node /app/apps/api/storage
 
 COPY --chown=node:node deploy/northflank/api-entrypoint.sh /usr/local/bin/vintia-api-entrypoint
+COPY --chown=node:node deploy/northflank/db-grant.mjs /usr/local/bin/vintia-db-grant.mjs
 RUN chmod 755 /usr/local/bin/vintia-api-entrypoint
 
 USER node
