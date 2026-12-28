@@ -164,6 +164,13 @@ Si el build falla por memoria, sube el **build plan** del servicio solo durante 
 - **API no pasa el health check**: revisa logs del servicio; casi siempre es
   `DATABASE_URL` mal enlazado (debe venir de `POSTGRES_URI` con alias `DATABASE_URL`) o
   TLS activado en el addon sin `sslmode=require`.
+- **Error `P3009` en el primer despliegue** (`migrate encontró migraciones fallidas`): pasa si
+  el contenedor se reinicia/corta mientras corre `20261219000000_init` y deja la fila en
+  `_prisma_migrations`. En una base **vacía** (recién creada, sin datos de negocio) agrega
+  `RESET_DATABASE_SCHEMA=true` como variable de tiempo de ejecución de `vintia-api`, reinicia el
+  servicio (el entrypoint hace `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` y vuelve a
+  aplicar todas las migraciones + seed) y, cuando arranque, quita la variable o ponla en
+  `false`. **No lo uses con datos que quieras conservar**: borra el esquema `public`.
 - **502 en `/api` desde el panel**: el nombre interno de la API no coincide con
   `vintia-api`; ajusta `API_UPSTREAM` en `vintia-web`.
 - **WebSocket no conecta**: confirma que `/socket.io/*` se reenvía en `Caddyfile` y que
