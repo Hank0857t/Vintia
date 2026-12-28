@@ -13,6 +13,7 @@ import type {
   CreateProductInput,
   CreateProductPresentationInput,
   ListProductsQuery,
+  ProductOptionGroupInput,
   UpdateProductInput,
   UpdateProductPresentationInput,
   UploadProductImageInput,
@@ -44,6 +45,12 @@ const productInclude = {
   area: { select: { id: true, name: true, color: true } },
   unit: { select: { id: true, name: true, abbreviation: true } },
   presentations: { orderBy: [{ factor: 'asc' }, { id: 'asc' }] },
+  optionGroups: {
+    orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+    include: {
+      options: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+    },
+  },
   stockLevels: {
     select: { branchId: true, quantity: true, minStock: true, updatedAt: true },
   },
@@ -85,6 +92,20 @@ export interface ProductPresentationResponse {
   updatedAt: Date;
 }
 
+export interface ProductOptionResponse {
+  id: number;
+  name: string;
+  priceDelta: string;
+}
+
+export interface ProductOptionGroupResponse {
+  id: number;
+  name: string;
+  required: boolean;
+  multiple: boolean;
+  options: ProductOptionResponse[];
+}
+
 export interface ProductResponse {
   id: number;
   categoryId: number;
@@ -108,6 +129,7 @@ export interface ProductResponse {
   unitId: number;
   unit: string;
   presentations: ProductPresentationResponse[];
+  optionGroups: ProductOptionGroupResponse[];
   isActive: boolean;
   stock: ProductStockResponse;
   createdAt: Date;
@@ -178,6 +200,17 @@ export function toProductResponse(product: ProductWithRelations, branchId: numbe
     unitId: product.unitId,
     unit: product.unit.abbreviation,
     presentations: product.presentations.map(toPresentationResponse),
+    optionGroups: product.optionGroups.map((group) => ({
+      id: group.id,
+      name: group.name,
+      required: group.required,
+      multiple: group.multiple,
+      options: group.options.map((option) => ({
+        id: option.id,
+        name: option.name,
+        priceDelta: formatMoney(option.priceDelta),
+      })),
+    })),
     isActive: product.isActive,
     stock: {
       quantity: formatQuantity(quantity),
@@ -356,6 +389,18 @@ export class ProductsService {
         throw error;
       }
 
+      if (input.optionGroups && input.optionGroups.length > 0) {
+        await this.replaceOptionGroups(
+          tx,
+          product.id,
+          product.name,
+          input.optionGroups,
+          product.taxAffectation === TaxAffectation.GRATUITO,
+          actor,
+          meta,
+        );
+      }
+
       const initialStock = dec(input.initialStock);
       // Presentaciones iniciales del producto en la misma transaccion.
       for (const presentationInput of input.presentations ?? []) {
@@ -456,6 +501,10 @@ export class ProductsService {
           unit: product.unit.abbreviation,
           minStock: formatQuantity(dec(input.minStock)),
           initialStock: formatQuantity(initialStock),
+          optionGroups: this.optionGroupsSnapshot(
+            input.optionGroups ?? [],
+            taxAffectation === TaxAffectation.GRATUITO,
+          ),
         }),
         tx,
       );
@@ -629,6 +678,14 @@ export class ProductsService {
       }
       if (next.unitId !== existing.unitId) changedFields.push('unitId');
       if (next.isActive !== existing.isActive) changedFields.push('isActive');
+      const optionsChanged =
+        input.optionGroups !== undefined &&
+        this.optionGroupsDiffer(
+          existing.optionGroups,
+          input.optionGroups,
+          next.taxAffectation === TaxAffectation.GRATUITO,
+        );
+      if (optionsChanged) changedFields.push('optionGroups');
 
       const currentLevel = existing.stockLevels.find((level) => level.branchId === actor.branchId);
       const currentMinStock = currentLevel?.minStock ?? new Prisma.Decimal(0);
@@ -669,6 +726,18 @@ export class ProductsService {
           throw new ConflictException('Ya existe un producto con ese SKU.');
         }
         throw error;
+      }
+
+      if (optionsChanged && input.optionGroups !== undefined) {
+        await this.replaceOptionGroups(
+          tx,
+          id,
+          product.name,
+          input.optionGroups,
+          next.taxAffectation === TaxAffectation.GRATUITO,
+          actor,
+          meta,
+        );
       }
 
       if (priceChanged) {
@@ -753,6 +822,12 @@ export class ProductsService {
           unit: product.unit.abbreviation,
           isActive: next.isActive,
           minStock: formatQuantity(nextMinStock),
+          optionGroups: optionsChanged
+            ? this.optionGroupsSnapshot(
+                input.optionGroups ?? [],
+                next.taxAffectation === TaxAffectation.GRATUITO,
+              )
+            : undefined,
         }),
         tx,
       );
@@ -1095,6 +1170,84 @@ export class ProductsService {
       );
     });
     return { success: true, id: presentationId };
+  }
+
+  private optionGroupsSnapshot(
+    groups: readonly ProductOptionGroupInput[],
+    gratuitous: boolean,
+  ): Array<{
+    name: string;
+    required: boolean;
+    multiple: boolean;
+    options: Array<{ name: string; priceDelta: string }>;
+  }> {
+    return groups.map((group) => ({
+      name: group.name.trim(),
+      required: group.required,
+      multiple: group.multiple,
+      options: group.options.map((option) => ({
+        name: option.name.trim(),
+        priceDelta: formatMoney(gratuitous ? new Prisma.Decimal(0) : dec(option.priceDelta)),
+      })),
+    }));
+  }
+
+  private optionGroupsDiffer(
+    existing: ProductWithRelations['optionGroups'],
+    input: readonly ProductOptionGroupInput[],
+    gratuitous: boolean,
+  ): boolean {
+    const current = existing.map((group) => ({
+      name: group.name,
+      required: group.required,
+      multiple: group.multiple,
+      options: group.options.map((option) => ({
+        name: option.name,
+        priceDelta: formatMoney(option.priceDelta),
+      })),
+    }));
+    return JSON.stringify(current) !== JSON.stringify(this.optionGroupsSnapshot(input, gratuitous));
+  }
+
+  private async replaceOptionGroups(
+    tx: Prisma.TransactionClient,
+    productId: number,
+    productName: string,
+    groups: readonly ProductOptionGroupInput[],
+    gratuitous: boolean,
+    actor: AuthUser,
+    meta: RequestMeta,
+  ): Promise<void> {
+    await tx.productOptionGroup.deleteMany({ where: { productId } });
+    for (const [groupIndex, group] of groups.entries()) {
+      const createdGroup = await tx.productOptionGroup.create({
+        data: {
+          productId,
+          name: group.name.trim(),
+          required: group.required,
+          multiple: group.multiple,
+          sortOrder: groupIndex,
+        },
+      });
+      for (const [optionIndex, option] of group.options.entries()) {
+        await tx.productOption.create({
+          data: {
+            groupId: createdGroup.id,
+            name: option.name.trim(),
+            priceDelta: gratuitous ? new Prisma.Decimal(0) : dec(option.priceDelta),
+            sortOrder: optionIndex,
+          },
+        });
+      }
+    }
+    await this.activity.record(
+      buildActivity(actor, meta, 'product.options_updated', 'Product', productId, {
+        productId,
+        productName,
+        optionGroups: this.optionGroupsSnapshot(groups, gratuitous),
+      }),
+      tx,
+    );
   }
 
   private async assertPresentationNameAvailable(

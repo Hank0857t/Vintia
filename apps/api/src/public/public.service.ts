@@ -49,6 +49,7 @@ import {
   resolvePresentation,
   volumeDiscountPercentForLine,
 } from '../common/presentations';
+import { resolveProductOptions } from '../common/product-options';
 import {
   availableQuantitiesByProduct,
   reservedQuantitiesByProduct,
@@ -72,6 +73,7 @@ export interface PublicBrand {
   name: string;
   logoUrl: string | null;
   primaryColor: string;
+  loginImageUrl: string | null;
 }
 
 export interface PublicTableResponse {
@@ -158,6 +160,13 @@ export interface CartaProduct {
     takeawayPrice: string;
     volumeDiscountMinQuantity: string | null;
     volumeDiscountPercent: string | null;
+  }>;
+  optionGroups: Array<{
+    id: number;
+    name: string;
+    required: boolean;
+    multiple: boolean;
+    options: Array<{ id: number; name: string; priceDelta: string }>;
   }>;
   taxRate: string;
   priceIncludesIgv: boolean;
@@ -356,6 +365,10 @@ export class PublicService {
               isActive: true,
             },
           },
+          optionGroups: {
+            orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+            include: { options: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+          },
         },
       });
       const productById = new Map(products.map((product) => [product.id, product]));
@@ -381,7 +394,8 @@ export class PublicService {
         }
         const presentation = resolvePresentation(product, line.presentationId);
         const baseQuantity = baseQuantityFor(line.quantity, presentation.factor);
-        return { line, product, presentation, baseQuantity };
+        const selectedOptions = resolveProductOptions(product, line.optionIds);
+        return { line, product, presentation, baseQuantity, selectedOptions };
       });
       const neededByProduct = new Map<number, Prisma.Decimal>();
       for (const resolved of resolvedLines) {
@@ -405,7 +419,10 @@ export class PublicService {
         if (!product) throw new BadRequestException('Producto inválido.');
         const presentation = resolvePresentation(product, line.presentationId);
         const saleChannel = line.saleChannel ?? 'LOCAL';
-        const unitPrice = priceForSaleChannel(presentation, saleChannel);
+        const selectedOptions = resolveProductOptions(product, line.optionIds);
+        const unitPrice = priceForSaleChannel(presentation, saleChannel).plus(
+          selectedOptions.totalDelta,
+        );
         const baseQuantity = baseQuantityFor(line.quantity, presentation.factor);
         const volumePercent = volumeDiscountPercentForLine(
           product,
@@ -441,6 +458,7 @@ export class PublicService {
           baseQuantity: formatQuantity(baseQuantity),
           saleChannel,
           notes: line.notes ?? null,
+          selectedOptions: selectedOptions.snapshot,
           unitPrice: formatMoney(unitPrice),
           lineTotal: formatMoney(lineTotals.lineTotal),
         };
@@ -785,6 +803,7 @@ export class PublicService {
         businessName: true,
         tradeName: true,
         logoUrl: true,
+        loginImageUrl: true,
         primaryColor: true,
       },
     });
@@ -796,7 +815,21 @@ export class PublicService {
         branch.name,
       logoUrl: settings?.logoUrl ?? null,
       primaryColor: settings?.primaryColor ?? '#f59e0b',
+      loginImageUrl: settings?.loginImageUrl ?? null,
     };
+  }
+
+  /** Marca del local por defecto (sin sesión) para el login y pantallas públicas. */
+  async getPublicBrand(): Promise<PublicBrand> {
+    const branch = await this.prisma.branch.findFirst({
+      where: { isActive: true },
+      orderBy: { id: 'asc' },
+      select: { id: true, name: true },
+    });
+    if (!branch) {
+      throw new NotFoundException('No hay un local activo configurado.');
+    }
+    return this.getBrand(branch);
   }
 
   private async loadCartaProducts(branchId: number): Promise<CartaProduct[]> {
@@ -825,6 +858,10 @@ export class PublicService {
             volumeDiscountPercent: true,
           },
           orderBy: [{ factor: 'asc' }, { id: 'asc' }],
+        },
+        optionGroups: {
+          orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+          include: { options: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
         },
         stockLevels: { where: { branchId }, select: { quantity: true } },
       },
@@ -877,6 +914,19 @@ export class PublicService {
                 ? null
                 : formatRate(presentation.volumeDiscountPercent),
           })),
+          optionGroups: product.optionGroups
+            .filter((group) => group.options.length > 0)
+            .map((group) => ({
+              id: group.id,
+              name: group.name,
+              required: group.required,
+              multiple: group.multiple,
+              options: group.options.map((option) => ({
+                id: option.id,
+                name: option.name,
+                priceDelta: formatMoney(option.priceDelta),
+              })),
+            })),
           taxRate: formatRate(product.taxRate),
           priceIncludesIgv: product.priceIncludesIgv,
           availableStock: formatQuantity(available),

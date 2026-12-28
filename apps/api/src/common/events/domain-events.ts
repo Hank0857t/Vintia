@@ -41,7 +41,23 @@ export const DOMAIN_EVENTS = {
   CUSTOMER_DEBT_REMINDER: 'customer.debt.reminder',
   /** Un comprobante electronico pendiente debe enviarse al proveedor. */
   BILLING_DOCUMENT_REQUESTED: 'billing.document.requested',
+  /** Se giro la ruleta de una mesa; solo notifica al personal si hubo premio. */
+  ROULETTE_SPUN: 'roulette.spun',
 } as const;
+
+export interface RouletteSpunEvent {
+  branchId: number;
+  sessionId: number;
+  tableId: number;
+  tableNumber: string;
+  guestAlias: string;
+  won: boolean;
+  prizeId: number | null;
+  prizeName: string | null;
+  orderItemId: number | null;
+  checkId: number;
+  occurredAt: string;
+}
 
 export interface BillingDocumentRequestedEvent {
   documentId: number;

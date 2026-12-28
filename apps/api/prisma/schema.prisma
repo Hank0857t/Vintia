@@ -200,6 +200,8 @@ model Branch {
   customerDebts        CustomerDebt[]
   customerDebtPayments CustomerDebtPayment[]
   paymentRefunds       PaymentRefund[]
+  roulettePrizes       RoulettePrize[]
+  rouletteSpins        RouletteSpin[]
 
   @@index([isActive])
 }
@@ -349,6 +351,7 @@ model LocalSettings {
   businessName          String?
   // Identidad visual del local (white-label en la app del cliente).
   logoUrl               String?
+  loginImageUrl         String?
   primaryColor          String         @default("#f59e0b")
   taxRate               Decimal        @default(18) @db.Decimal(5, 2) // tasa total de impuestos cuando el producto es GRAVADO (%)
   defaultTaxAffectation TaxAffectation @default(EXONERADO)
@@ -375,6 +378,7 @@ model LocalSettings {
   blockNewDebtsWhenOverdue    Boolean       @default(false)
   ticketPaperWidth            Int           @default(80)
   autoPrintTicket             Boolean       @default(true)
+  rouletteEnabled             Boolean       @default(false)
 
   updatedAt DateTime @updatedAt
 }
@@ -484,6 +488,8 @@ model Product {
   orderItems         OrderItem[]
   priceHistory       ProductPriceHistory[]
   presentations      ProductPresentation[]
+  optionGroups       ProductOptionGroup[]
+  roulettePrizes     RoulettePrize[]
 
   @@index([categoryId])
   @@index([brandId])
@@ -510,11 +516,86 @@ model ProductPresentation {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  orderItems    OrderItem[]
-  purchaseItems PurchaseItem[]
+  orderItems     OrderItem[]
+  purchaseItems  PurchaseItem[]
+  roulettePrizes RoulettePrize[]
 
   @@unique([productId, name])
   @@index([productId, isActive])
+}
+
+// Grupo de opciones/adicionales de un producto (por ejemplo, Salsas).
+model ProductOptionGroup {
+  id        Int             @id @default(autoincrement())
+  productId Int
+  product   Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  name      String
+  required  Boolean         @default(false)
+  multiple  Boolean         @default(true)
+  sortOrder Int             @default(0)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  options   ProductOption[]
+
+  @@unique([productId, name])
+  @@index([productId, sortOrder])
+}
+
+// Opcion concreta de un grupo; `priceDelta` se suma al precio unitario.
+model ProductOption {
+  id         Int               @id @default(autoincrement())
+  groupId    Int
+  group      ProductOptionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  name       String
+  priceDelta Decimal           @default(0) @db.Decimal(12, 2)
+  sortOrder  Int               @default(0)
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+
+  @@unique([groupId, name])
+  @@index([groupId, sortOrder])
+}
+
+// Premio configurable de la ruleta del local.
+model RoulettePrize {
+  id                 Int                  @id @default(autoincrement())
+  branchId           Int
+  branch             Branch               @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  productId          Int
+  product            Product              @relation(fields: [productId], references: [id])
+  presentationId     Int?
+  presentation       ProductPresentation? @relation(fields: [presentationId], references: [id])
+  probabilityPercent Decimal              @db.Decimal(5, 2)
+  isActive           Boolean              @default(true)
+  sortOrder          Int                  @default(0)
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+  spins              RouletteSpin[]
+
+  @@index([branchId, isActive, sortOrder])
+}
+
+// Giro de ruleta; unico por sesion de mesa.
+model RouletteSpin {
+  id             Int            @id @default(autoincrement())
+  branchId       Int
+  branch         Branch         @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  sessionId      Int            @unique
+  session        TableSession   @relation(fields: [sessionId], references: [id])
+  guestId        Int
+  guest          Guest          @relation(fields: [guestId], references: [id])
+  alias          String
+  prizeId        Int?
+  prize          RoulettePrize? @relation(fields: [prizeId], references: [id], onDelete: SetNull)
+  prizeName      String?
+  productId      Int?
+  presentationId Int?
+  orderItemId    Int?           @unique
+  orderItem      OrderItem?     @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
+  won            Boolean        @default(false)
+  createdAt      DateTime       @default(now())
+
+  @@index([branchId, createdAt])
 }
 
 // Stock y stock mínimo POR LOCAL (reemplaza el saldo dentro de Product).
@@ -836,6 +917,7 @@ model TableSession {
   checks       Check[]
   orderItems   OrderItem[]
   openRequests TableOpenRequest[]
+  rouletteSpin RouletteSpin?
 
   @@index([branchId, closedAt])
   @@index([tableId, closedAt])
@@ -935,6 +1017,7 @@ model Guest {
   checks          Check[]
   orderItems      OrderItem[]      @relation("OrderItemCreatedByGuest")
   idempotencyKeys IdempotencyKey[]
+  rouletteSpins   RouletteSpin[]
 
   @@unique([sessionId, deviceId])
   @@index([sessionId])
@@ -1064,10 +1147,14 @@ model OrderItem {
   splitFrom   OrderItem?  @relation("OrderItemSplit", fields: [splitFromId], references: [id], onDelete: SetNull)
   splitParts  OrderItem[] @relation("OrderItemSplit")
 
+  // Snapshot de opciones/adicionales elegidos (grupo, nombre y precio adicional).
+  selectedOptions Json?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   inventoryMovements InventoryMovement[]
+  rouletteSpin       RouletteSpin?
 
   @@index([sessionId, status])
   @@index([checkId])

@@ -7,6 +7,7 @@ import {
   type CheckPaidEvent,
   type CustomerDebtReminderEvent,
   type OrderItemEvent,
+  type RouletteSpunEvent,
   type TableOpenRequestEvent,
   type TableSessionEvent,
 } from '../common/events/domain-events';
@@ -135,6 +136,53 @@ export class NotificationService {
   @OnEvent(DOMAIN_EVENTS.CHECK_PAID)
   handleCheckPaid(payload: CheckPaidEvent): void {
     this.gateway.broadcastToBranchStaff(payload.branchId, DOMAIN_EVENTS.CHECK_PAID, payload);
+  }
+
+  @OnEvent(DOMAIN_EVENTS.ROULETTE_SPUN)
+  async handleRouletteSpun(payload: RouletteSpunEvent): Promise<void> {
+    this.gateway.broadcastToSession(payload.sessionId, DOMAIN_EVENTS.ROULETTE_SPUN, payload);
+    if (!payload.won || !payload.prizeName) return;
+    try {
+      this.gateway.broadcastToBranchStaff(
+        payload.branchId,
+        DOMAIN_EVENTS.ROULETTE_SPUN,
+        payload,
+      );
+      const userIds = await this.recipients.resolveByPermission(
+        payload.branchId,
+        PERMISSIONS.notificaciones.pedidos.recibir,
+      );
+      if (userIds.length === 0) return;
+      const title = 'Premio de ruleta';
+      const body = `El cliente ${payload.guestAlias} de la mesa ${payload.tableNumber} ganó ${payload.prizeName}`;
+      const data = {
+        url: '/pedidos',
+        event: DOMAIN_EVENTS.ROULETTE_SPUN,
+        sessionId: payload.sessionId,
+        tableId: payload.tableId,
+        ...(payload.orderItemId !== null ? { orderItemId: payload.orderItemId } : {}),
+      };
+      const push: PushNotification = {
+        title,
+        body,
+        tag: `roulette-${payload.sessionId}`,
+        data,
+      };
+      const message: NotificationMessage = {
+        event: DOMAIN_EVENTS.ROULETTE_SPUN,
+        title,
+        body,
+        data,
+      };
+      await this.dispatch(userIds, push, message);
+    } catch (error: unknown) {
+      this.logger.error(
+        `No se pudo notificar el premio de ruleta de la sesion #${payload.sessionId}: ${
+          error instanceof Error ? error.message : 'error desconocido'
+        }`,
+      );
+      throw error;
+    }
   }
 
   @OnEvent(DOMAIN_EVENTS.TABLE_OPEN_REQUESTED)

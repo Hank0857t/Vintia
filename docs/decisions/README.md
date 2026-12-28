@@ -28,6 +28,8 @@ crea un ADR nuevo que referencia y reemplaza al anterior.
 | [ADR-020](ADR-020-pagos-parciales-reglas.md) | Pagos parciales: operar mientras el total cubra lo pagado (C-16) | Accepted | 2026-12-21 |
 | [ADR-021](ADR-021-cierre-caja-bloqueo-mesas-abiertas.md) | Bloqueo del cierre de caja con mesas abiertas | Accepted | 2026-12-21 |
 | [ADR-022](ADR-022-guias-paso-a-paso.md) | Guías paso a paso por ruta con driver.js y progreso por JWT | Accepted | 2026-12-21 |
+| [ADR-041](ADR-041-opciones-producto-y-ruleta.md) | Opciones/adicionales por producto y ruleta promocional por sesión | Accepted | 2026-12-28 |
+| [ADR-042](ADR-042-branding-login.md) | Marca configurable en el login (logo, nombre, pestaña) e imagen de portada | Accepted | 2026-12-28 |
 
 ## Cómo agregar un ADR
 

@@ -40,6 +40,8 @@ import {
   resolvePresentation,
   volumeDiscountPercentForLine,
 } from '../common/presentations';
+import { resolveProductOptions } from '../common/product-options';
+import { parseSelectedOptions, type SelectedOptionResponse } from '../orders/order.types';
 import {
   lockCatalogName,
   lockCheckRow,
@@ -63,6 +65,7 @@ export interface TakeawaySaleItemResponse {
   discountAmount: string;
   accountDiscountAmount: string;
   lineTotal: string;
+  selectedOptions: SelectedOptionResponse[];
   notes: string | null;
   status: OrderItemStatus;
 }
@@ -210,6 +213,7 @@ function toSaleResponse(
       discountAmount: formatMoney(item.discountAmount),
       accountDiscountAmount: formatMoney(item.accountDiscountAmount),
       lineTotal: formatMoney(item.lineTotal),
+      selectedOptions: parseSelectedOptions(item.selectedOptions),
       notes: item.notes,
       status: item.status,
     })),
@@ -328,6 +332,10 @@ export class TakeawayService {
               isActive: true,
             },
           },
+          optionGroups: {
+            orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+            include: { options: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+          },
         },
       });
       const productById = new Map(products.map((product) => [product.id, product]));
@@ -347,7 +355,10 @@ export class TakeawayService {
           throw new BadRequestException(`El producto ${line.productId} no existe.`);
         }
         const presentation = resolvePresentation(product, line.presentationId);
-        const unitPrice = priceForSaleChannel(presentation, 'PARA_LLEVAR');
+        const selectedOptions = resolveProductOptions(product, line.optionIds);
+        const unitPrice = priceForSaleChannel(presentation, 'PARA_LLEVAR').plus(
+          selectedOptions.totalDelta,
+        );
         const baseQuantity = baseQuantityFor(line.quantity, presentation.factor);
         const discountInput = line.discount ?? null;
         let discountType: 'PERCENT' | 'FIXED' | null = discountInput?.type ?? null;
@@ -412,6 +423,7 @@ export class TakeawayService {
           discountIsAutomatic,
           productDiscount,
           baseTotals,
+          selectedOptions,
         };
       });
 
@@ -581,6 +593,7 @@ export class TakeawayService {
           productDiscount,
           accountDiscount,
           finalTotals,
+          selectedOptions,
         } = resolved;
         const created = await tx.orderItem.create({
           data: {
@@ -608,6 +621,7 @@ export class TakeawayService {
             taxableBase: finalTotals.taxableBase,
             igvAmount: finalTotals.igvAmount,
             lineTotal: finalTotals.lineTotal,
+            selectedOptions: selectedOptions.snapshot as unknown as Prisma.InputJsonValue,
             notes: line.notes ?? null,
             status: 'ENTREGADO',
             createdByUserId: actor.id,

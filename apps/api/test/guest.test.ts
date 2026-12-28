@@ -160,6 +160,8 @@ async function cleanup(): Promise<void> {
   }
   if (branchIds.length > 0) {
     const sessionWhere = { session: { branchId: { in: branchIds } } };
+    await prisma.rouletteSpin.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.roulettePrize.deleteMany({ where: { branchId: { in: branchIds } } });
     await prisma.tableOpenRequest.deleteMany({ where: { branchId: { in: branchIds } } });
     await prisma.orderItem.deleteMany({ where: sessionWhere });
     await prisma.check.deleteMany({ where: sessionWhere });
@@ -1031,4 +1033,325 @@ test('avisos: coincidencia por nombre entre área de trabajo y área de preparac
   await prisma.user.deleteMany({ where: { id: { in: [barraUser.id, cocinaUser.id] } } });
   await prisma.rolePermission.deleteMany({ where: { roleId: role.id } });
   await prisma.role.delete({ where: { id: role.id } });
+});
+
+test('invitados: pedido QR con opciones obligatorias y precio final del servidor', async () => {
+  const barra = await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } });
+  const product = await api('/productos', {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('guest-options-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: barra.id,
+      name: 'Guest Alitas',
+      salePrice: 12,
+      taxAffectation: 'EXONERADO',
+      initialStock: 5,
+      optionGroups: [
+        {
+          name: 'Salsas',
+          required: true,
+          multiple: true,
+          options: [
+            { name: 'Acevichada', priceDelta: 0 },
+            { name: 'BBQ', priceDelta: 2 },
+          ],
+        },
+      ],
+    },
+  });
+  expectStatus(product, 201);
+  const productId = product.body.id as number;
+  assert.equal(product.body.optionGroups.length, 1);
+  const [acevichada, bbq] = (
+    product.body.optionGroups[0].options as Array<{ id: number }>
+  ).map((option) => option.id) as [number, number];
+
+  const table = await api('/mesas', {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('guest-options-table'),
+    body: { number: `GO${Date.now() % 100000}` },
+  });
+  expectStatus(table, 201);
+  const tableRow = await prisma.table.findUniqueOrThrow({ where: { id: table.body.id as number } });
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('guest-options-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const guest = await api(`/publico/mesas/${tableRow.qrToken}/unirse`, {
+    method: 'POST',
+    body: { alias: 'Cliente Opciones', deviceId: 'device-guest-options', ageConfirmed: true },
+  });
+  expectStatus(guest, 200);
+  const guestToken = guest.body.token as string;
+
+  const missing = await api('/publico/pedidos', {
+    method: 'POST',
+    token: guestToken,
+    idem: idem('guest-options-missing'),
+    body: { items: [{ productId, quantity: 1 }] },
+  });
+  expectStatus(missing, 400);
+  expectMessage(missing, 'Salsas');
+
+  const order = await api('/publico/pedidos', {
+    method: 'POST',
+    token: guestToken,
+    idem: idem('guest-options-order'),
+    body: {
+      items: [{ productId, quantity: 1, optionIds: [acevichada, bbq] }],
+    },
+  });
+  expectStatus(order, 201);
+  assert.equal(order.body.items[0].unitPrice, '14.00');
+  assert.equal(order.body.items[0].lineTotal, '14.00');
+  assert.equal(order.body.items[0].selectedOptions.length, 2);
+  assert.equal(order.body.items[0].selectedOptions[1].optionName, 'BBQ');
+});
+
+test('ruleta: configuracion, un giro por sesion, premio gratuito y sin notificacion al perder', async () => {
+  // Mesa y sesion nuevas para aislar la ruleta del resto de la suite.
+  const table = await api('/mesas', {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('roulette-table'),
+    body: { number: `GR${Date.now() % 100000}` },
+  });
+  expectStatus(table, 201);
+  const tableRow = await prisma.table.findUniqueOrThrow({ where: { id: table.body.id as number } });
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('roulette-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const sessionId = session.body.id as number;
+  const checkId = session.body.checks[0].id as number;
+
+  const join = async (alias: string, deviceId: string) => {
+    const res = await api(`/publico/mesas/${tableRow.qrToken}/unirse`, {
+      method: 'POST',
+      body: { alias, deviceId, ageConfirmed: true },
+    });
+    expectStatus(res, 200);
+    return res.body.token as string;
+  };
+  const guest1 = await join('Ruleta Uno', 'device-roulette-1');
+  const guest2 = await join('Ruleta Dos', 'device-roulette-2');
+
+  // Deshabilitada: no esta disponible y no permite girar.
+  const disabledStatus = await api('/publico/ruleta', { token: guest1 });
+  expectStatus(disabledStatus, 200);
+  assert.equal(disabledStatus.body.enabled, false);
+  const disabledSpin = await api('/publico/ruleta/girar', {
+    method: 'POST',
+    token: guest1,
+    idem: idem('roulette-disabled'),
+  });
+  expectStatus(disabledSpin, 409);
+
+  // Validacion de probabilidad maxima.
+  const invalidConfig = await api('/configuracion/local', {
+    method: 'PATCH',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('roulette-config-invalid'),
+    body: {
+      rouletteEnabled: true,
+      roulettePrizes: [
+        { productId: state.productId, probabilityPercent: 100.5, isActive: true },
+      ],
+    },
+  });
+  expectStatus(invalidConfig, 400);
+
+  const config = await api('/configuracion/local', {
+    method: 'PATCH',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('roulette-config'),
+    body: {
+      rouletteEnabled: true,
+      roulettePrizes: [
+        { productId: state.productId, probabilityPercent: 100, isActive: true },
+      ],
+    },
+  });
+  expectStatus(config, 200);
+  assert.equal(config.body.rouletteEnabled, true);
+  assert.equal(config.body.roulettePrizes.length, 1);
+  assert.equal(config.body.roulettePrizes[0].productName, 'Guest Pilsen');
+
+  const status = await api('/publico/ruleta', { token: guest1 });
+  expectStatus(status, 200);
+  assert.equal(status.body.enabled, true);
+  assert.equal(status.body.available, true);
+  assert.equal(status.body.spun, false);
+  assert.equal(status.body.segments.length, 1);
+  assert.equal(status.body.segments[0].name, 'Guest Pilsen');
+
+  const stockBefore = await prisma.stockLevel.findUniqueOrThrow({
+    where: { productId_branchId: { productId: state.productId, branchId: state.branchId } },
+  });
+  const checkBefore = await prisma.check.findUniqueOrThrow({ where: { id: checkId } });
+
+  // Dos invitados de la misma sesion intentan girar a la vez: solo uno gana el giro.
+  const [spin1, spin2] = await Promise.all([
+    api('/publico/ruleta/girar', {
+      method: 'POST',
+      token: guest1,
+      idem: idem('roulette-spin-1'),
+    }),
+    api('/publico/ruleta/girar', {
+      method: 'POST',
+      token: guest2,
+      idem: idem('roulette-spin-2'),
+    }),
+  ]);
+  const results = [spin1, spin2];
+  const ok = results.filter((res) => res.status === 200);
+  const conflict = results.filter((res) => res.status === 409);
+  assert.equal(ok.length, 1, `Uno debe girar. Recibido: ${spin1.status}/${spin2.status}`);
+  assert.equal(conflict.length, 1);
+  const win = ok[0]!;
+  assert.equal(win.body.won, true);
+  assert.equal(win.body.prizeName, 'Guest Pilsen');
+  assert.ok(typeof win.body.orderItemId === 'number');
+
+  const spinRow = await prisma.rouletteSpin.findUniqueOrThrow({ where: { sessionId } });
+  assert.equal(spinRow.won, true);
+  assert.equal(spinRow.prizeName, 'Guest Pilsen');
+  assert.equal(spinRow.orderItemId, win.body.orderItemId);
+  const prizeItem = await prisma.orderItem.findUniqueOrThrow({
+    where: { id: win.body.orderItemId as number },
+  });
+  assert.equal(prizeItem.unitPrice.toFixed(2), '0.00');
+  assert.equal(prizeItem.lineTotal.toFixed(2), '0.00');
+  assert.equal(prizeItem.taxAffectation, 'GRATUITO');
+  assert.equal(prizeItem.status, 'ACEPTADO');
+  assert.equal(prizeItem.checkId, checkId);
+  const checkAfter = await prisma.check.findUniqueOrThrow({ where: { id: checkId } });
+  assert.equal(checkAfter.total.toFixed(2), checkBefore.total.toFixed(2));
+  const stockAfter = await prisma.stockLevel.findUniqueOrThrow({
+    where: { productId_branchId: { productId: state.productId, branchId: state.branchId } },
+  });
+  assert.equal(stockAfter.quantity.toFixed(3), stockBefore.quantity.minus(1).toFixed(3));
+  const movement = await prisma.inventoryMovement.findFirstOrThrow({
+    where: { orderItemId: prizeItem.id },
+  });
+  assert.equal(movement.type, 'VENTA');
+  assert.equal(movement.quantity.toFixed(3), '-1.000');
+
+  const outbox = await prisma.outboxEvent.findFirst({
+    where: { eventName: 'roulette.spun', payload: { path: ['sessionId'], equals: sessionId } },
+  });
+  assert.ok(outbox, 'Debe encolarse el evento roulette.spun');
+  const outboxPayload = outbox.payload as {
+    won?: boolean;
+    prizeName?: string;
+    guestAlias?: string;
+  };
+  assert.equal(outboxPayload.won, true);
+  assert.equal(outboxPayload.prizeName, 'Guest Pilsen');
+
+  const afterStatus = await api('/publico/ruleta', { token: guest1 });
+  expectStatus(afterStatus, 200);
+  assert.equal(afterStatus.body.available, false);
+  assert.equal(afterStatus.body.spun, true);
+  assert.equal(afterStatus.body.result.won, true);
+
+  // Perder: premio sin stock elegible => giro sin premio, sin linea ni notificacion de personal.
+  const barra = await prisma.area.findFirstOrThrow({ where: { name: 'Barra' } });
+  const emptyProduct = await api('/productos', {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('roulette-empty-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: barra.id,
+      name: 'Guest Sin Stock',
+      salePrice: 5,
+      taxAffectation: 'GRAVADO',
+      initialStock: 0,
+    },
+  });
+  expectStatus(emptyProduct, 201);
+  const configLose = await api('/configuracion/local', {
+    method: 'PATCH',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('roulette-config-lose'),
+    body: {
+      rouletteEnabled: true,
+      roulettePrizes: [
+        { productId: emptyProduct.body.id as number, probabilityPercent: 100, isActive: true },
+      ],
+    },
+  });
+  expectStatus(configLose, 200);
+  const table2 = await api('/mesas', {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('roulette-table-2'),
+    body: { number: `GL${Date.now() % 100000}` },
+  });
+  expectStatus(table2, 201);
+  const table2Row = await prisma.table.findUniqueOrThrow({ where: { id: table2.body.id as number } });
+  const session2 = await api(`/mesas/${table2.body.id}/sesiones`, {
+    method: 'POST',
+    token: state.staffToken,
+    branchId: state.branchId,
+    idem: idem('roulette-session-2'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session2, 201);
+  const joinLose = await api(`/publico/mesas/${table2Row.qrToken}/unirse`, {
+    method: 'POST',
+    body: { alias: 'Sin Suerte', deviceId: 'device-roulette-lose', ageConfirmed: true },
+  });
+  expectStatus(joinLose, 200);
+  const loseStatus = await api('/publico/ruleta', { token: joinLose.body.token });
+  expectStatus(loseStatus, 200);
+  assert.equal(loseStatus.body.available, false);
+  const loseSpin = await api('/publico/ruleta/girar', {
+    method: 'POST',
+    token: joinLose.body.token,
+    idem: idem('roulette-spin-lose'),
+  });
+  expectStatus(loseSpin, 200);
+  assert.equal(loseSpin.body.won, false);
+  assert.equal(loseSpin.body.prizeName, null);
+  assert.equal(loseSpin.body.orderItemId, null);
+  const loseSpinRow = await prisma.rouletteSpin.findUniqueOrThrow({
+    where: { sessionId: session2.body.id as number },
+  });
+  assert.equal(loseSpinRow.won, false);
+  assert.equal(loseSpinRow.orderItemId, null);
+  const loseItems = await prisma.orderItem.count({
+    where: { checkId: session2.body.checks[0].id as number },
+  });
+  assert.equal(loseItems, 0);
+  const loseOutbox = await prisma.outboxEvent.findFirst({
+    where: {
+      eventName: 'roulette.spun',
+      payload: { path: ['sessionId'], equals: session2.body.id as number },
+    },
+  });
+  assert.ok(loseOutbox);
+  const losePayload = loseOutbox.payload as { won?: boolean; prizeName?: string | null };
+  assert.equal(losePayload.won, false);
+  assert.equal(losePayload.prizeName, null);
 });

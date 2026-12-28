@@ -3,12 +3,13 @@ import type { ImageCropInput } from '@vintia/shared';
 import sharp from 'sharp';
 import type { ImageFormat } from './image-data-url';
 
-export type ImagePreset = 'product' | 'logo' | 'avatar';
+export type ImagePreset = 'product' | 'logo' | 'avatar' | 'login';
 
 interface PresetConfig {
   width: number;
   height: number;
   fit: 'cover' | 'inside';
+  quality?: number;
 }
 
 /**
@@ -16,12 +17,14 @@ interface PresetConfig {
  * - producto: cuadrado 800x800 (recorte centrado si la fuente no es cuadrada).
  * - logo: contiene dentro de 512x512 sin deformar ni ampliar.
  * - avatar: cuadrado 512x512 (recorte centrado).
+ * - login: contiene dentro de 1600x1600 sin deformar ni ampliar.
  * Las imagenes mas pequenas que el objetivo no se amplian.
  */
 const PRESETS: Record<ImagePreset, PresetConfig> = {
   product: { width: 800, height: 800, fit: 'cover' },
   logo: { width: 512, height: 512, fit: 'inside' },
   avatar: { width: 512, height: 512, fit: 'cover' },
+  login: { width: 1600, height: 1600, fit: 'inside', quality: 90 },
 };
 
 const MAX_INPUT_PIXELS = 40_000_000;
@@ -41,8 +44,12 @@ export async function normalizeImage(
     };
     const source = sharp(bytes, options);
     const metadata = await source.metadata();
-    const sourceWidth = metadata.width ?? target.width;
-    const sourceHeight = metadata.pageHeight ?? metadata.height ?? target.height;
+    const rawWidth = metadata.width ?? target.width;
+    const rawHeight = metadata.pageHeight ?? metadata.height ?? target.height;
+    // El recorte llega en píxeles ya orientados por el navegador; sharp auto-orienta antes de extraer.
+    const swapsAxes = (metadata.orientation ?? 1) >= 5;
+    const sourceWidth = swapsAxes ? rawHeight : rawWidth;
+    const sourceHeight = swapsAxes ? rawWidth : rawHeight;
 
     let cropRegion: { left: number; top: number; width: number; height: number } | null = null;
     if (crop) {
@@ -95,10 +102,10 @@ export async function normalizeImage(
         pipeline = pipeline.png({ compressionLevel: 9 });
         break;
       case 'jpeg':
-        pipeline = pipeline.jpeg({ quality: 84, mozjpeg: true });
+        pipeline = pipeline.jpeg({ quality: target.quality ?? 84, mozjpeg: true });
         break;
       case 'webp':
-        pipeline = pipeline.webp({ quality: 84 });
+        pipeline = pipeline.webp({ quality: target.quality ?? 84 });
         break;
       case 'gif':
         pipeline = pipeline.gif();

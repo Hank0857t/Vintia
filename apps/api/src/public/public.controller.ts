@@ -34,19 +34,34 @@ import {
   PublicService,
   type CartaResponse,
   type GuestJoinResponse,
+  type PublicBrand,
   type PublicCartaResponse,
   type PublicTableResponse,
   type TableOpenRequestResponse,
 } from './public.service';
+import {
+  RouletteService,
+  type RouletteSpinResponse,
+  type RouletteStatusResponse,
+} from './roulette.service';
 
 @Controller('publico')
 @Public()
 export class PublicController {
-  constructor(private readonly publicService: PublicService) {}
+  constructor(
+    private readonly publicService: PublicService,
+    private readonly rouletteService: RouletteService,
+  ) {}
 
   @Get('mesas/:qrToken')
   getTable(@Param('qrToken') qrToken: string): Promise<PublicTableResponse> {
     return this.publicService.getTableByQr(qrToken);
+  }
+
+  /** Marca del local por defecto para el login y pantallas sin sesión. */
+  @Get('marca')
+  getBrand(): Promise<PublicBrand> {
+    return this.publicService.getPublicBrand();
   }
 
   /** Carta pública por QR (sin login de invitado): marca del local, mesa y productos. */
@@ -112,5 +127,22 @@ export class PublicController {
     @RequestMetaParam() meta: RequestMeta,
   ): Promise<GuestOrderItemResponse> {
     return this.publicService.cancelOrder(guest, id, meta);
+  }
+
+  @Get('ruleta')
+  @UseGuards(GuestAuthGuard)
+  getRoulette(@CurrentGuest() guest: GuestAuthUser): Promise<RouletteStatusResponse> {
+    return this.rouletteService.getStatus(guest);
+  }
+
+  @Post('ruleta/girar')
+  @HttpCode(200)
+  @UseGuards(GuestAuthGuard)
+  @Idempotent()
+  spinRoulette(
+    @CurrentGuest() guest: GuestAuthUser,
+    @RequestMetaParam() meta: RequestMeta,
+  ): Promise<RouletteSpinResponse> {
+    return this.rouletteService.spin(guest, meta);
   }
 }

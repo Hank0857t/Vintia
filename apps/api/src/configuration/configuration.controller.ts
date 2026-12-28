@@ -14,8 +14,10 @@ import {
   PERMISSIONS,
   updateLocalSettingsSchema,
   uploadBrandLogoSchema,
+  uploadLoginImageSchema,
   type UpdateLocalSettingsInput,
   type UploadBrandLogoInput,
+  type UploadLoginImageInput,
 } from '@vintia/shared';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -58,6 +60,17 @@ export class ConfigurationController {
     @RequestMetaParam() meta: RequestMeta,
   ): Promise<LocalSettingsResponse> {
     return this.configuration.uploadLogo(body, actor, meta);
+  }
+
+  @Post('login-image')
+  @HttpCode(200)
+  @Idempotent()
+  uploadLoginImage(
+    @Body(new ZodValidationPipe(uploadLoginImageSchema)) body: UploadLoginImageInput,
+    @CurrentUser() actor: AuthUser,
+    @RequestMetaParam() meta: RequestMeta,
+  ): Promise<LocalSettingsResponse> {
+    return this.configuration.uploadLoginImage(body, actor, meta);
   }
 }
 

@@ -617,6 +617,39 @@ export const updateProductPresentationSchema = z
   .refine(hasAtLeastOneKey, { message: 'Envia al menos un campo para actualizar.' });
 export type UpdateProductPresentationInput = z.infer<typeof updateProductPresentationSchema>;
 
+// ---------- Inventario: opciones/adicionales de producto ----------
+
+export const productOptionInputSchema = z.object({
+  name: z.string().trim().min(1, 'El nombre de la opcion es obligatorio.').max(60),
+  priceDelta: nonNegativeMoneySchema,
+});
+export type ProductOptionInput = z.infer<typeof productOptionInputSchema>;
+
+export const productOptionGroupInputSchema = z.object({
+  name: z.string().trim().min(1, 'El nombre del grupo es obligatorio.').max(60),
+  required: z.boolean().default(false),
+  multiple: z.boolean().default(true),
+  options: z
+    .array(productOptionInputSchema)
+    .min(1, 'Agrega al menos una opcion al grupo.')
+    .max(20, 'Maximo 20 opciones por grupo.')
+    .refine(
+      (items) =>
+        new Set(items.map((item) => item.name.trim().toLowerCase())).size === items.length,
+      'No repitas el nombre de una opcion dentro del grupo.',
+    ),
+});
+export type ProductOptionGroupInput = z.infer<typeof productOptionGroupInputSchema>;
+
+const productOptionGroupsSchema = z
+  .array(productOptionGroupInputSchema)
+  .max(20, 'Maximo 20 grupos de opciones por producto.')
+  .refine(
+    (groups) =>
+      new Set(groups.map((group) => group.name.trim().toLowerCase())).size === groups.length,
+    'No repitas el nombre de un grupo de opciones.',
+  );
+
 // ---------- Inventario: productos ----------
 
 export const taxAffectationSchema = z.enum([
@@ -666,6 +699,7 @@ export const createProductSchema = z.object({
       'No repitas el nombre de una presentacion.',
     )
     .optional(),
+  optionGroups: productOptionGroupsSchema.optional(),
 });
 export type CreateProductInput = z.infer<typeof createProductSchema>;
 
@@ -698,6 +732,7 @@ export const updateProductSchema = z
     minStock: nonNegativeQuantitySchema.optional(),
     isActive: z.boolean().optional(),
     priceChangeReason: z.string().trim().min(3).max(200).optional(),
+    optionGroups: productOptionGroupsSchema.optional(),
   })
   .refine(hasAtLeastOneKey, { message: 'Envía al menos un campo para actualizar.' });
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
@@ -1272,6 +1307,11 @@ const orderItemInputSchema = z.object({
   saleChannel: z.nativeEnum(SaleChannel).optional(),
   quantity: positiveQuantitySchema,
   notes: nullableText(300),
+  optionIds: z
+    .array(z.number().int().positive())
+    .max(30, 'Maximo 30 opciones por producto.')
+    .refine((ids) => new Set(ids).size === ids.length, 'No repitas una opcion.')
+    .optional(),
 });
 
 const createOrderBaseSchema = z.object({
@@ -1479,6 +1519,15 @@ export const uploadBrandLogoSchema = z.object({
 });
 export type UploadBrandLogoInput = z.infer<typeof uploadBrandLogoSchema>;
 
+export const uploadLoginImageSchema = z.object({
+  dataUrl: z
+    .string()
+    .min(30, 'La imagen del login es inválida.')
+    .max(7_200_000, 'La imagen del login supera el tamaño máximo permitido (5 MB).'),
+  crop: imageCropSchema.optional(),
+});
+export type UploadLoginImageInput = z.infer<typeof uploadLoginImageSchema>;
+
 export const uploadProductImageSchema = z.object({
   dataUrl: z
     .string()
@@ -1497,6 +1546,38 @@ export const uploadAvatarSchema = z.object({
 });
 export type UploadAvatarInput = z.infer<typeof uploadAvatarSchema>;
 
+export const roulettePrizeInputSchema = z.object({
+  productId: z.number().int().positive(),
+  presentationId: z.number().int().positive().nullable().optional(),
+  probabilityPercent: z
+    .number()
+    .finite()
+    .min(0.01, 'La probabilidad minima es 0.01 %.')
+    .max(100, 'La probabilidad maxima es 100 %.')
+    .refine((value) => hasAtMostDecimals(value, 2), 'Usa como maximo 2 decimales.'),
+  isActive: z.boolean().optional().default(true),
+});
+export type RoulettePrizeInput = z.infer<typeof roulettePrizeInputSchema>;
+
+const roulettePrizesSchema = z
+  .array(roulettePrizeInputSchema)
+  .max(20, 'Maximo 20 premios por local.')
+  .refine(
+    (prizes) =>
+      new Set(prizes.map((prize) => `${prize.productId}:${prize.presentationId ?? 0}`)).size ===
+      prizes.length,
+    'No repitas el mismo producto/presentacion como premio.',
+  )
+  .refine(
+    (prizes) =>
+      Math.round(
+        prizes
+          .filter((prize) => prize.isActive)
+          .reduce((sum, prize) => sum + prize.probabilityPercent, 0) * 100,
+      ) <= 10_000,
+    'La suma de probabilidades activas no puede superar 100 %.',
+  );
+
 export const updateLocalSettingsSchema = z
   .object({
     businessName: nullableText(120),
@@ -1504,6 +1585,7 @@ export const updateLocalSettingsSchema = z
     taxId: nullableText(20),
     fiscalAddress: nullableText(250),
     logoUrl: brandLogoUrlSchema.optional(),
+    loginImageUrl: brandLogoUrlSchema.optional(),
     primaryColor: primaryColorSchema.optional(),
     taxRate: taxRateSchema.optional(),
     defaultTaxAffectation: taxAffectationSchema.optional(),
@@ -1565,6 +1647,8 @@ export const updateLocalSettingsSchema = z
       })
       .optional(),
     autoPrintTicket: z.boolean().optional(),
+    rouletteEnabled: z.boolean().optional(),
+    roulettePrizes: roulettePrizesSchema.optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: 'Envía al menos un campo para actualizar.',

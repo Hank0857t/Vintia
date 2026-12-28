@@ -1116,6 +1116,59 @@ test('marca local: color, logo, carta pública por QR, imagen QR y /auth/me', as
   assert.equal(clearLogo.body.logoUrl, null);
   const removedLogo = await fetch(`${baseUrl}${logo.body.logoUrl}`);
   assert.equal(removedLogo.status, 404, 'Al quitar el logo debe borrarse el archivo local');
+
+  const badLoginImage = await api('/configuracion/local/login-image', {
+    method: 'POST',
+    ...opts,
+    idem: `reports-brand-badloginimage-${Date.now()}`,
+    body: { dataUrl: 'data:image/png;base64,AAAA' },
+  });
+  expectStatus(badLoginImage, 400);
+
+  const loginImage = await api('/configuracion/local/login-image', {
+    method: 'POST',
+    ...opts,
+    idem: `reports-brand-loginimage-${Date.now()}`,
+    body: {
+      dataUrl: `data:image/png;base64,${logoPng.toString('base64')}`,
+      crop: { x: 160, y: 0, width: 320, height: 320 },
+    },
+  });
+  expectStatus(loginImage, 200);
+  assert.ok(
+    typeof loginImage.body.loginImageUrl === 'string' &&
+      loginImage.body.loginImageUrl.startsWith('/api/uploads/branding/'),
+    'La imagen del login debe guardarse bajo /api/uploads/branding/',
+  );
+  assert.notEqual(loginImage.body.loginImageUrl, logo.body.logoUrl);
+  const loginImageResponse = await fetch(`${baseUrl}${loginImage.body.loginImageUrl}`);
+  assert.equal(loginImageResponse.status, 200);
+  assert.equal(loginImageResponse.headers.get('content-type'), 'image/png');
+  const loginImageMeta = await sharp(Buffer.from(await loginImageResponse.arrayBuffer())).metadata();
+  assert.equal(loginImageMeta.width, 320);
+  assert.equal(loginImageMeta.height, 320);
+
+  const clearLoginImage = await api('/configuracion/local', {
+    method: 'PATCH',
+    ...opts,
+    idem: `reports-brand-clearloginimage-${Date.now()}`,
+    body: { loginImageUrl: null },
+  });
+  expectStatus(clearLoginImage, 200);
+  assert.equal(clearLoginImage.body.loginImageUrl, null);
+  const removedLoginImage = await fetch(`${baseUrl}${loginImage.body.loginImageUrl}`);
+  assert.equal(
+    removedLoginImage.status,
+    404,
+    'Al quitar la imagen del login debe borrarse el archivo local',
+  );
+
+  const publicBrand = await api('/publico/marca');
+  expectStatus(publicBrand, 200);
+  assert.equal(typeof publicBrand.body.name, 'string');
+  assert.ok(publicBrand.body.name.length > 0);
+  assert.ok('logoUrl' in publicBrand.body);
+  assert.ok('loginImageUrl' in publicBrand.body);
 });
 
 test('dashboard: exportación Excel .xlsx con hojas del rango y permisos', async () => {

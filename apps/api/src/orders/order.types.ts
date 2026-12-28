@@ -36,6 +36,35 @@ export type OrderItemWithRelations = Prisma.OrderItemGetPayload<{
   include: typeof orderItemInclude;
 }>;
 
+export interface SelectedOptionResponse {
+  optionId: number;
+  groupName: string;
+  optionName: string;
+  priceDelta: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function parseSelectedOptions(value: Prisma.JsonValue | null): SelectedOptionResponse[] {
+  if (!Array.isArray(value)) return [];
+  const options: SelectedOptionResponse[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const optionId = typeof entry.optionId === 'number' ? entry.optionId : Number(entry.optionId);
+    if (!Number.isFinite(optionId)) continue;
+    if (typeof entry.groupName !== 'string' || typeof entry.optionName !== 'string') continue;
+    options.push({
+      optionId,
+      groupName: entry.groupName,
+      optionName: entry.optionName,
+      priceDelta: typeof entry.priceDelta === 'string' ? entry.priceDelta : formatMoney(new Prisma.Decimal(0)),
+    });
+  }
+  return options;
+}
+
 export interface OrderItemResponse {
   id: number;
   sessionId: number;
@@ -68,6 +97,7 @@ export interface OrderItemResponse {
   taxableBase: string;
   igvAmount: string;
   lineTotal: string;
+  selectedOptions: SelectedOptionResponse[];
   notes: string | null;
   status: OrderItemStatus;
   createdByGuestId: number | null;
@@ -124,6 +154,7 @@ export function toOrderItemResponse(item: OrderItemWithRelations): OrderItemResp
     taxableBase: formatMoney(item.taxableBase),
     igvAmount: formatMoney(item.igvAmount),
     lineTotal: formatMoney(item.lineTotal),
+    selectedOptions: parseSelectedOptions(item.selectedOptions),
     notes: item.notes,
     status: item.status,
     createdByGuestId: item.createdByGuestId,

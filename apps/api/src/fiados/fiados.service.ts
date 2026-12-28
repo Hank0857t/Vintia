@@ -1734,6 +1734,10 @@ export class FiadosService {
               taxableBase: splitLine.taxableBase,
               igvAmount: splitLine.igvAmount,
               lineTotal: splitLine.lineTotal,
+              selectedOptions:
+                source.selectedOptions === null
+                  ? Prisma.JsonNull
+                  : (source.selectedOptions as Prisma.InputJsonValue),
               notes: source.notes,
               status: source.status,
               createdByGuestId: source.createdByGuestId,

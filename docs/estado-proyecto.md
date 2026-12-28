@@ -173,6 +173,25 @@ Rama de trabajo: `vintia-demo`.
   propagados; limpieza horaria de `IdempotencyKey`/`RefreshToken`; `unit` retirado de los
   esquemas de producto; poda de fallos de PIN; `topProducts` sin `float8`; 4 dependencias
   admin sin uso eliminadas. `pnpm check:fast`, `pnpm lint` y suite **78/78 OK**.
+- **Carta: opciones/adicionales y ruleta por sesión (2026-12-28, ADR-041):** migración
+  `20261228000000_product_options_roulette` (`ProductOptionGroup`, `ProductOption`,
+  `OrderItem.selectedOptions`, `LocalSettings.rouletteEnabled`, `RoulettePrize`,
+  `RouletteSpin`). Productos permite opciones/adicionales con precio delta y la carta del cliente
+  las elige en una hoja; el servidor valida obligatorios/múltiples y suma al precio final en
+  pedidos QR, panel, solicitud de apertura y Mostrador. Configuración incluye pestaña **Ruleta**
+  con probabilidades y premios; el giro es único por sesión, el premio se crea como línea
+  gratuita con stock descontado y notifica al personal solo si gana. Etiquetas de la carta:
+  «Precio local» y «Precio para llevar». Suite de integración ampliada con opciones y ruleta.
+- **Marca del local en el login e imagen de portada (2026-12-28, ADR-042):** migración
+  `20261228000001_login_branding` (`LocalSettings.loginImageUrl`). `GET /api/publico/marca`
+  expone la marca pública (nombre, logo, color e imagen del login) sin sesión;
+  `POST /api/configuracion/local/login-image` (idempotente, `configuracion.local.editar`) sube
+  la imagen del panel izquierdo del login. El login usa el logo y nombre configurados en el
+  panel derecho, la ilustración izquierda y el título/favicon de la pestaña; Configuración →
+  Marca permite subir, cambiar y quitar la imagen del login, con recorte cuadrado y zoom
+  (`ImageCropDialog`, archivo original + `crop` al servidor para conservar la calidad). La carta del cliente ya refleja el
+  logo y nombre configurados (encabezado, título e ícono de pestaña). Prueba de integración en
+  `test/reports.test.ts`.
 - `pnpm typecheck` (todos los paquetes): OK.
 - `pnpm check:fast`: OK (typecheck + constraints + prisma validate).
 - `pnpm --filter @vintia/api build`, `pnpm --filter @vintia/admin build` y

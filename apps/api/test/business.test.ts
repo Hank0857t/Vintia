@@ -346,6 +346,8 @@ async function cleanup(): Promise<void> {
 
   if (branchIds.length > 0) {
     const sessionWhere = { session: { branchId: { in: branchIds } } };
+    await prisma.rouletteSpin.deleteMany({ where: { branchId: { in: branchIds } } });
+    await prisma.roulettePrize.deleteMany({ where: { branchId: { in: branchIds } } });
     await prisma.orderItem.deleteMany({ where: sessionWhere });
     await prisma.check.deleteMany({ where: sessionWhere });
     await prisma.guest.deleteMany({ where: sessionWhere });
@@ -7117,4 +7119,174 @@ test('facturacion: emision, bandeja, correlativos, rechazo, reintento y bloqueos
   });
   const staleRecovered = await service.processDocument(staleDoc.id);
   assert.equal(staleRecovered.status, 'ACEPTADO');
+});
+
+test('productos: opciones/adicionales obligatorios, multiples y precio autoritativo', async () => {
+  await ensureAdminCashOpen();
+  const token = state.tokens.admin;
+
+  const created = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('options-product'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Alitas Opciones',
+      salePrice: 20,
+      takeawayPrice: 22,
+      taxAffectation: 'EXONERADO',
+      initialStock: 20,
+      optionGroups: [
+        {
+          name: 'Salsas',
+          required: true,
+          multiple: true,
+          options: [
+            { name: 'Acevichada', priceDelta: 0 },
+            { name: 'BBQ', priceDelta: 2 },
+          ],
+        },
+      ],
+    },
+  });
+  expectStatus(created, 201);
+  assert.equal(created.body.name, 'Biz Alitas Opciones');
+  const groups = created.body.optionGroups as Array<{
+    id: number;
+    name: string;
+    required: boolean;
+    multiple: boolean;
+    options: Array<{ id: number; name: string; priceDelta: string }>;
+  }>;
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0]?.name, 'Salsas');
+  assert.equal(groups[0]?.required, true);
+  assert.equal(groups[0]?.multiple, true);
+  assert.deepEqual(
+    groups[0]?.options.map((option) => [option.name, option.priceDelta]),
+    [
+      ['Acevichada', '0.00'],
+      ['BBQ', '2.00'],
+    ],
+  );
+  const productId = created.body.id as number;
+  const acevichada = groups[0]?.options[0]?.id as number;
+  const bbq = groups[0]?.options[1]?.id as number;
+
+  const second = await api('/productos', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('options-product-2'),
+    body: {
+      categoryId: state.categoryId,
+      areaId: state.barraAreaId,
+      name: 'Biz Papas Opciones',
+      salePrice: 10,
+      takeawayPrice: 10,
+      taxAffectation: 'EXONERADO',
+      initialStock: 10,
+    },
+  });
+  expectStatus(second, 201);
+
+  const table = await api('/mesas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('options-table'),
+    body: { number: `BZO${Date.now() % 100000}` },
+  });
+  expectStatus(table, 201);
+  const session = await api(`/mesas/${table.body.id}/sesiones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('options-session'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(session, 201);
+  const sessionId = session.body.id as number;
+  const checkId = session.body.checks[0].id as number;
+
+  const missing = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('options-missing'),
+    body: { checkId, items: [{ productId, quantity: 1 }] },
+  });
+  expectStatus(missing, 400);
+  expectMessage(missing, 'Salsas');
+
+  const foreign = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('options-foreign'),
+    body: {
+      checkId,
+      items: [{ productId: second.body.id as number, quantity: 1, optionIds: [bbq] }],
+    },
+  });
+  expectStatus(foreign, 400);
+
+  const duplicate = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('options-duplicate'),
+    body: {
+      checkId,
+      items: [{ productId, quantity: 1, optionIds: [bbq, bbq] }],
+    },
+  });
+  expectStatus(duplicate, 400);
+
+  const order = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('options-order'),
+    body: {
+      checkId,
+      items: [{ productId, quantity: 2, optionIds: [acevichada, bbq] }],
+    },
+  });
+  expectStatus(order, 201);
+  const item = order.body.items[0] as {
+    unitPrice: string;
+    lineTotal: string;
+    selectedOptions: Array<{ groupName: string; optionName: string; priceDelta: string }>;
+  };
+  assert.equal(item.unitPrice, '22.00');
+  assert.equal(item.lineTotal, '44.00');
+  assert.deepEqual(
+    item.selectedOptions.map((option) => [option.groupName, option.optionName, option.priceDelta]),
+    [
+      ['Salsas', 'Acevichada', '0.00'],
+      ['Salsas', 'BBQ', '2.00'],
+    ],
+  );
+
+  const sale = await api('/mostrador/ventas', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('options-takeaway'),
+    body: {
+      items: [{ productId, quantity: 1, optionIds: [bbq] }],
+      payment: { method: 'EFECTIVO' },
+    },
+  });
+  expectStatus(sale, 201);
+  assert.equal(sale.body.total, '24.00');
+  const saleItem = sale.body.items[0] as {
+    unitPrice: string;
+    selectedOptions: Array<{ optionName: string }>;
+  };
+  assert.equal(saleItem.unitPrice, '24.00');
+  assert.equal(saleItem.selectedOptions[0]?.optionName, 'BBQ');
 });

@@ -16,3 +16,11 @@ export interface UnitRef {
   name: string;
   abbreviation: string;
 }
+
+/** Opción/adicional elegido en una línea de pedido (snapshot). */
+export interface SelectedOptionSnapshot {
+  optionId: number;
+  groupName: string;
+  optionName: string;
+  priceDelta: string;
+}

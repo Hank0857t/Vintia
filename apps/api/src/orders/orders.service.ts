@@ -34,6 +34,7 @@ import {
   volumeDiscountPercentForLine,
   type ResolvedPresentation,
 } from '../common/presentations';
+import { resolveProductOptions } from '../common/product-options';
 import {
   lockCheckRow,
   lockOpenCashRegister,
@@ -46,9 +47,11 @@ import { OrderRecipientsService } from '../notifications/order-recipients.servic
 import { PrismaService } from '../prisma/prisma.service';
 import {
   orderItemInclude,
+  parseSelectedOptions,
   toOrderItemResponse,
   type OrderItemResponse,
   type OrderItemWithRelations,
+  type SelectedOptionResponse,
 } from './order.types';
 import { OutboxService } from '../common/outbox/outbox.service';
 
@@ -133,6 +136,7 @@ export interface GuestOrderItemResponse {
   quantity: number;
   unitPrice: string;
   lineTotal: string;
+  selectedOptions: SelectedOptionResponse[];
   notes: string | null;
   status: string;
   createdAt: Date;
@@ -306,6 +310,10 @@ export class OrdersService {
               isActive: true,
             },
           },
+          optionGroups: {
+            orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+            include: { options: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+          },
         },
       });
       const productById = new Map(products.map((product) => [product.id, product]));
@@ -332,7 +340,8 @@ export class OrdersService {
         }
         const presentation = resolvePresentation(product, line.presentationId);
         const baseQuantity = baseQuantityFor(line.quantity, presentation.factor);
-        return { line, product, presentation, baseQuantity };
+        const selectedOptions = resolveProductOptions(product, line.optionIds);
+        return { line, product, presentation, baseQuantity, selectedOptions };
       });
       const neededByProduct = new Map<number, Prisma.Decimal>();
       for (const resolved of resolvedLines) {
@@ -353,9 +362,11 @@ export class OrdersService {
       const createdItems: OrderItemWithRelations[] = [];
       const createdAt = new Date();
       for (const resolved of resolvedLines) {
-        const { line, product, presentation } = resolved;
+        const { line, product, presentation, selectedOptions } = resolved;
         const saleChannel = line.saleChannel ?? 'LOCAL';
-        const unitPrice = priceForSaleChannel(presentation, saleChannel);
+        const unitPrice = priceForSaleChannel(presentation, saleChannel).plus(
+          selectedOptions.totalDelta,
+        );
         const priced = priceOrderLine(product, unitPrice, line.quantity, presentation);
         const created = await tx.orderItem.create({
           data: {
@@ -380,6 +391,7 @@ export class OrdersService {
             taxableBase: priced.totals.taxableBase,
             igvAmount: priced.totals.igvAmount,
             lineTotal: priced.totals.lineTotal,
+            selectedOptions: selectedOptions.snapshot as unknown as Prisma.InputJsonValue,
             notes: line.notes ?? null,
             status: 'PENDIENTE',
             createdByUserId: actor.id,
@@ -405,6 +417,7 @@ export class OrdersService {
             areaName: created.product.area.name,
             unitPrice: created.unitPrice.toFixed(2),
             lineTotal: created.lineTotal.toFixed(2),
+            selectedOptions: parseSelectedOptions(created.selectedOptions),
             checkId,
             createdBy: 'staff',
           }),
@@ -541,6 +554,10 @@ export class OrdersService {
               isActive: true,
             },
           },
+          optionGroups: {
+            orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+            include: { options: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+          },
         },
       });
       const productById = new Map(products.map((product) => [product.id, product]));
@@ -590,7 +607,8 @@ export class OrdersService {
         if (!product) throw new BadRequestException('Producto invalido.');
         const presentation = resolvePresentation(product, line.presentationId);
         const baseQuantity = baseQuantityFor(line.quantity, presentation.factor);
-        return { line, product, presentation, baseQuantity };
+        const selectedOptions = resolveProductOptions(product, line.optionIds);
+        return { line, product, presentation, baseQuantity, selectedOptions };
       });
       const neededByProduct = new Map<number, Prisma.Decimal>();
       for (const resolved of resolvedLines) {
@@ -618,7 +636,10 @@ export class OrdersService {
         if (!product) throw new BadRequestException('Producto inválido.');
         const presentation = resolvePresentation(product, line.presentationId);
         const saleChannel = line.saleChannel ?? 'LOCAL';
-        const unitPrice = priceForSaleChannel(presentation, saleChannel);
+        const selectedOptions = resolveProductOptions(product, line.optionIds);
+        const unitPrice = priceForSaleChannel(presentation, saleChannel).plus(
+          selectedOptions.totalDelta,
+        );
         const priced = priceOrderLine(product, unitPrice, line.quantity, presentation);
         const created = await tx.orderItem.create({
           data: {
@@ -643,6 +664,7 @@ export class OrdersService {
             taxableBase: priced.totals.taxableBase,
             igvAmount: priced.totals.igvAmount,
             lineTotal: priced.totals.lineTotal,
+            selectedOptions: selectedOptions.snapshot as unknown as Prisma.InputJsonValue,
             notes: line.notes ?? null,
             status,
             createdByGuestId: freshGuest.id,
@@ -666,6 +688,7 @@ export class OrdersService {
           areaName: created.product.area.name,
           unitPrice: created.unitPrice.toFixed(2),
           lineTotal: created.lineTotal.toFixed(2),
+          selectedOptions: parseSelectedOptions(created.selectedOptions),
           checkId,
           createdBy: 'guest',
           guestId: freshGuest.id,
@@ -1719,6 +1742,7 @@ export class OrdersService {
       quantity: Number(item.quantity),
       unitPrice: formatMoney(item.unitPrice),
       lineTotal: formatMoney(item.lineTotal),
+      selectedOptions: parseSelectedOptions(item.selectedOptions),
       notes: item.notes,
       status: item.status,
       createdAt: item.createdAt,

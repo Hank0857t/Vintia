@@ -172,7 +172,7 @@ ocultan cada botón con `<Can permission="...">` / `usePermissions().can(...)`.
 | `roles.crear` | Botón «Nuevo rol» en `/roles` | `POST /api/roles` |
 | `roles.editar` | Edición del rol y su árbol en `/roles` | `PATCH /api/roles/:id` |
 | `roles.eliminar` | Acción «Eliminar» en `/roles` | `DELETE /api/roles/:id` |
-| `configuracion.local.editar` | Ruta `/configuracion`, marca del local (logo y color) y lectura/edición de ajustes | `GET /api/configuracion/local`, `PATCH /api/configuracion/local` (idempotente), `POST /api/configuracion/local/logo` (idempotente) |
+| `configuracion.local.editar` | Ruta `/configuracion`, marca del local (logo, imagen del login y color) y lectura/edición de ajustes | `GET /api/configuracion/local`, `PATCH /api/configuracion/local` (idempotente), `POST /api/configuracion/local/logo` (idempotente), `POST /api/configuracion/local/login-image` (idempotente) |
 
 ### Endpoints sin permiso específico (autenticados)
 
@@ -195,6 +195,7 @@ esos tokens.
 | Método y ruta | Auth | Descripción |
 |---|---|---|
 | `GET /api/publico/mesas/:qrToken` | Público | Datos mínimos de mesa/local (marca: nombre, logo, color) y si la sesión está abierta |
+| `GET /api/publico/marca` | Público (limite general 1200/min IP) | Marca del local activo por defecto para el login: `name`, `logoUrl`, `primaryColor` y `loginImageUrl` (sin datos sensibles) |
 | `GET /api/publico/mesas/:qrToken/carta` | Público (limite general 1200/min IP) | Carta directa sin PIN: marca del local, mesa, productos activos con stock > 0, indicadores de pedido y solicitud de apertura (`requestOpenEnabled`, `requestOpenMessage`, `openRequest` del `deviceId` consultado) |
 | `POST /api/publico/mesas/:qrToken/solicitud-apertura` | Público (throttle 120/min IP) | Mesa libre + caja abierta: crea/actualiza la solicitud `PENDIENTE` del dispositivo con alias, 18+ e ítems (valida productos y stock disponible con reserva blanda), audita `table.open_requested` y avisa al personal |
 | `POST /api/publico/mesas/:qrToken/unirse` | Público (throttle 120/min IP + 5 fallos PIN/10 min por dispositivo+QR si se envía `pin`) | Valida sesión abierta, alias, `deviceId` y declaración de edad; `pin` es opcional (el QR identifica la mesa; si llega se valida); crea `Guest`, cuenta propia si `SPLIT` y emite JWT de invitado |
@@ -202,6 +203,8 @@ esos tokens.
 | `GET /api/publico/pedidos` | Invitado | Pedidos del invitado en la sesión, estado y `canCancel` según ventana |
 | `POST /api/publico/pedidos` | Invitado + `@Idempotent()` | Crea pedido con ítems del invitado; nace `POR_CONFIRMAR` si `requireOrderConfirmation=true` o `PENDIENTE` si es `false`; valida caja abierta, stock disponible con reserva blanda y personal disponible |
 | `POST /api/publico/pedidos/:id/cancelar` | Invitado + `@Idempotent()` | Cancela mientras esté `POR_CONFIRMAR`/`PENDIENTE` dentro de `customerCancelWindowMinutes` (motivo «Cancelado por el cliente») |
+| `GET /api/publico/ruleta` | Invitado | Estado de la ruleta de la sesión: habilitada, disponible, segmentos de premios elegibles y resultado si ya giró |
+| `POST /api/publico/ruleta/girar` | Invitado + `@Idempotent()` | Un giro por mesa/sesión: decide el premio en servidor, agrega el producto gratuito a la cuenta si gana y encola `roulette.spun` (solo notifica al personal si hay premio) |
 | `GET /api/uploads/branding/:filename` | Público | Sirve el logo del local (PNG/JPG/WebP/GIF, caché inmutable); solo nombres válidos del directorio de logos |
 | `GET /api/uploads/products/:filename` | Público | Sirve la foto de un producto (PNG/JPG/WebP/GIF, caché inmutable); solo nombres válidos del directorio de productos |
 | `GET /api/uploads/avatars/:filename` | Público | Sirve la foto de perfil de un usuario (PNG/JPG/WebP/GIF, caché inmutable); solo nombres válidos del directorio de perfiles |
@@ -450,6 +453,21 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   carta pública siguen recibiendo la abreviatura en `unit`.
 - En el panel: Catálogo → Unidades de medida (`/inventario/catalogo/unidades`) y selector rápido
   con `+`/lápiz en Productos. Ver ADR-028.
+
+## Opciones/adicionales y ruleta (implementado 2026-12-28)
+
+- `POST/PATCH /api/productos` aceptan `optionGroups` (`[{ name, required, multiple, options:
+  [{ name, priceDelta }] }]`); la respuesta y la carta pública exponen `optionGroups`. El
+  servidor valida grupos obligatorios/múltiples y suma `priceDelta` al precio unitario final;
+  `OrderItem.selectedOptions` guarda el snapshot de lo elegido.
+- `orderItemInputSchema` acepta `optionIds` en pedidos del personal, QR, solicitud de apertura
+  y Mostrador. Las líneas divididas/movidas/repartidas conservan `selectedOptions`.
+- `GET/PATCH /api/configuracion/local` exponen/guardan `rouletteEnabled` y `roulettePrizes`
+  (`productId`, `presentationId` opcional, `probabilityPercent`, `isActive`; suma activa ≤ 100).
+- La ruleta usa `RouletteSpin` con `sessionId` único; el premio es un `OrderItem` gratuito
+  (`GRATUITO`, S/ 0.00) con stock descontado y estado `ACEPTADO`. El evento `roulette.spun`
+  difunde a la sesión y solo notifica al personal (permiso `notificaciones.pedidos.recibir`) si
+  hubo premio. Ver ADR-041.
 
 ## Perfil, fotos y agenda (implementado 2026-12-26)
 
@@ -733,7 +751,7 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
 
 - `GET /api/configuracion/local` y `PATCH /api/configuracion/local` requieren
   `configuracion.local.editar`; `PATCH` es idempotente. Campos editables: `businessName`,
-  `tradeName`, `taxId`, `fiscalAddress`, `logoUrl`, `primaryColor` (`#RRGGBB`), `taxRate`
+  `tradeName`, `taxId`, `fiscalAddress`, `logoUrl`, `loginImageUrl`, `primaryColor` (`#RRGGBB`), `taxRate`
   (texto con 2 decimales en respuesta), `requireOrderConfirmation`,
   `customerCancelWindowMinutes` (0–60), `blockQrOrdersWithoutStaff`,
   `pendingEscalationMinutes` (0-1440), `pendingOrderTtlMinutes` (0-1440, 0 desactiva el
@@ -746,6 +764,13 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   PNG/JPG/WebP/GIF (máx. 5 MB, valida firma), lo guarda en `apps/api/storage/branding/` y lo expone
   en `GET /api/uploads/branding/:filename`. Al reemplazarlo o quitarlo (`logoUrl: null`) se borra
   el archivo anterior.
+- `POST /api/configuracion/local/login-image` (idempotente) sube la imagen del panel izquierdo del
+  login (mismo formato/límite; acepta `crop` opcional en píxeles para conservar la calidad
+  original sin ampliar, con JPEG/WebP en calidad 90; máximo 1600×1600) y la guarda con el
+  mismo patrón; se expone en `GET /api/publico/marca` como `loginImageUrl`. Al reemplazarla o
+  quitarla (`loginImageUrl: null`) se borra el archivo anterior. El logo y el nombre del local
+  (`tradeName`/`businessName`) también se usan en el login y en el título/ícono de la pestaña
+  (ADR-042).
 - Cada cambio guarda `config.local.updated` en `ActivityLog` con `changes` antes/después.
 - `GET /api/auth/me` expone `settings: { brandName, logoUrl, primaryColor, taxRate,
   defaultTaxAffectation, activeClockMethods, autoGuidesEnabled }` del local de la petición para que

@@ -59,7 +59,7 @@ export function imageContentTypeForFilename(filename: string): string | null {
 
 export function parseImageDataUrl(
   dataUrl: string,
-  subject: 'logo' | 'imagen' | 'foto',
+  subject: 'logo' | 'imagen' | 'foto' | 'portada',
 ): ParsedImageDataUrl {
   const feminine = subject !== 'logo';
   const article = feminine ? 'La' : 'El';

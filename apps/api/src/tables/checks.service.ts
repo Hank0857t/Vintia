@@ -340,6 +340,10 @@ export class ChecksService {
           taxableBase: movedTotals.taxableBase,
           igvAmount: movedTotals.igvAmount,
           lineTotal: movedTotals.lineTotal,
+          selectedOptions:
+            item.selectedOptions === null
+              ? Prisma.JsonNull
+              : (item.selectedOptions as Prisma.InputJsonValue),
           notes: item.notes,
           status: item.status,
           createdByGuestId: item.createdByGuestId,
