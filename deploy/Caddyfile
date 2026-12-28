@@ -6,7 +6,7 @@
 panel.ejemplo.com {
 	encode zstd gzip
 	request_body {
-		max_size 8MB
+		max_size 12MB
 	}
 	@backend path /api/* /socket.io/*
 	handle @backend {
@@ -24,7 +24,7 @@ panel.ejemplo.com {
 carta.ejemplo.com {
 	encode zstd gzip
 	request_body {
-		max_size 8MB
+		max_size 12MB
 	}
 	@backend path /api/* /socket.io/*
 	handle @backend {
@@ -42,7 +42,7 @@ carta.ejemplo.com {
 api.ejemplo.com {
 	encode zstd gzip
 	request_body {
-		max_size 8MB
+		max_size 12MB
 	}
 	reverse_proxy 127.0.0.1:3000
 }

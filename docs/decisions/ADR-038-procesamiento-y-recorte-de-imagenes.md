@@ -22,6 +22,10 @@ imagen antes de subirla.
   `express.json`/`urlencoded` con limite `4mb` (2 MB binarios en base64 ~2.8 MB; el esquema
   compartido acepta hasta 3,000,000 caracteres). `deploy/Caddyfile` aplica `max_size 8MB`
   tambien a los dominios del panel y de la carta.
+  - **Actualizacion (2026-12-28):** el limite por imagen se amplio de 2 MB a 5 MB
+    (`MAX_IMAGE_BYTES = 5 * 1024 * 1024` en `parseImageDataUrl` y `7,200,000` caracteres en
+    los esquemas Zod); el cuerpo JSON paso a `8mb` (5 MB binarios en base64 ~6.7 MB) y Caddy a
+    `max_size 12MB` en `deploy/Caddyfile` y `deploy/northflank/Caddyfile`.
 - **Normalizacion en la API con `sharp`:**
   - `apps/api/src/common/image-processor.ts` valida la imagen con `sharp` (limite de 40 MP,
     `failOn: 'error'`, auto-orientacion por EXIF) y la guarda en el mismo formato
@@ -35,7 +39,7 @@ imagen antes de subirla.
   - Calidad JPEG/WebP `84` (JPEG con `mozjpeg`), PNG con compresion `9`; se eliminan
     metadatos EXIF al reprocesar. Si la imagen viene corrupta, responde `400` en lugar de
     guardar un archivo invalido.
-  - Se mantiene la validacion previa de magic bytes y el limite de 2 MB de
+  - Se mantiene la validacion previa de magic bytes y el limite de 5 MB de
     `parseImageDataUrl`; cualquier extension/formato fuera de PNG/JPG/WebP/GIF se rechaza.
 - **Recorte interactivo en el panel con `react-easy-crop`:**
   - Nuevo componente reutilizable `apps/admin/src/components/ImageCropDialog.tsx`:

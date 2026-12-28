@@ -461,7 +461,7 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   `user.avatar_updated`/`user.avatar_removed`). Los archivos viven en `apps/api/storage/avatars/` y
   se sirven en `GET /api/uploads/avatars/:filename` (público, nombre aleatorio).
 - **Formatos de imagen:** logos, fotos de producto y fotos de perfil aceptan PNG, JPG, WebP y GIF
-  de hasta 2 MB, validando la firma real de los bytes. Panel: ruta `/perfil` accesible desde el
+  de hasta 5 MB, validando la firma real de los bytes. Panel: ruta `/perfil` accesible desde el
   bloque de usuario del menú lateral/móvil.
 - **Catálogos editables:** Categorías, Marcas y Proveedores muestran «Editar» y permiten limpiar
   campos opcionales con `null` usando los `PATCH` existentes.
@@ -678,7 +678,7 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
 - `Product.imageUrl` (migración `20261226000000_product_image_url`) guarda la URL relativa de la
   foto o `null`. El archivo se almacena en `apps/api/storage/products/` (ignorado por git) con
   nombre aleatorio por producto y se sirve en `GET /api/uploads/products/:filename`.
-- `POST /api/productos/:id/imagen` recibe `{ dataUrl }` PNG/JPG/WebP/GIF de hasta 2 MB (valida
+- `POST /api/productos/:id/imagen` recibe `{ dataUrl }` PNG/JPG/WebP/GIF de hasta 5 MB (valida
   MIME declarado contra los bytes reales), reemplaza la foto anterior borrando el archivo viejo y
   audita `product.image_updated`. `DELETE /api/productos/:id/imagen` quita la foto, borra el
   archivo y audita `product.image_removed`. Ambos exigen `inventario.productos.editar`,
@@ -743,7 +743,7 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   `blockNewDebtsWhenOverdue` (booleano), `ticketPaperWidth` (58 u 80) y
   `autoPrintTicket` (booleano). `currency` y `geofenceRadiusMeters` no se editan.
 - `POST /api/configuracion/local/logo` (idempotente) sube el logo del local como `dataUrl`
-  PNG/JPG/WebP/GIF (máx. 2 MB, valida firma), lo guarda en `apps/api/storage/branding/` y lo expone
+  PNG/JPG/WebP/GIF (máx. 5 MB, valida firma), lo guarda en `apps/api/storage/branding/` y lo expone
   en `GET /api/uploads/branding/:filename`. Al reemplazarlo o quitarlo (`logoUrl: null`) se borra
   el archivo anterior.
 - Cada cambio guarda `config.local.updated` en `ActivityLog` con `changes` antes/después.

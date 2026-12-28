@@ -92,7 +92,7 @@ export class AuthController {
     return this.auth.updateProfile(user, body, meta);
   }
 
-  /** Sube o reemplaza la foto de perfil (PNG, JPG, WebP o GIF, máx. 2 MB). */
+  /** Sube o reemplaza la foto de perfil (PNG, JPG, WebP o GIF, máx. 5 MB). */
   @Post('me/avatar')
   @HttpCode(200)
   @Idempotent()

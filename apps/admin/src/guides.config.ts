@@ -716,7 +716,7 @@ export const guides: readonly GuideDefinition[] = [
       {
         target: '[data-tour="profile-avatar"]',
         title: 'Foto de perfil',
-        body: 'Agrega o cambia tu foto (PNG, JPG, WebP o GIF hasta 2 MB). Puedes quitarla cuando quieras.',
+        body: 'Agrega o cambia tu foto (PNG, JPG, WebP o GIF hasta 5 MB). Puedes quitarla cuando quieras.',
       },
       {
         target: '[data-tour="profile-form"]',

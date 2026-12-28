@@ -762,8 +762,8 @@ export function ProductsPage(): React.JSX.Element {
       setFormError('La foto debe ser una imagen PNG, JPG, WebP o GIF.');
       return;
     }
-    if (file.size > 2 * 1024 * 1024) {
-      setFormError('La foto supera el tamaño máximo permitido (2 MB).');
+    if (file.size > 5 * 1024 * 1024) {
+      setFormError('La foto supera el tamaño máximo permitido (5 MB).');
       return;
     }
     setFormError(null);
@@ -1359,7 +1359,7 @@ export function ProductsPage(): React.JSX.Element {
                       </Button>
                     ) : null}
                   </div>
-                  <p className="text-[11px] text-muted">PNG, JPG, WebP o GIF. Máximo 2 MB.</p>
+                  <p className="text-[11px] text-muted">PNG, JPG, WebP o GIF. Máximo 5 MB.</p>
                 </div>
               </div>
             </Field>

@@ -15,7 +15,7 @@ const ALLOWED_AVATAR_TYPES = [
   'image/webp',
   'image/gif',
 ];
-const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -142,7 +142,7 @@ export function ProfilePage(): React.JSX.Element {
                         return;
                       }
                       if (file.size > MAX_AVATAR_BYTES) {
-                        toast.error('La foto no puede superar 2 MB.');
+                        toast.error('La foto no puede superar 5 MB.');
                         return;
                       }
                       setCropFile(file);
@@ -170,7 +170,7 @@ export function ProfilePage(): React.JSX.Element {
                   ) : null}
                 </div>
                 <p className="mt-2 text-[11px] text-muted">
-                  Opcional. PNG, JPG, WebP o GIF de hasta 2 MB.
+                  Opcional. PNG, JPG, WebP o GIF de hasta 5 MB.
                 </p>
               </div>
             </div>

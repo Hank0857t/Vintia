@@ -16,6 +16,7 @@ import {
 import { BillingTransientError } from '../src/billing/billing-provider';
 import sharp from 'sharp';
 import { normalizeImage } from '../src/common/image-processor';
+import { MAX_IMAGE_BYTES, parseImageDataUrl } from '../src/common/image-data-url';
 import { OutboxService } from '../src/common/outbox/outbox.service';
 import { RedisService } from '../src/common/redis/redis.service';
 import { ApisperuIdentityLookup } from '../src/fiados/apisperu-identity-lookup';
@@ -519,4 +520,23 @@ test('imagenes: sharp recorta GIF animado conservando los fotogramas', async () 
   assert.equal(meta.pages, 2, 'El GIF recortado debe conservar sus fotogramas');
   assert.equal(meta.width, 10);
   assert.equal(meta.pageHeight, 10);
+});
+
+test('imagenes: parseImageDataUrl acepta hasta 5 MB y rechaza lo que supera el limite', () => {
+  assert.equal(MAX_IMAGE_BYTES, 5 * 1024 * 1024);
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const atLimit = Buffer.alloc(MAX_IMAGE_BYTES);
+  pngHeader.copy(atLimit);
+  const dataUrl = `data:image/png;base64,${atLimit.toString('base64')}`;
+  assert.ok(dataUrl.length <= 7_200_000, 'El dataURL de 5 MB debe caber en el esquema Zod');
+  const parsed = parseImageDataUrl(dataUrl, 'imagen');
+  assert.equal(parsed.bytes.length, MAX_IMAGE_BYTES);
+  assert.equal(parsed.format, 'png');
+
+  const overLimit = Buffer.alloc(MAX_IMAGE_BYTES + 1);
+  pngHeader.copy(overLimit);
+  assert.throws(
+    () => parseImageDataUrl(`data:image/png;base64,${overLimit.toString('base64')}`, 'imagen'),
+    /5 MB/,
+  );
 });

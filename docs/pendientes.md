@@ -26,7 +26,7 @@ Implementado el 2026-12-27:
   guias de `/mostrador`, `/fiados` y `/perfil`, indice unico parcial de caja abierta por local,
   outbox de eventos de dominio, Redis opcional para rate limit/cache/intentos/cron/Socket.IO,
   limite de login repetible y tests de integracion incluidos en `tsc`.
-- Imagenes (ADR-038): limite de cuerpo JSON `4mb`/`8MB` en Caddy, normalizacion con
+- Imagenes (ADR-038): limite de cuerpo JSON `8mb`/`12MB` en Caddy (imagenes hasta 5 MB), normalizacion con
   `sharp` (producto 800x800, logo 512x512, avatar 512x512) y recorte interactivo con
   `react-easy-crop` en el panel.
 

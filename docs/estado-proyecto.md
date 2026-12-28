@@ -121,8 +121,9 @@ Rama de trabajo: `vintia-demo`.
   `api.test.ts` se puede repetir sin esperar; los tests de integracion entran en
   `tsc` via `tsconfig.test.json` (+ `test/infra.test.ts`). Suite **69/69 OK**. Ver ADR-037.
 - **Imagenes: limite de subida, sharp y recorte en el panel (2026-12-27):** `main.ts` usa
-  `express.json`/`urlencoded` con limite `4mb` (antes 100 KB de Express causaba `413`) y
-  `deploy/Caddyfile` permite `8MB` en los tres dominios. `sharp` normaliza y recorta al guardar
+  `express.json`/`urlencoded` con limite `8mb` (antes 100 KB de Express causaba `413`) y
+  `deploy/Caddyfile` permite `12MB` en los tres dominios; el limite por imagen se amplio a
+  5 MB el 2026-12-28 (`dataUrl` hasta 7,200,000 caracteres). `sharp` normaliza y recorta al guardar
   (producto `800x800`, logo contenido en `512x512`, avatar `512x512`, misma extension y calidad
   JPEG/WebP 84, sin ampliar imagenes pequenas; corrupta -> `400`). Panel: `ImageCropDialog` con
   `react-easy-crop` (arrastrar/zoom/recorte cuadrado) en producto, logo y perfil. Suite

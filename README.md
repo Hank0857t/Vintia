@@ -307,7 +307,7 @@ escalamiento, asistencia/QR, guías); `/auth/me` expone `settings` y `/asistenci
 métodos de marcación activos (App/QR). Ver ADR-013.
 
 **Marca local y carta directa por QR (2026-12-21):** cada local configura nombre comercial, logo
-(PNG/JPG/WebP/GIF, máx. 2 MB, guardado en `apps/api/storage/branding/`) y color de marca en
+(PNG/JPG/WebP/GIF, máx. 5 MB, guardado en `apps/api/storage/branding/`) y color de marca en
 `/configuracion`; la app del cliente es white-label y muestra la carta al escanear el QR de la
 mesa; al confirmar el primer pedido solo pide alias + mayoría de edad (sin PIN, ADR-015). Cada
 mesa tiene su QR SVG en `/mesas/:id` con tarjeta A6 imprimible. Ver ADR-014.
@@ -354,7 +354,7 @@ Catálogo → Áreas de preparación (`/inventario/catalogo/areas`) y Personal �
 `20261226000000_product_image_url`) guarda la foto opcional en `apps/api/storage/products/`,
 servida en `/api/uploads/products/:filename`. `POST/DELETE /api/productos/:id/imagen`
 (permiso `inventario.productos.editar`, idempotentes, auditoría `product.image_*`) suben,
-reemplazan o quitan la foto (PNG/JPG/WebP/GIF, máximo 2 MB). El panel la muestra en el formulario y
+reemplazan o quitan la foto (PNG/JPG/WebP/GIF, máximo 5 MB). El panel la muestra en el formulario y
 las tarjetas; la carta pública expone `imageUrl` y la app del cliente la muestra en productos y
 sugerencias. Ver ADR-026.
 
@@ -389,7 +389,7 @@ cliente en modo compartido). Ver ADR-029 y `docs/permisos.md`.
 **Perfil, fotos, agenda y catálogos editables (2026-12-26):** migración
 `20261226000004_user_avatar` (`User.avatarUrl`). `PATCH /api/auth/me`, `POST/DELETE
 /api/auth/me/avatar` permiten editar nombre/correo y subir foto opcional (PNG/JPG/WebP/GIF hasta
-2 MB en `apps/api/storage/avatars/`, servida en `/api/uploads/avatars/:filename`); el panel agrega
+5 MB en `apps/api/storage/avatars/`, servida en `/api/uploads/avatars/:filename`); el panel agrega
 `/perfil` desde el bloque de usuario. Logos y productos también aceptan GIF. Categorías, marcas y
 proveedores ahora tienen «Editar». En Turnos se pueden seleccionar varios empleados y las horas
 usan `TimePicker` tipo `DatePicker`; los rangos Desde/Hasta de caja, asistencia, compras, ajustes e
@@ -469,8 +469,9 @@ los tests de integracion entran en `tsc` (`tsconfig.test.json`). Suite de integr
 **69/69 OK**. Ver ADR-037 y `docs/permisos.md`.
 
 **Imagenes: subida, sharp y recorte en el panel (2026-12-27):** se corrigio el limite de
-cuerpo JSON de la API (`4mb` en lugar de los 100 KB por defecto de Express, que causaba `413`)
-y Caddy permite hasta `8MB` en panel/carta/API. Al guardar, `sharp` normaliza la imagen:
+cuerpo JSON de la API (`8mb` en lugar de los 100 KB por defecto de Express, que causaba `413`;
+las imagenes aceptan hasta 5 MB) y Caddy permite hasta `12MB` en panel/carta/API. Al guardar,
+`sharp` normaliza la imagen:
 producto `800x800` con recorte centrado, logo contenido en `512x512`, avatar `512x512`, misma
 extension (PNG/JPG/WebP/GIF), JPEG/WebP calidad 84 y sin ampliar imagenes pequenas. En el
 panel, `react-easy-crop` permite arrastrar, hacer zoom y recortar antes de subir

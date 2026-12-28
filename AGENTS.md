@@ -215,7 +215,7 @@ usuario). Las Skills no reemplazan `CONSTRAINTS.md`, los ADRs ni `docs/permisos.
   (`Product.imageUrl` local en `apps/api/storage/products/`, servido en
   `/api/uploads/products/:filename`). `POST /api/productos/:id/imagen` y
   `DELETE /api/productos/:id/imagen` (`inventario.productos.editar`, `@Idempotent`, auditoría
-  `product.image_updated`/`product.image_removed`, PNG/JPG/WebP hasta 2 MB). Panel: subir, cambiar
+  `product.image_updated`/`product.image_removed`, PNG/JPG/WebP hasta 5 MB). Panel: subir, cambiar
   y quitar foto con vista previa y miniatura en tarjetas; carta pública y app del cliente exponen
   y muestran `imageUrl` con la inicial como respaldo. ADR-026; prueba de integración en
   `test/business.test.ts`.
@@ -245,7 +245,7 @@ usuario). Las Skills no reemplazan `CONSTRAINTS.md`, los ADRs ni `docs/permisos.
   también para invitados en `SHARED`). ADR-029; suite **52/52 OK**.
 - **Perfil, fotos, agenda y catálogos editables (2026-12-26):** migración
   `20261226000004_user_avatar` (`User.avatarUrl`). `PATCH /api/auth/me` (nombre/correo) y
-  `POST/DELETE /api/auth/me/avatar` (PNG/JPG/WebP/GIF hasta 2 MB en `storage/avatars/`, servido en
+  `POST/DELETE /api/auth/me/avatar` (PNG/JPG/WebP/GIF hasta 5 MB en `storage/avatars/`, servido en
   `/api/uploads/avatars/:filename`), con auditoría `user.updated`, `user.avatar_updated` y
   `user.avatar_removed`; la ruta `/perfil` es accesible desde el bloque de usuario y la lista de
   usuarios muestra la foto. Categorías, marcas y proveedores editables con limpieza de campos
@@ -330,9 +330,10 @@ usuario). Las Skills no reemplazan `CONSTRAINTS.md`, los ADRs ni `docs/permisos.
   Guias nuevas para `/mostrador`, `/fiados` y `/perfil` (26 en total). Login con limite de
   10/min por IP + correo normalizado y `api.test.ts` repetible; integracion en `tsc` via
   `tsconfig.test.json` (+ `test/infra.test.ts`). Suite **69/69 OK**. ADR-037.
-- **Imagenes: limite de subida, sharp y recorte (2026-12-27):** `main.ts` configura
-  `express.json`/`urlencoded` con limite `4mb` (el limite por defecto de 100 KB de Express
-  causaba `413` en fotos reales) y Caddy usa `8MB` en panel/carta/API. `sharp` normaliza al
+- **Imagenes: limite de subida, sharp y recorte (2026-12-27; imagenes hasta 5 MB desde
+  2026-12-28):** `main.ts` configura `express.json`/`urlencoded` con limite `8mb` (el limite por
+  defecto de 100 KB de Express causaba `413` en fotos reales) y Caddy usa `12MB` en
+  panel/carta/API; `dataUrl` admite hasta 7,200,000 caracteres. `sharp` normaliza al
   guardar en `common/image-processor.ts`: producto `800x800` cover centrado, logo contenido
   en `512x512` sin ampliar, avatar `512x512` cover centrado; conserva formato
   PNG/JPG/WebP/GIF, JPEG/WebP calidad 84 y rechaza corruptas con `400`. Panel:

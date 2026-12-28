@@ -681,8 +681,8 @@ function ConfigForm({
                           setFormError('Usa una imagen PNG, JPG, WebP o GIF.');
                           return;
                         }
-                        if (file.size > 2 * 1024 * 1024) {
-                          setFormError('El logo no puede superar 2 MB.');
+                        if (file.size > 5 * 1024 * 1024) {
+                          setFormError('El logo no puede superar 5 MB.');
                           return;
                         }
                         setFormError(null);
@@ -702,7 +702,7 @@ function ConfigForm({
                     </Button>
                   ) : null}
                 </div>
-                <p className="mt-2 text-[11px] text-muted">PNG, JPG, WebP o GIF, máximo 2 MB.</p>
+                <p className="mt-2 text-[11px] text-muted">PNG, JPG, WebP o GIF, máximo 5 MB.</p>
               </div>
 
               <div className="mt-4">

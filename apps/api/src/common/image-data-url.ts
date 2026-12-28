@@ -8,7 +8,7 @@ export interface ParsedImageDataUrl {
   extension: 'png' | 'jpg' | 'webp' | 'gif';
 }
 
-export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 function detectImageFormat(bytes: Buffer): ImageFormat | null {
   if (
@@ -79,7 +79,7 @@ export function parseImageDataUrl(
   }
   if (bytes.length > MAX_IMAGE_BYTES) {
     throw new BadRequestException(
-      `${article} ${subject} supera el tamaño máximo permitido (2 MB).`,
+      `${article} ${subject} supera el tamaño máximo permitido (5 MB).`,
     );
   }
   const actual = detectImageFormat(bytes);

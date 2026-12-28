@@ -8,7 +8,7 @@
 :8080 {
 	encode zstd gzip
 	request_body {
-		max_size 8MB
+		max_size 12MB
 	}
 	@backend path /api/* /socket.io/*
 	handle @backend {
@@ -26,7 +26,7 @@
 :8081 {
 	encode zstd gzip
 	request_body {
-		max_size 8MB
+		max_size 12MB
 	}
 	@backend path /api/* /socket.io/*
 	handle @backend {

@@ -1474,7 +1474,7 @@ export const uploadBrandLogoSchema = z.object({
   dataUrl: z
     .string()
     .min(30, 'El archivo del logo es inválido.')
-    .max(3_000_000, 'El logo supera el tamaño máximo permitido (2 MB).'),
+    .max(7_200_000, 'El logo supera el tamaño máximo permitido (5 MB).'),
   crop: imageCropSchema.optional(),
 });
 export type UploadBrandLogoInput = z.infer<typeof uploadBrandLogoSchema>;
@@ -1483,7 +1483,7 @@ export const uploadProductImageSchema = z.object({
   dataUrl: z
     .string()
     .min(30, 'El archivo de la imagen es inválido.')
-    .max(3_000_000, 'La imagen supera el tamaño máximo permitido (2 MB).'),
+    .max(7_200_000, 'La imagen supera el tamaño máximo permitido (5 MB).'),
   crop: imageCropSchema.optional(),
 });
 export type UploadProductImageInput = z.infer<typeof uploadProductImageSchema>;
@@ -1492,7 +1492,7 @@ export const uploadAvatarSchema = z.object({
   dataUrl: z
     .string()
     .min(30, 'El archivo de la foto es inválido.')
-    .max(3_000_000, 'La foto supera el tamaño máximo permitido (2 MB).'),
+    .max(7_200_000, 'La foto supera el tamaño máximo permitido (5 MB).'),
   crop: imageCropSchema.optional(),
 });
 export type UploadAvatarInput = z.infer<typeof uploadAvatarSchema>;

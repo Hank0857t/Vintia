@@ -8,10 +8,10 @@ import { CorsIoAdapter } from './common/adapters/cors-io.adapter';
 import { RedisService } from './common/redis/redis.service';
 import { parseTrustProxy } from './common/trust-proxy';
 
-// Las imagenes viajan como dataURL base64 en JSON: 2 MB binarios ~2.8 MB de
-// texto y el esquema acepta hasta 3,000,000 caracteres. El limite por defecto
-// de Express (100 KB) cortaba cualquier foto real con 413.
-const JSON_BODY_LIMIT = '4mb';
+// Las imagenes viajan como dataURL base64 en JSON: 5 MB binarios ~6.7 MB de
+// texto y el esquema compartido acepta hasta 7,200,000 caracteres. El limite
+// por defecto de Express (100 KB) cortaba cualquier foto real con 413.
+const JSON_BODY_LIMIT = '8mb';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
