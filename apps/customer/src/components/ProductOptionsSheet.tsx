@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, X } from './icons';
 import { Button, centsToMoney, toCents } from './ui';
 import type { CartaProduct } from '../lib/types';
@@ -84,7 +85,9 @@ export function ProductOptionsSheet({
     setSelectedIds([]);
   };
 
-  return (
+  // Se monta en document.body: las tarjetas de producto usan animate-rise con transform,
+  // lo que convertiría la tarjeta en el bloque contenedor de un elemento fixed.
+  return createPortal(
     <div
       className={`fixed inset-0 z-[58] flex items-end justify-center ${
         open ? 'pointer-events-auto' : 'pointer-events-none'
@@ -210,6 +213,7 @@ export function ProductOptionsSheet({
           </Button>
         </footer>
       </section>
-    </div>
+    </div>,
+    document.body,
   );
 }

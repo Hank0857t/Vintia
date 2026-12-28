@@ -322,7 +322,9 @@ html[data-theme='dark'] {
 }
 
 .animate-rise {
-  animation: rise-in 460ms var(--ease-out) both;
+  /* backwards y no both: al terminar no queda un transform residual que cree
+     un bloque contenedor para descendientes fixed o pise translate-*. */
+  animation: rise-in 460ms var(--ease-out) backwards;
 }
 
 .animate-fade {
