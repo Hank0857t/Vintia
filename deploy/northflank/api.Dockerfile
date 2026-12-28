@@ -11,6 +11,13 @@ ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
 
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
 
+# Prisma detecta el target de su query engine segun la version de OpenSSL
+# instalada. Sin `openssl` en el builder asumia debian-openssl-1.1.x mientras
+# el runner (que si lo instala) pedia debian-openssl-3.0.x y el seed fallaba.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY . .
