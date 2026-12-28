@@ -60,9 +60,48 @@ export interface CartaProduct {
     volumeDiscountMinQuantity: string | null;
     volumeDiscountPercent: string | null;
   }>;
+  optionGroups: Array<{
+    id: number;
+    name: string;
+    required: boolean;
+    multiple: boolean;
+    options: Array<{ id: number; name: string; priceDelta: string }>;
+  }>;
   taxRate: string;
   priceIncludesIgv: boolean;
   availableStock: string;
+}
+
+export interface SelectedOptionSnapshot {
+  optionId: number;
+  groupName: string;
+  optionName: string;
+  priceDelta: string;
+}
+
+export interface RouletteSegment {
+  id: number;
+  name: string;
+}
+
+export interface RouletteStatusResponse {
+  enabled: boolean;
+  available: boolean;
+  spun: boolean;
+  segments: RouletteSegment[];
+  result: {
+    won: boolean;
+    prizeName: string | null;
+    orderItemId: number | null;
+  } | null;
+}
+
+export interface RouletteSpinResponse {
+  won: boolean;
+  prizeId: number | null;
+  prizeName: string | null;
+  orderItemId: number | null;
+  segmentIndex: number;
 }
 
 export interface PublicCartaResponse {
@@ -138,6 +177,7 @@ export interface GuestOrderItem {
   quantity: number;
   unitPrice: string;
   lineTotal: string;
+  selectedOptions: SelectedOptionSnapshot[];
   notes: string | null;
   status: GuestOrderStatus;
   createdAt: string;

@@ -115,6 +115,17 @@ export function CartSheet({
                         {item.presentationName}
                       </p>
                     ) : null}
+                    {item.options && item.options.length > 0 ? (
+                      <p className="mt-1 text-[11px] leading-snug text-muted">
+                        {item.options
+                          .map((option) =>
+                            Number(option.priceDelta) > 0
+                              ? `${option.name} (+S/ ${option.priceDelta})`
+                              : option.name,
+                          )
+                          .join(' · ')}
+                      </p>
+                    ) : null}
                     {item.saleChannel === 'PARA_LLEVAR' ? (
                       <span className="mt-1 inline-flex rounded-full border border-line bg-panel px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-muted">
                         Para llevar
@@ -143,6 +154,7 @@ export function CartSheet({
                         item.productId,
                         item.presentationId ?? null,
                         item.saleChannel ?? 'LOCAL',
+                        item.optionIds,
                       )
                     }
                   >
@@ -161,6 +173,7 @@ export function CartSheet({
                           item.presentationId ?? null,
                           item.saleChannel ?? 'LOCAL',
                           item.quantity - 1,
+                          item.optionIds,
                         )
                       }
                     >
@@ -176,6 +189,7 @@ export function CartSheet({
                           item.presentationId ?? null,
                           item.saleChannel ?? 'LOCAL',
                           next,
+                          item.optionIds,
                         )
                       }
                     />
@@ -189,6 +203,7 @@ export function CartSheet({
                           item.presentationId ?? null,
                           item.saleChannel ?? 'LOCAL',
                           item.quantity + 1,
+                          item.optionIds,
                         )
                       }
                     >
@@ -218,6 +233,7 @@ export function CartSheet({
                       item.presentationId ?? null,
                       item.saleChannel ?? 'LOCAL',
                       event.target.value,
+                      item.optionIds,
                     )
                   }
                 />

@@ -33,6 +33,7 @@ import type {
 import { CartSheet } from './CartSheet';
 import { ProductCard } from './ProductCard';
 import { JoinSheet } from './JoinSheet';
+import { RouletteModal } from './RouletteModal';
 import { OrdersTab } from './OrdersTab';
 import { HelpSheet } from './HelpSheet';
 import { MenuGuide } from './MenuGuide';
@@ -98,6 +99,25 @@ function MenuSkeleton(): React.JSX.Element {
       </div>
     </div>
   );
+}
+
+function setBrandTabIcon(logoUrl: string | null): void {
+  let icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!icon) {
+    icon = document.createElement('link');
+    icon.rel = 'icon';
+    document.head.appendChild(icon);
+  }
+  icon.removeAttribute('type');
+  icon.href = logoUrl ?? '/icon.svg';
+
+  let appleIcon = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+  if (!appleIcon) {
+    appleIcon = document.createElement('link');
+    appleIcon.rel = 'apple-touch-icon';
+    document.head.appendChild(appleIcon);
+  }
+  appleIcon.href = logoUrl ?? '/icon-192.png';
 }
 
 export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element {
@@ -177,6 +197,11 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
     for (const eventName of GUEST_ORDER_EVENTS) {
       socket.on(eventName, refresh);
     }
+    socket.on('roulette.spun', () => {
+      void queryClient.invalidateQueries({ queryKey: ['public-roulette'] });
+      void queryClient.invalidateQueries({ queryKey: ['guest-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['public-carta', qrToken] });
+    });
     socket.on('table.session.closed', () => {
       toast.message('La mesa fue cerrada. ¡Gracias por tu visita!');
       clearCart();
@@ -208,7 +233,8 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
 
   useEffect(() => {
     document.title = data && table ? `${brandName} · Mesa ${table.number}` : 'Carta digital';
-  }, [data, brandName, table]);
+    setBrandTabIcon(brand?.logoUrl ?? null);
+  }, [data, brandName, brand?.logoUrl, table]);
 
   const products = items;
   const categoryOptions = useMemo(
@@ -378,6 +404,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
         saleChannel: item.saleChannel ?? 'LOCAL',
         quantity: item.quantity,
         notes: item.notes.trim(),
+        optionIds: [...(item.optionIds ?? [])].sort((a, b) => a - b),
       })),
     );
     if (!idemRef.current || idemRef.current.signature !== signature) {
@@ -396,6 +423,9 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
               : {}),
             saleChannel: item.saleChannel ?? 'LOCAL',
             quantity: item.quantity,
+            ...(item.optionIds && item.optionIds.length > 0
+              ? { optionIds: item.optionIds }
+              : {}),
             notes: item.notes.trim() || null,
           })),
         },
@@ -464,15 +494,20 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
   };
 
   const handleRequested = async (response: TableOpenRequestResponse): Promise<void> => {
+    autoJoinRef.current = false;
     setJoinOpen(false);
     toast.success(`Solicitud enviada para la mesa ${response.tableNumber}`);
     await queryClient.invalidateQueries({ queryKey: ['public-carta', qrToken] });
   };
 
   useEffect(() => {
+    if (!data) return;
+    if (!data.sessionOpen || !data.openRequest) {
+      autoJoinRef.current = false;
+      return;
+    }
     if (guestSession) return;
-    const request = data?.openRequest;
-    if (!data?.sessionOpen || !request) return;
+    const request = data.openRequest;
     if (request.status !== 'ACEPTADA' && request.status !== 'CANCELADA') return;
     if (autoJoinRef.current) return;
     autoJoinRef.current = true;
@@ -494,8 +529,9 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
         });
         toast.success(`¡Hola, ${joinResponse.guest.alias}!`);
         const pendingCart = useGuestStore.getState().cart;
-        if (pendingCart.length > 0 && data.orderingEnabled) {
-          await postOrder(pendingCart);
+        if (pendingCart.length > 0) {
+          const sent = await postOrder(pendingCart);
+          if (!sent) setTab('carta');
         } else {
           setTab(pendingCart.length > 0 ? 'carta' : 'pedidos');
           if (pendingCart.length > 0) {
@@ -511,7 +547,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
         void queryClient.invalidateQueries({ queryKey: ['public-carta', qrToken] });
       }
     })();
-  }, [data?.sessionOpen, data?.openRequest, guestSession, qrToken, queryClient]);
+  }, [data, guestSession, qrToken, queryClient]);
 
   const showCartBar = cartCount > 0 && tab === 'carta' && !requestPending;
 
@@ -1024,13 +1060,21 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                                       presentationId: selection.presentationId,
                                       presentationName: selection.presentationName,
                                       saleChannel: selection.saleChannel,
+                                      optionIds: selection.optionIds,
+                                      options: selection.options,
                                       volumeMinQuantity: selection.volumeMinQuantity,
                                       volumePercent: selection.volumePercent,
                                     });
                                     setActiveCategory(category);
                                   }}
-                                  onQuantity={(presentationId, saleChannel, next) =>
-                                    setQuantity(product.id, presentationId, saleChannel, next)
+                                  onQuantity={(presentationId, saleChannel, next, optionIds) =>
+                                    setQuantity(
+                                      product.id,
+                                      presentationId,
+                                      saleChannel,
+                                      next,
+                                      optionIds,
+                                    )
                                   }
                                 />
                               ))}
@@ -1204,6 +1248,8 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
         onJoined={handleJoined}
         onRequested={handleRequested}
       />
+
+      {guestSession ? <RouletteModal token={guestSession.token} /> : null}
 
       <HelpSheet
         open={helpOpen}

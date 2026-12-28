@@ -97,6 +97,17 @@ function OrderCard({
               {item.presentationName ? ` (${item.presentationName})` : ''}
               {item.saleChannel === 'PARA_LLEVAR' ? ' · Para llevar' : ''}
             </p>
+            {item.selectedOptions.length > 0 ? (
+              <p className="mt-0.5 text-[11px] leading-snug text-muted">
+                {item.selectedOptions
+                  .map((option) =>
+                    Number(option.priceDelta) > 0
+                      ? `${option.optionName} (+S/ ${option.priceDelta})`
+                      : option.optionName,
+                  )
+                  .join(' · ')}
+              </p>
+            ) : null}
             <p className="font-mono mt-0.5 text-[11px] text-muted">
               {formatTime(item.createdAt)} · {centsToMoney(toCents(item.lineTotal))}
             </p>

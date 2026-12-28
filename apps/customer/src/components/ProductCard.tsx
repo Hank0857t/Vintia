@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Minus, Plus } from './icons';
-import type { CartItem } from '../lib/store';
+import type { CartItem, CartOption } from '../lib/store';
 import type { CartaProduct } from '../lib/types';
+import { ProductOptionsSheet } from './ProductOptionsSheet';
 import { QuantityInput, centsToMoney, toCents } from './ui';
 import { formatQty, roundQty } from '../lib/quantity';
 import {
@@ -16,6 +17,8 @@ export interface ProductSelection {
   presentationName: string | null;
   salePrice: string;
   saleChannel: 'LOCAL' | 'PARA_LLEVAR';
+  optionIds: number[];
+  options: CartOption[];
   volumeMinQuantity: number | null;
   volumePercent: number | null;
 }
@@ -39,12 +42,15 @@ export function ProductCard({
     presentationId: number | null,
     saleChannel: 'LOCAL' | 'PARA_LLEVAR',
     quantity: number,
+    optionIds?: number[],
   ) => void;
 }): React.JSX.Element {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [selectedChannel, setSelectedChannel] = useState<'LOCAL' | 'PARA_LLEVAR'>('LOCAL');
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const baseStock = Number(product.availableStock);
   const presentations = product.presentations ?? [];
+  const hasOptionGroups = (product.optionGroups?.length ?? 0) > 0;
   const selected = presentations.find((item) => item.id === selectedId) ?? null;
   const factor = selected ? Number(selected.factor) : 1;
   const stock = selected ? roundQty(baseStock / factor) : roundQty(baseStock);
@@ -57,12 +63,15 @@ export function ProductCard({
   const soldOut = stock <= 0;
   const lowStock = !soldOut && stock <= 3;
   const presentationId = selected ? selected.id : null;
-  const inCart = cart.find(
-    (item) =>
-      item.productId === product.id &&
-      (item.presentationId ?? null) === presentationId &&
-      (item.saleChannel ?? 'LOCAL') === selectedChannel,
-  );
+  const inCart = hasOptionGroups
+    ? undefined
+    : cart.find(
+        (item) =>
+          item.productId === product.id &&
+          (item.presentationId ?? null) === presentationId &&
+          (item.saleChannel ?? 'LOCAL') === selectedChannel &&
+          (item.optionIds?.length ?? 0) === 0,
+      );
   const quantity = inCart?.quantity ?? 0;
   const canAddOne = canAdd && !soldOut && quantity < stock;
   const volumeRule = volumeRuleFor(product, selected);
@@ -179,7 +188,7 @@ export function ProductCard({
                     : 'text-muted hover:text-ink'
                 }`}
               >
-                En local
+                Precio local
               </button>
               <button
                 type="button"
@@ -191,7 +200,7 @@ export function ProductCard({
                     : 'text-muted hover:text-ink'
                 }`}
               >
-                Para llevar
+                Precio para llevar
               </button>
             </div>
           ) : null}
@@ -224,7 +233,7 @@ export function ProductCard({
       </div>
 
       <div className="flex shrink-0 items-center">
-        {quantity > 0 ? (
+        {!hasOptionGroups && quantity > 0 ? (
           <div className="animate-pop inline-flex items-center rounded-2xl border border-line bg-canvas p-0.5">
             <button
               type="button"
@@ -256,22 +265,50 @@ export function ProductCard({
             type="button"
             aria-label={`Agregar ${product.name} al pedido`}
             disabled={!canAddOne}
-            onClick={() =>
+            onClick={() => {
+              if (hasOptionGroups) {
+                setOptionsOpen(true);
+                return;
+              }
               onAdd({
                 presentationId,
                 presentationName: selected ? selected.name : null,
                 salePrice,
                 saleChannel: selectedChannel,
+                optionIds: [],
+                options: [],
                 volumeMinQuantity: volumeThreshold,
                 volumePercent: volumeRule?.percent ?? null,
-              })
-            }
+              });
+            }}
             className="press flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--brand)] text-[var(--brand-ink)] transition-colors duration-200 hover:bg-[var(--brand-hover)] disabled:cursor-not-allowed disabled:bg-panel disabled:text-muted"
           >
             <Plus className="h-5 w-5" aria-hidden="true" />
           </button>
         )}
       </div>
+      {optionsOpen ? (
+        <ProductOptionsSheet
+          open={optionsOpen}
+          product={product}
+          baseSalePrice={salePrice}
+          stock={stock}
+          onClose={() => setOptionsOpen(false)}
+          onConfirm={(selection) => {
+            onAdd({
+              presentationId,
+              presentationName: selected ? selected.name : null,
+              salePrice: selection.salePrice,
+              saleChannel: selectedChannel,
+              optionIds: selection.optionIds,
+              options: selection.options,
+              volumeMinQuantity: volumeThreshold,
+              volumePercent: volumeRule?.percent ?? null,
+            });
+            setOptionsOpen(false);
+          }}
+        />
+      ) : null}
     </article>
   );
 }

@@ -82,6 +82,9 @@ export function JoinSheet({
                   : {}),
                 saleChannel: item.saleChannel ?? 'LOCAL',
                 quantity: item.quantity,
+                ...(item.optionIds && item.optionIds.length > 0
+                  ? { optionIds: item.optionIds }
+                  : {}),
                 notes: item.notes.trim() || null,
               })),
             },
