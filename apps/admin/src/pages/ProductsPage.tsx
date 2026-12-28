@@ -11,6 +11,10 @@ import { CollapsibleSection, MenuItem, MoreMenu } from '../components/Disclosure
 import { Combobox } from '../components/Combobox';
 import { ImageCropDialog, type ImageCropRect } from '../components/ImageCropDialog';
 import {
+  ProductOptionsEditor,
+  type OptionGroupDraft,
+} from '../components/ProductOptionsEditor';
+import {
   Badge,
   Button,
   Card,
@@ -621,6 +625,7 @@ export function ProductsPage(): React.JSX.Element {
   const [form, setForm] = useState<ProductForm>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [draftPresentations, setDraftPresentations] = useState<ProductPresentationResponse[]>([]);
+  const [draftOptionGroups, setDraftOptionGroups] = useState<OptionGroupDraft[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
@@ -715,16 +720,16 @@ export function ProductsPage(): React.JSX.Element {
     setImageRemoved(false);
     setCropFile(null);
     setDraftPresentations([]);
+    setDraftOptionGroups([]);
     setShowAdvanced(false);
     setFormError(null);
-    setShowAdvanced(false);
     setDialogOpen(true);
   };
 
   const openEdit = (product: ProductResponse): void => {
     setEditing(product);
     setForm({
-      name: product.name,
+      name: product.name.toUpperCase(),
       categoryId: String(product.categoryId),
       brandId: product.brandId ? String(product.brandId) : '',
       areaId: String(product.area.id),
@@ -750,6 +755,17 @@ export function ProductsPage(): React.JSX.Element {
     setImageCrop(null);
     setImageRemoved(false);
     setCropFile(null);
+    setDraftOptionGroups(
+      (product.optionGroups ?? []).map((group) => ({
+        name: group.name,
+        required: group.required,
+        multiple: group.multiple,
+        options: group.options.map((option) => ({
+          name: option.name,
+          priceDelta: option.priceDelta,
+        })),
+      })),
+    );
     setFormError(null);
     setDialogOpen(true);
   };
@@ -845,10 +861,30 @@ export function ProductsPage(): React.JSX.Element {
       if (!Number.isFinite(minStock) || minStock < 0) throw new Error('Stock mínimo inválido.');
       if (!editing && (!Number.isFinite(initialStock) || initialStock < 0)) throw new Error('Stock inicial inválido.');
 
+      const optionGroups = draftOptionGroups.map((group) => {
+        const name = group.name.trim();
+        if (!name) throw new Error('Cada grupo de opciones necesita un nombre.');
+        if (group.options.length === 0) {
+          throw new Error(`El grupo "${name}" necesita al menos una opción.`);
+        }
+        const options = group.options.map((option) => {
+          const optionName = option.name.trim();
+          const priceDelta = Number(option.priceDelta);
+          if (!optionName) {
+            throw new Error(`Cada opción del grupo "${name}" necesita un nombre.`);
+          }
+          if (!Number.isFinite(priceDelta) || priceDelta < 0) {
+            throw new Error(`El precio adicional de "${optionName}" debe ser válido.`);
+          }
+          return { name: optionName, priceDelta };
+        });
+        return { name, required: group.required, multiple: group.multiple, options };
+      });
+
       let product: ProductResponse;
       if (editing) {
         const payload: Record<string, unknown> = {
-          name: form.name.trim(),
+          name: form.name.trim().toUpperCase(),
           categoryId,
           brandId: form.brandId ? Number(form.brandId) : null,
           areaId,
@@ -863,6 +899,7 @@ export function ProductsPage(): React.JSX.Element {
           unitId,
           minStock,
           isActive: form.isActive,
+          optionGroups,
         };
         if (form.priceChangeReason.trim()) payload.priceChangeReason = form.priceChangeReason.trim();
         product = await api<ProductResponse>(`/productos/${editing.id}`, {
@@ -874,7 +911,7 @@ export function ProductsPage(): React.JSX.Element {
         product = await api<ProductResponse>('/productos', {
           method: 'POST',
           body: {
-            name: form.name.trim(),
+            name: form.name.trim().toUpperCase(),
             categoryId,
             brandId: form.brandId ? Number(form.brandId) : null,
             areaId,
@@ -889,6 +926,7 @@ export function ProductsPage(): React.JSX.Element {
             unitId,
             minStock,
             initialStock,
+            optionGroups,
             ...(initialStock > 0 && form.initialStockReason.trim()
               ? { initialStockReason: form.initialStockReason.trim() }
               : {}),
@@ -928,6 +966,7 @@ export function ProductsPage(): React.JSX.Element {
       setImageCrop(null);
       setImageRemoved(false);
       setDraftPresentations([]);
+      setDraftOptionGroups([]);
       void queryClient.invalidateQueries({ queryKey: ['products'] });
       void queryClient.invalidateQueries({ queryKey: ['stock'] });
     },
@@ -1302,7 +1341,7 @@ export function ProductsPage(): React.JSX.Element {
       >
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-canvas/40 px-3 py-2">
           <p className="text-xs text-muted">
-            Completa lo básico; el resto queda en opciones avanzadas.
+            Completa las opciones simples; el resto queda en opciones avanzadas.
           </p>
           <Button
             type="button"
@@ -1316,9 +1355,12 @@ export function ProductsPage(): React.JSX.Element {
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Nombre" htmlFor="prod-name" className="sm:col-span-2">
-            <Input id="prod-name" value={form.name} onChange={(e) => update('name', e.target.value)} />
+            <Input
+              id="prod-name"
+              value={form.name}
+              onChange={(e) => update('name', e.target.value.toUpperCase())}
+            />
           </Field>
-<div className={cn('contents', !showAdvanced && 'hidden')}>
           {canEditPhoto ? (
             <Field label="Foto del producto (opcional)" className="sm:col-span-2">
               <div className="flex flex-wrap items-center gap-3">
@@ -1364,7 +1406,6 @@ export function ProductsPage(): React.JSX.Element {
               </div>
             </Field>
           ) : null}
-</div>
           <Field label="Categoría" htmlFor="prod-category">
             <CatalogQuickSelect
               id="prod-category"
@@ -1382,7 +1423,6 @@ export function ProductsPage(): React.JSX.Element {
               canManage={can(PERMISSIONS.inventario.categorias.gestionar)}
             />
           </Field>
-<div className={cn('contents', !showAdvanced && 'hidden')}>
           <Field label="Marca (opcional)" htmlFor="prod-brand">
             <CatalogQuickSelect
               id="prod-brand"
@@ -1398,7 +1438,6 @@ export function ProductsPage(): React.JSX.Element {
               canManage={can(PERMISSIONS.inventario.marcas.gestionar)}
             />
           </Field>
-</div>
           <Field label="Área de preparación" htmlFor="prod-area">
             <CatalogQuickSelect
               id="prod-area"
@@ -1430,7 +1469,6 @@ export function ProductsPage(): React.JSX.Element {
               canManage={can(PERMISSIONS.inventario.unidades.gestionar)}
             />
           </Field>
-<div className={cn('contents', !showAdvanced && 'hidden')}>
           <Field label="Afectación del IGV" htmlFor="prod-tax-affectation">
             <Select
               id="prod-tax-affectation"
@@ -1453,8 +1491,7 @@ export function ProductsPage(): React.JSX.Element {
                     : 'El precio de venta es final; no se agrega IGV (IGV S/ 0.00).'}
             </p>
           </Field>
-</div>
-          <Field label="Precio de venta (S/)" htmlFor="prod-price">
+          <Field label="Precio de venta local (S/)" htmlFor="prod-price">
             <Input
               id="prod-price"
               type="number"
@@ -1465,8 +1502,7 @@ export function ProductsPage(): React.JSX.Element {
               onChange={(e) => update('salePrice', e.target.value)}
             />
           </Field>
-<div className={cn('contents', !showAdvanced && 'hidden')}>
-          <Field label="Precio para llevar (S/)" htmlFor="prod-takeaway-price">
+          <Field label="Precio de venta para llevar (S/)" htmlFor="prod-takeaway-price">
             <Input
               id="prod-takeaway-price"
               type="number"
@@ -1478,6 +1514,17 @@ export function ProductsPage(): React.JSX.Element {
               onChange={(e) => update('takeawayPrice', e.target.value)}
             />
           </Field>
+          <Field label="Precio costo (S/)" htmlFor="prod-cost">
+            <Input
+              id="prod-cost"
+              type="number"
+              step="0.01"
+              min="0"
+              value={form.cost}
+              onChange={(e) => update('cost', e.target.value)}
+            />
+          </Field>
+<div className={cn('contents', !showAdvanced && 'hidden')}>
           <Field
             label="Descuento por volumen: desde (unidad base)"
             htmlFor="prod-volume-min"
@@ -1511,16 +1558,6 @@ export function ProductsPage(): React.JSX.Element {
             <p className="text-[11px] text-muted">
               Deja ambos campos vacios para desactivarlo.
             </p>
-          </Field>
-          <Field label="Costo (S/)" htmlFor="prod-cost">
-            <Input
-              id="prod-cost"
-              type="number"
-              step="0.01"
-              min="0"
-              value={form.cost}
-              onChange={(e) => update('cost', e.target.value)}
-            />
           </Field>
           {form.taxAffectation === 'GRAVADO' ? (
             <>
@@ -1581,7 +1618,10 @@ export function ProductsPage(): React.JSX.Element {
                 />
               </Field>
             </>
-          ) : (
+          ) : null}
+          {showAdvanced ? (
+            <>
+          {editing ? (
             <>
               <Field label="Motivo del cambio de precio (opcional)" htmlFor="prod-price-reason">
                 <Input
@@ -1600,9 +1640,11 @@ export function ProductsPage(): React.JSX.Element {
                 Producto activo
               </label>
             </>
-          )}
-          {showAdvanced ? (
-            <>
+          ) : null}
+          <ProductOptionsEditor
+            value={draftOptionGroups}
+            onChange={setDraftOptionGroups}
+          />
           {editing ? (
             canEditPhoto ? (
               <PresentationManager

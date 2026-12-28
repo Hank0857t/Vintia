@@ -21,6 +21,10 @@ import { BillingFields, billingSelectionPayload, EMPTY_BILLING_SELECTION, type B
 import { Combobox } from '../components/Combobox';
 import { DatePicker } from '../components/DatePicker';
 import { CollapsibleSection } from '../components/Disclosure';
+import {
+  ProductOptionsDialog,
+  type AdminOptionSelection,
+} from '../components/ProductOptionsDialog';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
 import { formatDateTime, formatQty, parseQty, roundQty } from '../lib/format';
@@ -29,6 +33,8 @@ import { printInternalTicket, type TicketData, type TicketPayment } from '../lib
 import type {
   CustomerListResponse,
   ProductListResponse,
+  ProductOptionGroupResponse,
+  SelectedOptionResponse,
   TakeawaySaleListResponse,
   TakeawaySaleResponse,
 } from '../lib/types';
@@ -82,6 +88,7 @@ interface SaleVariant {
   volumeDiscountPercent: string | null;
   presentationVolumeDiscountMinQuantity: string | null;
   presentationVolumeDiscountPercent: string | null;
+  optionGroups: ProductOptionGroupResponse[];
 }
 
 interface SaleLine {
@@ -104,6 +111,8 @@ interface SaleLine {
   discountType: '' | 'PERCENT' | 'FIXED';
   discountValue: string;
   discountQuantity: string;
+  optionIds: number[];
+  options: SelectedOptionResponse[];
 }
 
 function round2(value: number): number {
@@ -182,7 +191,19 @@ function saleTicketData(sale: TakeawaySaleResponse, label: string): TicketData {
           unitPrice: item.unitPrice,
           discountAmount: discount > 0 ? discount.toFixed(2) : undefined,
           lineTotal: item.lineTotal,
-          notes: item.notes,
+          notes:
+            [
+              item.selectedOptions
+                .map((option) =>
+                  Number(option.priceDelta) > 0
+                    ? `${option.optionName} (+S/ ${option.priceDelta})`
+                    : option.optionName,
+                )
+                .join(' · '),
+              item.notes,
+            ]
+              .filter(Boolean)
+              .join(' · ') || undefined,
         };
       }),
     total: sale.status === 'ANULADA' ? sale.total : sale.netTotal,
@@ -205,6 +226,7 @@ export function MostradorPage(): React.JSX.Element {
   const canAnnull = can(PERMISSIONS.mostrador.anular);
   const [search, setSearch] = useState('');
   const [lines, setLines] = useState<SaleLine[]>([]);
+  const [optionTarget, setOptionTarget] = useState<SaleVariant | null>(null);
   const [payOpen, setPayOpen] = useState(false);
   const canFiado = can(PERMISSIONS.fiados.autorizar);
   const [method, setMethod] = useState<PaymentMethod | 'FIADO'>('EFECTIVO');
@@ -277,6 +299,7 @@ export function MostradorPage(): React.JSX.Element {
         volumeDiscountPercent: product.volumeDiscountPercent,
         presentationVolumeDiscountMinQuantity: null,
         presentationVolumeDiscountPercent: null,
+        optionGroups: product.optionGroups ?? [],
       };
       const extras = product.presentations
         .filter((presentation) => presentation.isActive)
@@ -299,6 +322,7 @@ export function MostradorPage(): React.JSX.Element {
             presentationVolumeDiscountMinQuantity:
               presentation.volumeDiscountMinQuantity,
             presentationVolumeDiscountPercent: presentation.volumeDiscountPercent,
+            optionGroups: product.optionGroups ?? [],
           };
         });
       return [base, ...extras];
@@ -333,14 +357,24 @@ export function MostradorPage(): React.JSX.Element {
       ? round2(receivedNumber - total)
       : null;
 
-  const addVariant = (variant: SaleVariant): void => {
+  const addVariant = (variant: SaleVariant, selection?: AdminOptionSelection): void => {
     if (variant.stock <= 0) return;
+    if (variant.optionGroups.length > 0 && !selection) {
+      setOptionTarget(variant);
+      return;
+    }
+    const optionIds = selection?.optionIds ?? [];
+    const options = selection?.options ?? [];
+    const optionKey = [...optionIds].sort((a, b) => a - b).join(',');
+    const key = `${variant.key}:${optionKey}`;
+    const delta = options.reduce((sum, option) => sum + Number(option.priceDelta), 0);
+    const price = (Number(variant.price) + delta).toFixed(2);
     setSaleError(null);
     setLines((current) => {
-      const existing = current.find((line) => line.key === variant.key);
+      const existing = current.find((line) => line.key === key);
       if (existing) {
         return current.map((line) =>
-          line.key === variant.key
+          line.key === key
             ? { ...line, quantity: Math.min(variant.stock, roundQty(line.quantity + 1)) }
             : line,
         );
@@ -348,11 +382,11 @@ export function MostradorPage(): React.JSX.Element {
       return [
         ...current,
         {
-          key: variant.key,
+          key,
           productId: variant.productId,
           presentationId: variant.presentationId,
           name: variant.name,
-          price: variant.price,
+          price,
           stock: variant.stock,
           factor: variant.factor,
           quantity: 1,
@@ -368,6 +402,8 @@ export function MostradorPage(): React.JSX.Element {
           discountType: '',
           discountValue: '',
           discountQuantity: '',
+          optionIds,
+          options,
         },
       ];
     });
@@ -434,6 +470,7 @@ export function MostradorPage(): React.JSX.Element {
           productId: line.productId,
           ...(line.presentationId !== null ? { presentationId: line.presentationId } : {}),
           quantity: line.quantity,
+          ...(line.optionIds.length > 0 ? { optionIds: line.optionIds } : {}),
           notes: line.notes.trim() || null,
           ...(discount ? { discount } : {}),
         };
@@ -815,6 +852,17 @@ export function MostradorPage(): React.JSX.Element {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <p className="truncate text-xs font-semibold text-ink">{line.name}</p>
+                          {line.options.length > 0 ? (
+                            <p className="mt-0.5 truncate text-[10px] text-muted">
+                              {line.options
+                                .map((option) =>
+                                  Number(option.priceDelta) > 0
+                                    ? `${option.optionName} (+S/ ${option.priceDelta})`
+                                    : option.optionName,
+                                )
+                                .join(' · ')}
+                            </p>
+                          ) : null}
                           <p className="font-mono mt-0.5 text-[11px] text-muted">
                             S/ {line.price} c/u
                             {autoDiscount > 0
@@ -1497,6 +1545,21 @@ export function MostradorPage(): React.JSX.Element {
           ) : null}
         </div>
       </Dialog>
+
+      {optionTarget ? (
+        <ProductOptionsDialog
+          key={`${optionTarget.key}-${optionTarget.productId}`}
+          open={optionTarget !== null}
+          productName={optionTarget.name}
+          optionGroups={optionTarget.optionGroups}
+          basePrice={optionTarget.price}
+          onClose={() => setOptionTarget(null)}
+          onConfirm={(selection) => {
+            addVariant(optionTarget, selection);
+            setOptionTarget(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

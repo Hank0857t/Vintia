@@ -37,6 +37,10 @@ import {
 import { Combobox } from '../components/Combobox';
 import { DatePicker } from '../components/DatePicker';
 import { OrderActions } from '../components/OrderActions';
+import {
+  ProductOptionsDialog,
+  type AdminOptionSelection,
+} from '../components/ProductOptionsDialog';
 import { MoreMenu, MenuItem } from '../components/Disclosure';
 import { RouteHelpButton } from '../components/RouteHelpButton';
 import { SplitFiadoDialog } from '../components/SplitFiadoDialog';
@@ -68,6 +72,7 @@ import type {
   OrderItemResponse,
   ProductListResponse,
   ProductResponse,
+  SelectedOptionResponse,
   SessionResponse,
   TableQrImageResponse,
   TableQrResponse,
@@ -253,8 +258,14 @@ export function TableDetailPage(): React.JSX.Element {
       stock: number;
       quantity: number;
       notes: string;
+      optionIds: number[];
+      options: SelectedOptionResponse[];
     }>
   >([]);
+  const [optionTarget, setOptionTarget] = useState<{
+    product: ProductResponse;
+    presentation: ProductResponse['presentations'][number] | null;
+  } | null>(null);
   const [productSearch, setProductSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [orderCheckId, setOrderCheckId] = useState('');
@@ -412,6 +423,7 @@ export function TableDetailPage(): React.JSX.Element {
         ...(item.presentationId !== null ? { presentationId: item.presentationId } : {}),
         quantity: item.quantity,
         saleChannel: item.saleChannel,
+        ...(item.optionIds.length > 0 ? { optionIds: item.optionIds } : {}),
         notes: item.notes.trim() || null,
       }));
       return api(`/sesiones/${session.id}/pedidos`, {
@@ -488,7 +500,19 @@ export function TableDetailPage(): React.JSX.Element {
                   unitPrice: item.unitPrice,
                   discountAmount: discount > 0 ? discount.toFixed(2) : undefined,
                   lineTotal: item.lineTotal,
-                  notes: item.notes,
+                  notes:
+                    [
+                      item.selectedOptions
+                        .map((option) =>
+                          Number(option.priceDelta) > 0
+                            ? `${option.optionName} (+S/ ${option.priceDelta})`
+                            : option.optionName,
+                        )
+                        .join(' · '),
+                      item.notes,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || undefined,
                 };
               });
             printInternalTicket(
@@ -547,7 +571,19 @@ export function TableDetailPage(): React.JSX.Element {
             unitPrice: item.unitPrice,
             discountAmount: discount > 0 ? discount.toFixed(2) : undefined,
             lineTotal: item.lineTotal,
-            notes: item.notes,
+            notes:
+              [
+                item.selectedOptions
+                  .map((option) =>
+                    Number(option.priceDelta) > 0
+                      ? `${option.optionName} (+S/ ${option.priceDelta})`
+                      : option.optionName,
+                  )
+                  .join(' · '),
+                item.notes,
+              ]
+                .filter(Boolean)
+                .join(' · ') || undefined,
           };
         });
       printInternalTicket(
@@ -935,29 +971,46 @@ export function TableDetailPage(): React.JSX.Element {
     productId: number,
     presentationId: number | null,
     saleChannel: 'LOCAL' | 'PARA_LLEVAR' = 'LOCAL',
-  ): string => `${productId}:${presentationId ?? 0}:${saleChannel}`;
+    optionIds: number[] = [],
+  ): string =>
+    `${productId}:${presentationId ?? 0}:${saleChannel}:${[...optionIds]
+      .sort((a, b) => a - b)
+      .join(',')}`;
 
   const addDraftVariant = (
     product: ProductResponse,
     presentation: ProductResponse['presentations'][number] | null,
+    selection?: AdminOptionSelection,
   ): void => {
+    const hasOptions = (product.optionGroups?.length ?? 0) > 0;
+    if (hasOptions && !selection) {
+      setOptionTarget({ product, presentation });
+      return;
+    }
     const baseStock = Number(product.stock.quantity);
     const factor = presentation ? Number(presentation.factor) : 1;
     const stock = presentation ? roundQty(baseStock / factor) : roundQty(baseStock);
     if (stock <= 0) return;
     const presentationId = presentation ? presentation.id : null;
-    const key = draftKey(product.id, presentationId, 'LOCAL');
-    const localPrice = presentation ? presentation.salePrice : product.salePrice;
-    const takeawayPrice = presentation ? presentation.takeawayPrice : product.takeawayPrice;
+    const optionIds = selection?.optionIds ?? [];
+    const options = selection?.options ?? [];
+    const key = draftKey(product.id, presentationId, 'LOCAL', optionIds);
+    const delta = options.reduce((sum, option) => sum + Number(option.priceDelta), 0);
+    const localPrice = (
+      Number(presentation ? presentation.salePrice : product.salePrice) + delta
+    ).toFixed(2);
+    const takeawayPrice = (
+      Number(presentation ? presentation.takeawayPrice : product.takeawayPrice) + delta
+    ).toFixed(2);
     const name = presentation ? `${product.name} (${presentation.name})` : product.name;
     setDraftItems((current) => {
       const existing = current.find(
         (item) =>
-          draftKey(item.productId, item.presentationId, item.saleChannel) === key,
+          draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds) === key,
       );
       if (existing) {
         return current.map((item) =>
-          draftKey(item.productId, item.presentationId, item.saleChannel) === key
+          draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds) === key
             ? { ...item, quantity: Math.min(stock, item.quantity + 1) }
             : item,
         );
@@ -975,6 +1028,8 @@ export function TableDetailPage(): React.JSX.Element {
           stock,
           quantity: 1,
           notes: '',
+          optionIds,
+          options,
         },
       ];
     });
@@ -984,7 +1039,7 @@ export function TableDetailPage(): React.JSX.Element {
   const setDraftQuantity = (key: string, quantity: number): void => {
     setDraftItems((current) =>
       current.map((item) =>
-        draftKey(item.productId, item.presentationId, item.saleChannel) === key
+        draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds) === key
           ? {
               ...item,
               quantity: Math.max(0.001, Math.min(item.stock, roundQty(quantity))),
@@ -997,7 +1052,7 @@ export function TableDetailPage(): React.JSX.Element {
   const setDraftNotes = (key: string, notes: string): void => {
     setDraftItems((current) =>
       current.map((item) =>
-        draftKey(item.productId, item.presentationId, item.saleChannel) === key
+        draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds) === key
           ? { ...item, notes }
           : item,
       ),
@@ -1007,14 +1062,19 @@ export function TableDetailPage(): React.JSX.Element {
   const setDraftChannel = (key: string, saleChannel: 'LOCAL' | 'PARA_LLEVAR'): void => {
     setDraftItems((current) => {
       const source = current.find(
-        (item) => draftKey(item.productId, item.presentationId, item.saleChannel) === key,
+        (item) => draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds) === key,
       );
       if (!source || source.saleChannel === saleChannel) return current;
-      const targetKey = draftKey(source.productId, source.presentationId, saleChannel);
+      const targetKey = draftKey(
+        source.productId,
+        source.presentationId,
+        saleChannel,
+        source.optionIds,
+      );
       const existing = current.find(
         (item) =>
           item !== source &&
-          draftKey(item.productId, item.presentationId, item.saleChannel) === targetKey,
+          draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds) === targetKey,
       );
       if (existing) {
         return current
@@ -1036,7 +1096,7 @@ export function TableDetailPage(): React.JSX.Element {
   const removeDraftItem = (key: string): void => {
     setDraftItems((current) =>
       current.filter(
-        (item) => draftKey(item.productId, item.presentationId, item.saleChannel) !== key,
+        (item) => draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds) !== key,
       ),
     );
   };
@@ -1116,6 +1176,17 @@ export function TableDetailPage(): React.JSX.Element {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-semibold text-ink">{item.product.name}{item.presentationName ? <span className="ml-1 text-xs font-normal text-muted">({item.presentationName})</span> : null}</p>
+                {item.selectedOptions.length > 0 ? (
+                  <p className="mt-0.5 text-[11px] leading-snug text-muted">
+                    {item.selectedOptions
+                      .map((option) =>
+                        Number(option.priceDelta) > 0
+                          ? `${option.optionName} (+S/ ${option.priceDelta})`
+                          : option.optionName,
+                      )
+                      .join(' · ')}
+                  </p>
+                ) : null}
                 {item.saleChannel === 'PARA_LLEVAR' ? (
                   <Badge tone="info">Para llevar</Badge>
                 ) : null}
@@ -1559,7 +1630,7 @@ export function TableDetailPage(): React.JSX.Element {
                         <div className="scrollbar-thin max-h-[292px] space-y-2 overflow-y-auto pr-0.5">
                           {draftItems.map((item) => (
                             <div
-                              key={draftKey(item.productId, item.presentationId, item.saleChannel)}
+                              key={draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds)}
                               className="rounded-xl border border-line bg-surface/80 p-2.5"
                             >
                               <div className="flex items-start justify-between gap-2">
@@ -1567,6 +1638,17 @@ export function TableDetailPage(): React.JSX.Element {
                                   <p className="truncate text-xs font-semibold text-ink">
                                     {item.name}
                                   </p>
+                                  {item.options.length > 0 ? (
+                                    <p className="mt-0.5 truncate text-[10px] text-muted">
+                                      {item.options
+                                        .map((option) =>
+                                          Number(option.priceDelta) > 0
+                                            ? `${option.optionName} (+S/ ${option.priceDelta})`
+                                            : option.optionName,
+                                        )
+                                        .join(' · ')}
+                                    </p>
+                                  ) : null}
                                   <p className="mt-0.5 text-[11px] text-muted">
                                     S/ {item.salePrice} c/u
                                   </p>
@@ -1574,7 +1656,7 @@ export function TableDetailPage(): React.JSX.Element {
                                     type="button"
                                     onClick={() =>
                                       setDraftChannel(
-                                        draftKey(item.productId, item.presentationId, item.saleChannel),
+                                        draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds),
                                         item.saleChannel === 'PARA_LLEVAR' ? 'LOCAL' : 'PARA_LLEVAR',
                                       )
                                     }
@@ -1587,7 +1669,7 @@ export function TableDetailPage(): React.JSX.Element {
                                   type="button"
                                   aria-label={`Quitar ${item.name} del pedido`}
                                   onClick={() =>
-                                    removeDraftItem(draftKey(item.productId, item.presentationId, item.saleChannel))
+                                    removeDraftItem(draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds))
                                   }
                                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-rose-500/10 hover:text-rose-300"
                                 >
@@ -1601,7 +1683,7 @@ export function TableDetailPage(): React.JSX.Element {
                                     aria-label={`Quitar una unidad de ${item.name}`}
                                     disabled={item.quantity <= 0.001}
                                     onClick={() =>
-                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel), Math.max(0.001, roundQty(item.quantity - 1)))
+                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds), Math.max(0.001, roundQty(item.quantity - 1)))
                                     }
                                     className="flex h-full w-8 items-center justify-center text-muted transition-colors hover:text-ink disabled:opacity-35"
                                   >
@@ -1613,7 +1695,7 @@ export function TableDetailPage(): React.JSX.Element {
                                     max={item.stock}
                                     className="h-7 w-14 rounded-md border-0 bg-transparent px-1 py-0 text-center text-xs font-semibold"
                                     onChange={(value) =>
-                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel), value)
+                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds), value)
                                     }
                                   />
                                   <button
@@ -1621,7 +1703,7 @@ export function TableDetailPage(): React.JSX.Element {
                                     aria-label={`Agregar una unidad de ${item.name}`}
                                     disabled={item.quantity >= item.stock}
                                     onClick={() =>
-                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel), Math.min(item.stock, roundQty(item.quantity + 1)))
+                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds), Math.min(item.stock, roundQty(item.quantity + 1)))
                                     }
                                     className="flex h-full w-8 items-center justify-center text-muted transition-colors hover:text-ink disabled:opacity-35"
                                   >
@@ -1639,7 +1721,7 @@ export function TableDetailPage(): React.JSX.Element {
                                 placeholder="Nota opcional…"
                                 className="mt-2 h-8 rounded-lg px-2 py-1 text-xs"
                                 onChange={(event) =>
-                                  setDraftNotes(draftKey(item.productId, item.presentationId, item.saleChannel), event.target.value)
+                                  setDraftNotes(draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds), event.target.value)
                                 }
                               />
                             </div>
@@ -2995,6 +3077,25 @@ export function TableDetailPage(): React.JSX.Element {
             refreshAll();
             void queryClient.invalidateQueries({ queryKey: ['fiados'] });
             void queryClient.invalidateQueries({ queryKey: ['clientes'] });
+          }}
+        />
+      ) : null}
+
+      {optionTarget ? (
+        <ProductOptionsDialog
+          key={`${optionTarget.product.id}-${optionTarget.presentation?.id ?? 0}`}
+          open={optionTarget !== null}
+          productName={optionTarget.product.name}
+          optionGroups={optionTarget.product.optionGroups ?? []}
+          basePrice={
+            optionTarget.presentation
+              ? optionTarget.presentation.salePrice
+              : optionTarget.product.salePrice
+          }
+          onClose={() => setOptionTarget(null)}
+          onConfirm={(selection) => {
+            addDraftVariant(optionTarget.product, optionTarget.presentation, selection);
+            setOptionTarget(null);
           }}
         />
       ) : null}

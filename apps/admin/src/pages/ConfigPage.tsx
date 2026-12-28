@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Clock3,
+  Gift,
   ImagePlus,
   Info,
   Palette,
+  Plus,
   Printer,
   QrCode,
   Save,
@@ -31,7 +33,14 @@ import {
 import { api, errorMessage, newIdempotencyKey, refreshMe } from '../lib/api';
 import { cn } from '../lib/cn';
 import { formatDateTime } from '../lib/format';
-import type { LocalSettingsResponse } from '../lib/types';
+import type { LocalSettingsResponse, ProductListResponse } from '../lib/types';
+
+interface RoulettePrizeForm {
+  productId: string;
+  presentationId: string;
+  probabilityPercent: string;
+  isActive: boolean;
+}
 
 interface ConfigForm {
   businessName: string;
@@ -39,6 +48,7 @@ interface ConfigForm {
   taxId: string;
   fiscalAddress: string;
   logoUrl: string | null;
+  loginImageUrl: string | null;
   primaryColor: string;
   taxRate: string;
   defaultTaxAffectation: TaxAffectation;
@@ -56,6 +66,8 @@ interface ConfigForm {
   blockNewDebtsWhenOverdue: boolean;
   ticketPaperWidth: '58' | '80';
   autoPrintTicket: boolean;
+  rouletteEnabled: boolean;
+  roulettePrizes: RoulettePrizeForm[];
 }
 
 const CLOCK_METHODS: Array<{ value: 'APP' | 'QR' | 'MANUAL'; label: string; hint: string }> = [
@@ -71,6 +83,7 @@ function toForm(settings: LocalSettingsResponse): ConfigForm {
     taxId: settings.taxId ?? '',
     fiscalAddress: settings.fiscalAddress ?? '',
     logoUrl: settings.logoUrl,
+    loginImageUrl: settings.loginImageUrl,
     primaryColor: settings.primaryColor,
     taxRate: String(Number(settings.taxRate)),
     defaultTaxAffectation: settings.defaultTaxAffectation,
@@ -88,6 +101,13 @@ function toForm(settings: LocalSettingsResponse): ConfigForm {
     blockNewDebtsWhenOverdue: settings.blockNewDebtsWhenOverdue,
     ticketPaperWidth: settings.ticketPaperWidth === 58 ? '58' : '80',
     autoPrintTicket: settings.autoPrintTicket,
+    rouletteEnabled: settings.rouletteEnabled,
+    roulettePrizes: (settings.roulettePrizes ?? []).map((prize) => ({
+      productId: String(prize.productId),
+      presentationId: prize.presentationId === null ? '' : String(prize.presentationId),
+      probabilityPercent: String(Number(prize.probabilityPercent)),
+      isActive: prize.isActive,
+    })),
   };
 }
 
@@ -175,9 +195,15 @@ function ConfigForm({
   onSaved: (updated: LocalSettingsResponse) => void;
 }): React.JSX.Element {
   const [form, setForm] = useState<ConfigForm>(() => toForm(initial));
-  const [tab, setTab] = useState<'negocio' | 'pedidos' | 'ticket' | 'fiados' | 'asistencia' | 'marca'>('negocio');
+  const [tab, setTab] = useState<'negocio' | 'pedidos' | 'ticket' | 'fiados' | 'asistencia' | 'marca' | 'ruleta'>('negocio');
   const [formError, setFormError] = useState<string | null>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
+  const [loginCropFile, setLoginCropFile] = useState<File | null>(null);
+  const productsQuery = useQuery({
+    queryKey: ['products', 'for-ruleta'],
+    queryFn: () => api<ProductListResponse>('/productos?page=1&pageSize=100&isActive=true'),
+  });
+  const rouletteProducts = productsQuery.data?.items ?? [];
 
   const update = <K extends keyof ConfigForm>(key: K, value: ConfigForm[K]): void =>
     setForm((current) => ({ ...current, [key]: value }));
@@ -192,6 +218,51 @@ function ConfigForm({
     });
   };
 
+  const updateRoulettePrize = (
+    index: number,
+    patch: Partial<RoulettePrizeForm>,
+  ): void => {
+    setForm((current) => ({
+      ...current,
+      roulettePrizes: current.roulettePrizes.map((prize, i) =>
+        i === index ? { ...prize, ...patch } : prize,
+      ),
+    }));
+  };
+
+  const addRoulettePrize = (): void => {
+    const firstProduct = rouletteProducts.find((product) => product.isActive);
+    setForm((current) => ({
+      ...current,
+      roulettePrizes: [
+        ...current.roulettePrizes,
+        {
+          productId: firstProduct ? String(firstProduct.id) : '',
+          presentationId: '',
+          probabilityPercent: current.roulettePrizes.length === 0 ? '100' : '10',
+          isActive: true,
+        },
+      ],
+    }));
+  };
+
+  const uploadLoginImageMutation = useMutation({
+    mutationFn: async (input: { dataUrl: string; crop: ImageCropRect | null }) => {
+      setFormError(null);
+      return api<LocalSettingsResponse>('/configuracion/local/login-image', {
+        method: 'POST',
+        idem: newIdempotencyKey(),
+        body: { dataUrl: input.dataUrl, ...(input.crop ? { crop: input.crop } : {}) },
+      });
+    },
+    onSuccess: (updated) => {
+      update('loginImageUrl', updated.loginImageUrl);
+      onSaved(updated);
+      toast.success('Imagen del login actualizada');
+    },
+    onError: (error) => setFormError(errorMessage(error)),
+  });
+
   const uploadLogoMutation = useMutation({
     mutationFn: async (input: { dataUrl: string; crop: ImageCropRect | null }) => {
       setFormError(null);
@@ -204,6 +275,7 @@ function ConfigForm({
     onSuccess: (updated) => {
       update('logoUrl', updated.logoUrl);
       onSaved(updated);
+      void refreshMe().catch(() => undefined);
       toast.success('Logo actualizado');
     },
     onError: (error) => setFormError(errorMessage(error)),
@@ -250,6 +322,32 @@ function ConfigForm({
       if (form.activeClockMethods.length === 0) {
         throw new Error('Selecciona al menos un método de marcación de asistencia.');
       }
+      const roulettePrizes = form.roulettePrizes.map((prize, index) => {
+        const productId = Number(prize.productId);
+        const probabilityPercent = Number(prize.probabilityPercent);
+        if (!Number.isInteger(productId) || productId <= 0) {
+          throw new Error(`Elige un producto para el premio #${index + 1}.`);
+        }
+        if (
+          !Number.isFinite(probabilityPercent) ||
+          probabilityPercent < 0.01 ||
+          probabilityPercent > 100
+        ) {
+          throw new Error(`La probabilidad del premio #${index + 1} debe estar entre 0.01 y 100.`);
+        }
+        return {
+          productId,
+          presentationId: prize.presentationId ? Number(prize.presentationId) : null,
+          probabilityPercent,
+          isActive: prize.isActive,
+        };
+      });
+      const activeProbability = roulettePrizes
+        .filter((prize) => prize.isActive)
+        .reduce((sum, prize) => sum + prize.probabilityPercent, 0);
+      if (activeProbability > 100.0001) {
+        throw new Error('La suma de probabilidades activas no puede superar 100 %.');
+      }
       return api<LocalSettingsResponse>('/configuracion/local', {
         method: 'PATCH',
         idem: newIdempotencyKey(),
@@ -259,6 +357,7 @@ function ConfigForm({
           taxId: form.taxId.trim() || null,
           fiscalAddress: form.fiscalAddress.trim() || null,
           logoUrl: form.logoUrl,
+          loginImageUrl: form.loginImageUrl,
           primaryColor: form.primaryColor,
           taxRate,
           defaultTaxAffectation: form.defaultTaxAffectation,
@@ -276,6 +375,8 @@ function ConfigForm({
           blockNewDebtsWhenOverdue: form.blockNewDebtsWhenOverdue,
           ticketPaperWidth: form.ticketPaperWidth === '58' ? 58 : 80,
           autoPrintTicket: form.autoPrintTicket,
+          rouletteEnabled: form.rouletteEnabled,
+          roulettePrizes,
         },
       });
     },
@@ -291,6 +392,10 @@ function ConfigForm({
     form.tradeName.trim() || form.businessName.trim() || 'Nombre de tu local';
   const initialForDiscard = toForm(initial);
   const dirty = JSON.stringify(form) !== JSON.stringify(initialForDiscard);
+  const activeRouletteProbability = form.roulettePrizes
+    .filter((prize) => prize.isActive)
+    .reduce((sum, prize) => sum + (Number(prize.probabilityPercent) || 0), 0);
+  const remainingPrizeProbability = Math.max(0, 100 - activeRouletteProbability);
 
   return (
     <form
@@ -309,6 +414,7 @@ function ConfigForm({
           ['fiados', 'Fiados'],
           ['asistencia', 'Asistencia'],
           ['marca', 'Marca'],
+          ['ruleta', 'Ruleta'],
         ] as const).map(([key, label]) => (
           <button
             key={key}
@@ -632,13 +738,153 @@ function ConfigForm({
             </div>
           </Card>
           </div>
+          <div className={cn(tab !== 'ruleta' && 'hidden')}>
+            <Card>
+              <SectionHeading
+                icon={Gift}
+                title="Ruleta promocional"
+                description="Se muestra una vez por mesa/sesión al entrar el primer cliente. Solo notifica al personal si hay premio."
+              />
+              <SettingRow
+                title="Activar ruleta"
+                description="Muestra la ruleta en la carta del cliente y permite girar una vez por mesa."
+                checked={form.rouletteEnabled}
+                onChange={(next) => update('rouletteEnabled', next)}
+              />
+              <div className="mt-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-ink">Premios disponibles</p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={addRoulettePrize}
+                    disabled={rouletteProducts.length === 0}
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Agregar premio
+                  </Button>
+                </div>
+                {productsQuery.isError ? (
+                  <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                    No se pudieron cargar los productos para asignar premios.
+                  </p>
+                ) : null}
+                {form.roulettePrizes.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-xs text-muted">
+                    Sin premios configurados. Agrega al menos uno para que la ruleta aparezca en la
+                    carta.
+                  </p>
+                ) : null}
+                {form.roulettePrizes.map((prize, index) => {
+                  const selectedProduct = rouletteProducts.find(
+                    (product) => String(product.id) === prize.productId,
+                  );
+                  const presentations = (selectedProduct?.presentations ?? []).filter(
+                    (presentation) => presentation.isActive,
+                  );
+                  return (
+                    <div
+                      key={index}
+                      className="grid gap-2.5 rounded-xl border border-line bg-canvas/40 p-3 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_7rem_auto_auto] sm:items-end"
+                    >
+                      <Field label="Producto" htmlFor={`cfg-prize-product-${index}`}>
+                        <Select
+                          id={`cfg-prize-product-${index}`}
+                          value={prize.productId}
+                          onChange={(event) =>
+                            updateRoulettePrize(index, {
+                              productId: event.target.value,
+                              presentationId: '',
+                            })
+                          }
+                        >
+                          <option value="">Selecciona un producto</option>
+                          {rouletteProducts.map((product) => (
+                            <option key={product.id} value={String(product.id)}>
+                              {product.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Presentación" htmlFor={`cfg-prize-presentation-${index}`}>
+                        <Select
+                          id={`cfg-prize-presentation-${index}`}
+                          value={prize.presentationId}
+                          disabled={!selectedProduct}
+                          onChange={(event) =>
+                            updateRoulettePrize(index, { presentationId: event.target.value })
+                          }
+                        >
+                          <option value="">Unidad base</option>
+                          {presentations.map((presentation) => (
+                            <option key={presentation.id} value={String(presentation.id)}>
+                              {presentation.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Probabilidad (%)" htmlFor={`cfg-prize-prob-${index}`}>
+                        <Input
+                          id={`cfg-prize-prob-${index}`}
+                          type="number"
+                          min="0.01"
+                          max="100"
+                          step="0.01"
+                          value={prize.probabilityPercent}
+                          onChange={(event) =>
+                            updateRoulettePrize(index, {
+                              probabilityPercent: event.target.value,
+                            })
+                          }
+                        />
+                      </Field>
+                      <label className="flex items-center gap-2 pb-2 text-xs text-muted">
+                        <input
+                          type="checkbox"
+                          className="accent-[var(--color-accent)]"
+                          checked={prize.isActive}
+                          onChange={(event) =>
+                            updateRoulettePrize(index, { isActive: event.target.checked })
+                          }
+                        />
+                        Activo
+                      </label>
+                      <button
+                        type="button"
+                        aria-label={`Quitar premio ${index + 1}`}
+                        onClick={() =>
+                          setForm((current) => ({
+                            ...current,
+                            roulettePrizes: current.roulettePrizes.filter((_, i) => i !== index),
+                          }))
+                        }
+                        className="flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-rose-500/10 hover:text-rose-300"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  );
+                })}
+                <p
+                  className={cn(
+                    'text-xs',
+                    activeRouletteProbability > 100.0001 ? 'text-amber-300' : 'text-muted',
+                  )}
+                >
+                  Probabilidad activa: {activeRouletteProbability.toFixed(2)} % · Sin premio:{' '}
+                  {remainingPrizeProbability.toFixed(2)} %
+                </p>
+              </div>
+            </Card>
+          </div>
           <div className={cn(tab !== 'marca' && 'hidden')}>
             <div className="grid gap-4 xl:grid-cols-2 xl:items-start">
 <Card>
               <SectionHeading
                 icon={Palette}
                 title="Marca del local"
-                description="Visible en la carta del cliente por QR y en las tarjetas de mesa."
+                description="Visible en la carta del cliente por QR, en las tarjetas de mesa, en el panel y en el login."
               />
               <div className="rounded-xl border border-line bg-canvas/60 p-4">
                 <div className="flex items-center gap-3">
@@ -736,6 +982,82 @@ function ConfigForm({
             </Card>
 
             <Card>
+              <SectionHeading
+                icon={ImagePlus}
+                title="Imagen del login"
+                description="Cubre el panel izquierdo de la pantalla de inicio de sesión. Si no subes una, se usa el diseño por defecto."
+              />
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+                <div className="aspect-square w-full max-w-[9rem] shrink-0 overflow-hidden rounded-xl border border-line bg-canvas/60">
+                  {form.loginImageUrl ? (
+                    <img
+                      src={form.loginImageUrl}
+                      alt="Vista previa de la imagen del login"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-2 text-center text-[11px] text-muted">
+                      <ImagePlus className="h-5 w-5" aria-hidden="true" />
+                      Diseño por defecto
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap gap-2">
+                    <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 text-xs font-medium text-ink transition-colors hover:bg-line/70">
+                      <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      {uploadLoginImageMutation.isPending
+                        ? 'Subiendo…'
+                        : form.loginImageUrl
+                          ? 'Cambiar imagen'
+                          : 'Subir imagen'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        className="sr-only"
+                        disabled={uploadLoginImageMutation.isPending}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          event.target.value = '';
+                          if (!file) return;
+                          if (
+                            !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(
+                              file.type,
+                            )
+                          ) {
+                            setFormError('Usa una imagen PNG, JPG, WebP o GIF.');
+                            return;
+                          }
+                          if (file.size > 5 * 1024 * 1024) {
+                            setFormError('La imagen del login no puede superar 5 MB.');
+                            return;
+                          }
+                          setFormError(null);
+                          setLoginCropFile(file);
+                        }}
+                      />
+                    </label>
+                    {form.loginImageUrl ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => update('loginImageUrl', null)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Quitar
+                      </Button>
+                    ) : null}
+                  </div>
+                  <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                    PNG, JPG, WebP o GIF, máximo 5 MB. Al subirla podrás encuadrarla y ajustar el
+                    zoom; se recorta en cuadrado para cubrir el panel.
+                  </p>
+                </div>
+              </div>
+            </Card>
+
+            <Card>
               <SectionHeading icon={Info} title="Datos fijos del local" />
               <dl className="space-y-2.5 text-sm">
                 <div className="flex justify-between gap-3 border-b border-line pb-2.5">
@@ -816,6 +1138,23 @@ function ConfigForm({
         onConfirm={(dataUrl, crop) => {
           setCropFile(null);
           uploadLogoMutation.mutate({ dataUrl, crop });
+        }}
+      />
+
+      <ImageCropDialog
+        open={loginCropFile !== null}
+        file={loginCropFile}
+        title="Ajustar imagen del login"
+        description="Arrastra y ajusta el zoom para elegir lo que se verá en el panel izquierdo del login."
+        aspect={1}
+        outputWidth={1600}
+        outputHeight={1600}
+        sendOriginal
+        onCancel={() => setLoginCropFile(null)}
+        onError={(message) => setFormError(message)}
+        onConfirm={(dataUrl, crop) => {
+          setLoginCropFile(null);
+          uploadLoginImageMutation.mutate({ dataUrl, crop });
         }}
       />
     </form>

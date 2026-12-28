@@ -68,8 +68,10 @@ const ACTION_LABELS: Record<string, string> = {
   'product.deactivated': 'Desactivó un producto',
   'product.image_removed': 'Quitó la foto de un producto',
   'product.image_updated': 'Cambió la foto de un producto',
+  'product.options_updated': 'Actualizó opciones y adicionales',
   'product.reactivated': 'Reactivó un producto',
   'product.updated': 'Editó un producto',
+  'roulette.spin': 'Giró la ruleta de una mesa',
   'purchase.annulled': 'Anuló una compra',
   'purchase.created': 'Registró una compra',
   'role.created': 'Creó un rol',
@@ -120,6 +122,7 @@ const ENTITY_LABELS: Record<string, string> = {
   Product: 'Producto',
   Purchase: 'Compra',
   Role: 'Rol',
+  RouletteSpin: 'Giro de ruleta',
   Supplier: 'Proveedor',
   Table: 'Mesa',
   TableOpenRequest: 'Solicitud de mesa',
@@ -200,6 +203,7 @@ const FIELD_LABELS: Record<string, string> = {
   label: 'Etiqueta',
   lineTotal: 'Total de línea',
   logoUrl: 'Logo',
+  loginImageUrl: 'Imagen del login',
   method: 'Método',
   minStock: 'Stock mínimo',
   movementType: 'Tipo de movimiento',
@@ -465,6 +469,7 @@ function formatValue(key: string, value: unknown): string {
   }
   if (typeof value === 'string') {
     if (key === 'logoUrl') return 'Logo personalizado';
+    if (key === 'loginImageUrl') return 'Imagen del login personalizada';
     if (VALUE_LABELS[value]) return VALUE_LABELS[value];
     if (MONEY_FIELDS.has(key)) return formatMoneyValue(value);
     if (PERCENT_FIELDS.has(key)) return `${value}%`;
@@ -544,12 +549,18 @@ function buildDetails(meta: Record<string, unknown>): HistoryDetailRow[] {
       if (!isRecord(raw)) continue;
       if (JSON.stringify(raw.from) === JSON.stringify(raw.to)) continue;
       const value =
-        key === 'logoUrl'
+        key === 'logoUrl' || key === 'loginImageUrl'
           ? raw.to
             ? raw.from
-              ? 'Logo actualizado'
-              : 'Logo agregado'
-            : 'Logo quitado'
+              ? key === 'logoUrl'
+                ? 'Logo actualizado'
+                : 'Imagen del login actualizada'
+              : key === 'logoUrl'
+                ? 'Logo agregado'
+                : 'Imagen del login agregada'
+            : key === 'logoUrl'
+              ? 'Logo quitado'
+              : 'Imagen del login quitada'
           : `${formatValue(key, raw.from)} → ${formatValue(key, raw.to)}`;
       rows.push({ label: fieldLabel(key), value });
     }

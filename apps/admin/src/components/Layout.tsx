@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
 import { useAuthStore } from '../lib/auth-store';
 import { api, logout, refreshMe } from '../lib/api';
+import { applyBrandTab } from '../lib/brand-tab';
 import { playChime, primeAudio } from '../lib/notifications';
 import { usePermissions } from '../lib/permissions';
 import type { OrderListResponse } from '../lib/types';
@@ -64,6 +65,7 @@ const ORDER_REALTIME_EVENTS = [
   'table.session.opened',
   'table.session.closed',
   'check.paid',
+  'roulette.spun',
 ];
 
 export function Layout(): React.JSX.Element {
@@ -97,6 +99,16 @@ export function Layout(): React.JSX.Element {
     refetchInterval: 30_000,
   });
   const pendingCount = (ordersCountQuery.data?.total ?? 0) + (confirmCountQuery.data?.total ?? 0);
+  const brandName = user?.settings.brandName || 'Vintia';
+  const brandLogoUrl = user?.settings.logoUrl ?? null;
+
+  useEffect(() => {
+    applyBrandTab(brandName, brandLogoUrl);
+  }, [brandName, brandLogoUrl]);
+
+  useEffect(() => {
+    if (accessToken) void refreshMe().catch(() => undefined);
+  }, [accessToken]);
 
   useEffect(() => {
     if (!accessToken) return undefined;
@@ -113,6 +125,7 @@ export function Layout(): React.JSX.Element {
           'order.item.cancelled',
           'order.item.delivered',
           'order.item.delivery_reverted',
+          'roulette.spun',
         ].includes(eventName)
       ) {
         void queryClient.invalidateQueries({ queryKey: ['products'] });

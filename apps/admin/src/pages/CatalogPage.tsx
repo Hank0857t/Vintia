@@ -157,10 +157,13 @@ function CatalogSection<T extends CatalogBase>({
     void queryClient.invalidateQueries({ queryKey: ['catalog'] });
   };
 
+  const uppercaseName = sectionKey !== 'areas-trabajo';
+
   const saveMutation = useMutation({
     mutationFn: () => {
       setFormError(null);
-      const name = (values.name ?? '').trim();
+      const rawName = (values.name ?? '').trim();
+      const name = uppercaseName ? rawName.toUpperCase() : rawName;
       if (name.length < 2) throw new Error('El nombre es obligatorio (mínimo 2 caracteres).');
     if (editing) {
       const body: Record<string, unknown> = {};
@@ -556,10 +559,15 @@ function CatalogSection<T extends CatalogBase>({
           <Field label="Nombre" htmlFor={`catalog-${sectionKey}-name`} className="sm:col-span-2">
             <Input
               id={`catalog-${sectionKey}-name`}
-              value={values.name ?? ''}
+              value={uppercaseName ? (values.name ?? '').toUpperCase() : (values.name ?? '')}
               maxLength={120}
               autoFocus
-              onChange={(event) => updateValue('name', event.target.value)}
+              onChange={(event) =>
+                updateValue(
+                  'name',
+                  uppercaseName ? event.target.value.toUpperCase() : event.target.value,
+                )
+              }
             />
           </Field>
           {createFields.map((field) => (

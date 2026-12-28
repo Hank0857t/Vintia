@@ -18,6 +18,8 @@ export interface ImageCropDialogProps {
   aspect?: number;
   outputWidth: number;
   outputHeight: number;
+  /** Envía el archivo original + recorte en píxeles para que el servidor recorte sin perder calidad. */
+  sendOriginal?: boolean;
   onCancel: () => void;
   onConfirm: (dataUrl: string, crop: ImageCropRect | null) => void;
   onError?: (message: string) => void;
@@ -88,6 +90,7 @@ export function ImageCropDialog({
   aspect = 1,
   outputWidth,
   outputHeight,
+  sendOriginal = false,
   onCancel,
   onConfirm,
   onError,
@@ -117,7 +120,7 @@ export function ImageCropDialog({
     if (!file || !imageUrl || !croppedPixels || processing) return;
     setProcessing(true);
     try {
-      if (file.type === 'image/gif') {
+      if (file.type === 'image/gif' || sendOriginal) {
         const image = await loadImage(imageUrl);
         const maxWidth = image.naturalWidth || image.width;
         const maxHeight = image.naturalHeight || image.height;
@@ -213,8 +216,10 @@ export function ImageCropDialog({
             />
           </label>
           <p className="text-[11px] leading-relaxed text-muted">
-            Arrastra la imagen para encuadrar y ajusta el zoom. Se guardara en {outputWidth} ×{' '}
-            {outputHeight} px.
+            Arrastra la imagen para encuadrar y ajusta el zoom.{' '}
+            {sendOriginal
+              ? `Se conserva la máxima calidad original (hasta ${outputWidth} × ${outputHeight} px).`
+              : `Se guardara en ${outputWidth} × ${outputHeight} px.`}
           </p>
         </div>
       ) : (

@@ -284,6 +284,17 @@ export function OrderActions({ item }: { item: OrderItemResponse }): React.JSX.E
         <div className="space-y-4">
           <div className="rounded-xl border border-line bg-canvas/50 px-3.5 py-3 text-sm">
             <p className="font-medium text-ink">{item.product.name}{item.presentationName ? ` (${item.presentationName})` : ''}{item.saleChannel === 'PARA_LLEVAR' ? ' - Para llevar' : ''}</p>
+            {item.selectedOptions.length > 0 ? (
+              <p className="mt-0.5 text-xs text-muted">
+                {item.selectedOptions
+                  .map((option) =>
+                    Number(option.priceDelta) > 0
+                      ? `${option.optionName} (+S/ ${option.priceDelta})`
+                      : option.optionName,
+                  )
+                  .join(' · ')}
+              </p>
+            ) : null}
             <p className="mt-0.5 text-xs text-muted">
               Mesa {item.table.number} · {item.quantity} × S/ {item.unitPrice} · Total S/{' '}
               {item.lineTotal}

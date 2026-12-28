@@ -70,6 +70,8 @@ interface AuthState {
   refreshToken: string | null;
   user: MeResponse | null;
   lastSeenAt: number | null;
+  persistSession: boolean;
+  setPersistSession: (value: boolean) => void;
   setTokens: (tokens: AuthTokens) => void;
   setUser: (user: MeResponse | null) => void;
   setSession: (tokens: AuthTokens, user: MeResponse) => void;
@@ -90,6 +92,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   refreshToken: storedSession?.refreshToken ?? null,
   user: storedSession?.user ?? null,
   lastSeenAt: storedSession ? initialNow : null,
+  persistSession: true,
+  setPersistSession: (value) => set({ persistSession: value }),
   setTokens: (tokens) =>
     set({
       accessToken: tokens.accessToken,
@@ -131,7 +135,13 @@ if (storedSession) {
 }
 
 useAuthStore.subscribe((state) => {
-  if (state.accessToken && state.refreshToken && state.user && state.lastSeenAt !== null) {
+  if (
+    state.persistSession &&
+    state.accessToken &&
+    state.refreshToken &&
+    state.user &&
+    state.lastSeenAt !== null
+  ) {
     writeStoredSession({
       accessToken: state.accessToken,
       refreshToken: state.refreshToken,

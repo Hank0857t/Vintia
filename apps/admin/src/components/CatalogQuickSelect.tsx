@@ -74,6 +74,7 @@ export function CatalogQuickSelect<T extends QuickCatalogItem>({
   const selected = items.find((item) => String(item.id) === value) ?? null;
   const entityTitle = capitalize(entityLabel);
   const fieldId = (key: string): string => `quick-${endpoint}-${key}`;
+  const uppercaseName = endpoint !== 'areas-trabajo';
 
   const openCreate = (): void => {
     const defaults: Record<string, string> = { name: '' };
@@ -99,7 +100,8 @@ export function CatalogQuickSelect<T extends QuickCatalogItem>({
     mutationFn: () => {
       if (!dialog) throw new Error('No hay cambios para guardar.');
       setFormError(null);
-      const name = (values.name ?? '').trim();
+      const rawName = (values.name ?? '').trim();
+      const name = uppercaseName ? rawName.toUpperCase() : rawName;
       if (name.length < 2) {
         throw new Error('El nombre es obligatorio (mínimo 2 caracteres).');
       }
@@ -256,10 +258,15 @@ export function CatalogQuickSelect<T extends QuickCatalogItem>({
           >
             <Input
               id={fieldId('name')}
-              value={values.name ?? ''}
+              value={uppercaseName ? (values.name ?? '').toUpperCase() : (values.name ?? '')}
               maxLength={80}
               autoFocus
-              onChange={(event) => updateValue('name', event.target.value)}
+              onChange={(event) =>
+                updateValue(
+                  'name',
+                  uppercaseName ? event.target.value.toUpperCase() : event.target.value,
+                )
+              }
             />
           </Field>
           {fields.map((field) => (

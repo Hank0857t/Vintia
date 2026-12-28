@@ -61,6 +61,7 @@ export interface LocalSettingsResponse {
   taxId: string | null;
   fiscalAddress: string | null;
   logoUrl: string | null;
+  loginImageUrl: string | null;
   primaryColor: string;
   taxRate: string;
   defaultTaxAffectation: TaxAffectation;
@@ -79,7 +80,19 @@ export interface LocalSettingsResponse {
   blockNewDebtsWhenOverdue: boolean;
   ticketPaperWidth: number;
   autoPrintTicket: boolean;
+  rouletteEnabled: boolean;
+  roulettePrizes: RoulettePrizeResponse[];
   updatedAt: string;
+}
+
+export interface RoulettePrizeResponse {
+  id: number;
+  productId: number;
+  productName: string;
+  presentationId: number | null;
+  presentationName: string | null;
+  probabilityPercent: string;
+  isActive: boolean;
 }
 
 export interface BillingDocumentSummary {
@@ -380,6 +393,20 @@ export interface ProductPresentationResponse {
   updatedAt: string;
 }
 
+export interface ProductOptionResponse {
+  id: number;
+  name: string;
+  priceDelta: string;
+}
+
+export interface ProductOptionGroupResponse {
+  id: number;
+  name: string;
+  required: boolean;
+  multiple: boolean;
+  options: ProductOptionResponse[];
+}
+
 export interface ProductResponse {
   id: number;
   categoryId: number;
@@ -403,6 +430,7 @@ export interface ProductResponse {
   unitId: number;
   unit: string;
   presentations: ProductPresentationResponse[];
+  optionGroups: ProductOptionGroupResponse[];
   isActive: boolean;
   stock: { quantity: string; minStock: string; lowStock: boolean; updatedAt: string | null };
   createdAt: string;
@@ -663,6 +691,13 @@ export interface CheckResponse {
   billing?: BillingDocumentSummary | null;
 }
 
+export interface SelectedOptionResponse {
+  optionId: number;
+  groupName: string;
+  optionName: string;
+  priceDelta: string;
+}
+
 export interface OrderItemResponse {
   id: number;
   sessionId: number;
@@ -695,6 +730,7 @@ export interface OrderItemResponse {
   taxableBase: string;
   igvAmount: string;
   lineTotal: string;
+  selectedOptions: SelectedOptionResponse[];
   notes: string | null;
   status: OrderItemStatus;
   createdByGuestId: number | null;
@@ -737,6 +773,7 @@ export interface TakeawaySaleItemResponse {
   discountAmount: string;
   accountDiscountAmount: string;
   lineTotal: string;
+  selectedOptions: SelectedOptionResponse[];
   notes: string | null;
   status: OrderItemStatus;
 }
