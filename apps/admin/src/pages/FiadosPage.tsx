@@ -429,8 +429,8 @@ export function FiadosPage(): React.JSX.Element {
         <div className="space-y-4">
           <Card data-tour="fiados-filters">
             <div className="space-y-2">
-              <div className="flex items-end gap-2">
-                <div className="relative min-w-0 flex-1">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <div className="relative w-full sm:min-w-0 sm:flex-1">
                   <Search
                     className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
                     aria-hidden="true"
@@ -509,12 +509,12 @@ export function FiadosPage(): React.JSX.Element {
           ) : null}
 
           {(debtsQuery.data?.items ?? []).length > 0 ? (
-            <Card className="p-0 sm:p-0" data-tour="fiados-list">
-              <div className="min-w-0">
+            <Card className="overflow-hidden p-0 sm:p-0" data-tour="fiados-list">
+              <div className="table-scroll scrollbar-thin min-w-0">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">
-                      <th className="px-3 py-2 font-semibold">Cliente</th>
+                      <th className="px-2 py-2 font-semibold sm:px-3">Cliente</th>
                       <th className="hidden px-3 py-2 font-semibold lg:table-cell">
                         Origen / vencimiento
                       </th>
@@ -524,9 +524,9 @@ export function FiadosPage(): React.JSX.Element {
                       <th className="hidden px-3 py-2 text-right font-semibold xl:table-cell">
                         Abonado
                       </th>
-                      <th className="px-3 py-2 text-right font-semibold">Saldo</th>
-                      <th className="px-3 py-2 font-semibold">Estado</th>
-                      <th className="px-3 py-2 text-right font-semibold">Acciones</th>
+                      <th className="px-2 py-2 text-right font-semibold sm:px-3">Saldo</th>
+                      <th className="hidden px-2 py-2 font-semibold sm:table-cell sm:px-3">Estado</th>
+                      <th className="px-2 py-2 text-right font-semibold sm:px-3">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
@@ -559,7 +559,7 @@ export function FiadosPage(): React.JSX.Element {
                               debt.urgency === 'VENCIDA' && 'bg-red-500/[0.04]',
                             )}
                           >
-                            <td className="max-w-[280px] px-3 py-2.5">
+                            <td className="max-w-[130px] px-2 py-2.5 sm:max-w-[280px] sm:px-3">
                               <p className="truncate font-semibold text-ink">
                                 {debt.customer.name}
                               </p>
@@ -574,6 +574,16 @@ export function FiadosPage(): React.JSX.Element {
                               <p className="mt-0.5 text-[11px] text-muted xl:hidden">
                                 Total S/ {debt.totalAmount} · Abonado S/ {debt.paidAmount}
                               </p>
+                              <div className="mt-1 flex flex-wrap items-start gap-1 sm:hidden">
+                                {debt.urgency === 'VENCIDA' ? (
+                                  <Badge tone="danger">Vencida</Badge>
+                                ) : debt.urgency === 'POR_VENCER' ? (
+                                  <Badge tone="accent">Por vencer</Badge>
+                                ) : null}
+                                <Badge tone={debtTone(debt.status)}>
+                                  {DEBT_STATUS_LABEL[debt.status]}
+                                </Badge>
+                              </div>
                             </td>
                             <td className="hidden px-3 py-2.5 lg:table-cell">
                               <p className="font-medium text-ink">
@@ -589,10 +599,10 @@ export function FiadosPage(): React.JSX.Element {
                             <td className="hidden whitespace-nowrap px-3 py-2.5 text-right font-mono text-emerald-300 xl:table-cell">
                               S/ {debt.paidAmount}
                             </td>
-                            <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono font-semibold text-amber-300">
+                            <td className="whitespace-nowrap px-2 py-2.5 text-right font-mono font-semibold text-amber-300 sm:px-3">
                               S/ {debt.balance}
                             </td>
-                            <td className="px-3 py-2.5">
+                            <td className="hidden px-2 py-2.5 sm:table-cell sm:px-3">
                               <div className="flex flex-col items-start gap-1">
                                 {debt.urgency === 'VENCIDA' ? (
                                   <Badge tone="danger">Vencida</Badge>
@@ -604,13 +614,19 @@ export function FiadosPage(): React.JSX.Element {
                                 </Badge>
                               </div>
                             </td>
-                            <td className="px-3 py-2.5">
+                            <td className="px-2 py-2.5 sm:px-3">
                               {canPayDebts ? (
                                 <div className="flex items-center justify-end gap-1.5">
                                   {canPay ? (
-                                    <Button size="sm" onClick={() => openPayDebt(debt)}>
+                                    <Button
+                                      size="sm"
+                                      className="px-2 sm:px-2.5"
+                                      aria-label={`Registrar abono a ${debt.customer.name}`}
+                                      title="Registrar abono"
+                                      onClick={() => openPayDebt(debt)}
+                                    >
                                       <Banknote className="h-3.5 w-3.5" aria-hidden="true" />
-                                      Registrar abono
+                                      <span className="hidden md:inline">Registrar abono</span>
                                     </Button>
                                   ) : null}
                                   {canReturn || hasDetails ? (

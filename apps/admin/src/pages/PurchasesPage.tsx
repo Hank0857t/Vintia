@@ -267,8 +267,8 @@ export function PurchasesPage(): React.JSX.Element {
       ) : null}
 
       <Card className="mb-4">
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+          <div className="w-full sm:w-auto">
             <p className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
               Rango de fechas
             </p>
@@ -282,7 +282,7 @@ export function PurchasesPage(): React.JSX.Element {
               }}
             />
           </div>
-          <div className="w-52">
+          <div className="w-full sm:w-52">
             <label
               htmlFor="purchases-supplier-filter"
               className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
@@ -310,7 +310,7 @@ export function PurchasesPage(): React.JSX.Element {
               ]}
             />
           </div>
-          <div className="w-40">
+          <div className="w-full sm:w-40">
             <label
               htmlFor="purchases-status"
               className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
@@ -384,8 +384,8 @@ export function PurchasesPage(): React.JSX.Element {
       ) : null}
 
       {purchases.length > 0 ? (
-        <Card className="p-0 sm:p-0" data-tour="purchases-list">
-          <div className="min-w-0">
+        <Card className="overflow-hidden p-0 sm:p-0" data-tour="purchases-list">
+          <div className="table-scroll scrollbar-thin min-w-0">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">

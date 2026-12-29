@@ -12,7 +12,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }): React.J
         aria-label={nextTheme === 'dark' ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro'}
         title={nextTheme === 'dark' ? 'Tema oscuro' : 'Tema claro'}
         onClick={() => setTheme(nextTheme)}
-        className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors hover:border-accent/40 hover:bg-panel hover:text-accent"
+        className="flex h-10 w-10 items-center justify-center rounded-lg border border-line bg-surface text-muted transition-colors hover:border-accent/40 hover:bg-panel hover:text-accent sm:h-8 sm:w-8"
       >
         {theme === 'light' ? (
           <Moon className="h-4 w-4" aria-hidden="true" />
@@ -26,7 +26,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }): React.J
     <div
       role="group"
       aria-label="Tema de la interfaz"
-      className="flex h-9 shrink-0 items-center rounded-full border border-line bg-surface p-0.5"
+      className="flex h-10 shrink-0 items-center rounded-full border border-line bg-surface p-0.5 sm:h-9"
     >
       <button
         type="button"
@@ -34,7 +34,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }): React.J
         aria-pressed={theme === 'light'}
         title="Tema claro"
         onClick={() => setTheme('light')}
-        className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors duration-200 ${
+        className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-200 sm:h-8 sm:w-8 ${
           theme === 'light' ? 'bg-accent text-accent-ink' : 'text-muted hover:text-ink'
         }`}
       >
@@ -46,7 +46,7 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }): React.J
         aria-pressed={theme === 'dark'}
         title="Tema oscuro"
         onClick={() => setTheme('dark')}
-        className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors duration-200 ${
+        className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-200 sm:h-8 sm:w-8 ${
           theme === 'dark' ? 'bg-accent text-accent-ink' : 'text-muted hover:text-ink'
         }`}
       >

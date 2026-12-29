@@ -272,8 +272,8 @@ export function NotificationsPage(): React.JSX.Element {
       ) : null}
 
       <div className="mb-4 grid gap-4 xl:grid-cols-[1.2fr_1fr_1fr]">
-        <Card className="flex flex-col" data-tour="notifications-device">
-          <div className="flex items-start justify-between gap-3">
+        <Card className="flex min-w-0 flex-col" data-tour="notifications-device">
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
               <span
                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
@@ -284,7 +284,7 @@ export function NotificationsPage(): React.JSX.Element {
               >
                 <BellRing className="h-5 w-5" aria-hidden="true" />
               </span>
-              <div>
+              <div className="min-w-0">
                 <h2 className="font-display text-lg font-semibold leading-tight text-ink">
                   Notificaciones
                 </h2>
@@ -363,8 +363,8 @@ export function NotificationsPage(): React.JSX.Element {
           ) : null}
         </Card>
 
-        <Card className="flex flex-col" data-tour="notifications-sound">
-          <div className="flex items-start justify-between gap-3">
+        <Card className="flex min-w-0 flex-col" data-tour="notifications-sound">
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
               <span
                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
@@ -375,7 +375,7 @@ export function NotificationsPage(): React.JSX.Element {
               >
                 <Volume2 className="h-5 w-5" aria-hidden="true" />
               </span>
-              <div>
+              <div className="min-w-0">
                 <h2 className="font-display text-lg font-semibold leading-tight text-ink">
                   Sonido
                 </h2>
@@ -423,8 +423,8 @@ export function NotificationsPage(): React.JSX.Element {
           </p>
         </Card>
 
-        <Card className="flex flex-col">
-          <div className="flex items-start justify-between gap-3">
+        <Card className="flex min-w-0 flex-col">
+          <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
               <span
                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${
@@ -435,7 +435,7 @@ export function NotificationsPage(): React.JSX.Element {
               >
                 <MonitorSmartphone className="h-5 w-5" aria-hidden="true" />
               </span>
-              <div>
+              <div className="min-w-0">
                 <h2 className="font-display text-lg font-semibold leading-tight text-ink">
                   Monitor fijo
                 </h2>
@@ -508,14 +508,14 @@ export function NotificationsPage(): React.JSX.Element {
           <div className="mt-3 space-y-2.5">
             <div className="flex items-start gap-3 rounded-xl bg-canvas px-3.5 py-3">
               <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full bg-[var(--color-success)]" aria-hidden="true" />
-              <div>
+              <div className="min-w-0">
                 <p className="text-sm font-medium text-ink">App abierta</p>
                 <p className="text-xs text-muted">WebSocket en vivo, sonido y contador en el menú.</p>
               </div>
             </div>
             <div className="flex items-start gap-3 rounded-xl bg-canvas px-3.5 py-3">
               <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full bg-accent" aria-hidden="true" />
-              <div>
+              <div className="min-w-0">
                 <p className="text-sm font-medium text-ink">App cerrada o en segundo plano</p>
                 <p className="text-xs text-muted">Web Push del sistema con la PWA instalada.</p>
               </div>

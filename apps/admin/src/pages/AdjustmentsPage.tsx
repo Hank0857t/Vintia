@@ -109,8 +109,8 @@ export function AdjustmentsPage(): React.JSX.Element {
       />
 
       <Card className="mb-4">
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
+        <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+          <div className="w-full sm:w-auto">
             <p className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
               Rango de fechas
             </p>
@@ -124,7 +124,7 @@ export function AdjustmentsPage(): React.JSX.Element {
               }}
             />
           </div>
-          <div className="w-56">
+          <div className="w-full sm:w-56">
             <label
               htmlFor="adjustments-product"
               className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
@@ -155,7 +155,7 @@ export function AdjustmentsPage(): React.JSX.Element {
               ]}
             />
           </div>
-          <div className="w-36">
+          <div className="w-full sm:w-36">
             <label
               htmlFor="adjustments-type"
               className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
@@ -225,8 +225,8 @@ export function AdjustmentsPage(): React.JSX.Element {
       ) : null}
 
       {items.length > 0 ? (
-        <Card className="p-0 sm:p-0" data-tour="adjustments-list">
-          <div className="min-w-0">
+        <Card className="overflow-hidden p-0 sm:p-0" data-tour="adjustments-list">
+          <div className="table-scroll scrollbar-thin min-w-0">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">

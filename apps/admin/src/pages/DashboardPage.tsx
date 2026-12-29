@@ -105,19 +105,19 @@ function StatCard({
             ? 'text-sky-300 bg-sky-500/10 border-sky-500/20'
             : 'text-muted bg-panel border-line';
   return (
-    <Card className="p-3.5">
+            <Card className="p-3 sm:p-3.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[9.5px] font-semibold uppercase tracking-[0.08em] text-muted">
+          <p className="text-[9.5px] font-semibold uppercase leading-tight tracking-[0.08em] text-muted sm:truncate">
             {label}
           </p>
-          <p className="mt-1.5 truncate text-[1.3rem] font-semibold leading-none tracking-tight tabular-nums text-ink">
+          <p className="mt-1.5 text-lg font-semibold leading-tight tracking-tight tabular-nums text-ink sm:text-[1.3rem]">
             {value}
           </p>
-          {hint ? <p className="mt-1.5 truncate text-[10.5px] text-muted">{hint}</p> : null}
+          {hint ? <p className="mt-1.5 text-[10.5px] text-muted sm:truncate">{hint}</p> : null}
         </div>
         <span
-          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${toneClass}`}
+          className={`hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg border sm:flex ${toneClass}`}
           aria-hidden="true"
         >
           {icon}

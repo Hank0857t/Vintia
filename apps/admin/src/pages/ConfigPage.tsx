@@ -406,7 +406,11 @@ function ConfigForm({
         saveMutation.mutate();
       }}
     >
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Secciones de configuración">
+      <div
+        className="scrollbar-none -mx-1 flex gap-2 overflow-x-auto px-1 pb-1 sm:mx-0 sm:flex-wrap sm:px-0 sm:pb-0"
+        role="tablist"
+        aria-label="Secciones de configuración"
+      >
         {([
           ['negocio', 'Negocio'],
           ['pedidos', 'Pedidos QR'],
@@ -423,7 +427,7 @@ function ConfigForm({
             aria-selected={tab === key}
             onClick={() => setTab(key)}
             className={cn(
-              'rounded-xl border px-3 py-2 text-xs font-semibold transition-colors',
+              'shrink-0 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-semibold transition-colors',
               tab === key
                 ? 'border-accent bg-accent text-accent-ink'
                 : 'border-line bg-panel/60 text-muted hover:text-ink',
@@ -1099,16 +1103,17 @@ function ConfigForm({
       ) : null}
 
       <div
-        className="sticky bottom-2 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface py-3 pl-4 pr-24 sm:pr-36"
+        className="mt-4 flex flex-col gap-2 rounded-2xl border border-line bg-surface p-3 sm:sticky sm:bottom-2 sm:z-10 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3 sm:py-3 sm:pl-4 sm:pr-36"
         data-tour="config-save"
       >
         <p className={cn('text-xs', dirty ? 'text-accent' : 'text-muted')}>
           {dirty ? 'Tienes cambios sin guardar.' : 'Sin cambios pendientes.'}
         </p>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
           <Button
             type="button"
             variant="secondary"
+            className="w-full sm:w-auto"
             disabled={!dirty || saveMutation.isPending}
             onClick={() => {
               setForm(toForm(initial));
@@ -1118,7 +1123,12 @@ function ConfigForm({
             <Undo2 className="h-4 w-4" aria-hidden="true" />
             Descartar cambios
           </Button>
-          <Button type="submit" loading={saveMutation.isPending} disabled={!dirty}>
+          <Button
+            type="submit"
+            className="w-full sm:w-auto"
+            loading={saveMutation.isPending}
+            disabled={!dirty}
+          >
             <Save className="h-4 w-4" aria-hidden="true" />
             Guardar configuración
           </Button>

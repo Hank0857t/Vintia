@@ -217,20 +217,27 @@ function StatCard({
   tone: string;
 }): React.JSX.Element {
   return (
-    <div className="rounded-2xl border border-line bg-surface/90 p-4">
-      <div className="flex items-start justify-between gap-3">
+    <div className="rounded-2xl border border-line bg-surface/90 p-3 sm:p-4">
+      <div className="flex items-start justify-between gap-2 sm:gap-3">
         <div className="min-w-0">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-muted">{label}</p>
-          <p className="font-mono mt-1 truncate text-2xl font-semibold tracking-tight text-ink">
+          <p className="text-[10px] font-medium uppercase leading-tight tracking-wide text-muted sm:text-[11px]">
+            {label}
+          </p>
+          <p className="font-mono mt-1 truncate text-lg font-semibold tracking-tight text-ink sm:text-2xl">
             {value}
           </p>
         </div>
-        <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-xl', tone)}>
+        <span
+          className={cn(
+            'hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl sm:flex sm:h-9 sm:w-9',
+            tone,
+          )}
+        >
           {icon}
         </span>
       </div>
       {hint ? (
-        <p className="mt-1.5 truncate text-[11px] text-muted" title={hint}>
+        <p className="mt-1.5 truncate text-[10px] text-muted sm:text-[11px]" title={hint}>
           {hint}
         </p>
       ) : null}
@@ -1385,7 +1392,7 @@ export function TableDetailPage(): React.JSX.Element {
 
       {session ? (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
             <StatCard
               icon={<Wallet className="h-4 w-4" aria-hidden="true" />}
               label="Total"

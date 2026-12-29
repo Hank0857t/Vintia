@@ -197,6 +197,15 @@ export function Layout(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
+    if (!mobileOpen) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [mobileOpen]);
+
+  useEffect(() => {
     try {
       window.localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0');
     } catch {
@@ -300,7 +309,7 @@ export function Layout(): React.JSX.Element {
                         }))
                       }
                       className={cn(
-                        'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium transition-colors',
+                        'flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition-colors lg:min-h-0 lg:py-2 lg:text-[13px]',
                         childActive
                           ? 'text-accent hover:bg-panel/60'
                           : 'text-muted hover:bg-panel/80 hover:text-ink',
@@ -331,7 +340,7 @@ export function Layout(): React.JSX.Element {
                                 onClick={() => setMobileOpen(false)}
                                 className={({ isActive }) =>
                                   cn(
-                                    'flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors',
+                                    'flex min-h-10 items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] transition-colors lg:min-h-0 lg:py-1.5 lg:text-[12.5px]',
                                     isActive
                                       ? 'bg-accent/10 font-medium text-accent'
                                       : 'text-muted hover:bg-panel/70 hover:text-ink',
@@ -359,8 +368,8 @@ export function Layout(): React.JSX.Element {
                     onClick={() => setMobileOpen(false)}
                     className={({ isActive }) =>
                       cn(
-                        'relative flex items-center rounded-xl text-[13px] font-medium transition-colors',
-                        isCollapsed ? 'h-10 justify-center' : 'gap-2.5 px-3 py-2',
+                        'relative flex items-center rounded-xl text-sm font-medium transition-colors lg:text-[13px]',
+                        isCollapsed ? 'h-10 justify-center' : 'min-h-11 gap-2.5 px-3 py-2.5 lg:min-h-0 lg:py-2',
                         isActive
                           ? 'bg-accent/15 text-accent'
                           : 'text-muted hover:bg-panel/80 hover:text-ink',
@@ -523,7 +532,7 @@ export function Layout(): React.JSX.Element {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-line bg-canvas px-4 py-3 lg:hidden">
+        <header className="app-header no-print sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-line bg-canvas px-4 pb-3 lg:hidden">
           <div className="flex min-w-0 items-center gap-2">
             {user.settings.logoUrl ? (
               <img
@@ -550,12 +559,17 @@ export function Layout(): React.JSX.Element {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <ThemeToggle />
+            <span className="sm:hidden">
+              <ThemeToggle compact />
+            </span>
+            <span className="hidden sm:inline-flex">
+              <ThemeToggle />
+            </span>
             <button
               type="button"
               aria-label={mobileOpen ? 'Cerrar menú' : 'Abrir menú'}
               aria-expanded={mobileOpen}
-              className="rounded-lg border border-line p-2 text-ink"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-line text-ink"
               onClick={() => setMobileOpen((value) => !value)}
             >
               {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
@@ -571,13 +585,13 @@ export function Layout(): React.JSX.Element {
               className="absolute inset-0 bg-black/60"
               onClick={() => setMobileOpen(false)}
             />
-            <div className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-line bg-surface p-4">
+            <div className="mobile-drawer absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-line bg-surface px-4">
               <div className="mb-4 flex items-center justify-between">
                 <p className="text-sm font-semibold">Menú</p>
                 <button
                   type="button"
                   aria-label="Cerrar menú"
-                  className="rounded-lg p-1.5 text-muted hover:bg-panel"
+                  className="flex h-10 w-10 items-center justify-center rounded-lg text-muted hover:bg-panel"
                   onClick={() => setMobileOpen(false)}
                 >
                   <X className="h-4 w-4" />
@@ -590,7 +604,7 @@ export function Layout(): React.JSX.Element {
                 <NavLink
                   to="/perfil"
                   onClick={() => setMobileOpen(false)}
-                  className="mb-2 flex items-center gap-2.5 rounded-xl px-1 py-1.5 transition-colors hover:bg-panel/70"
+                  className="mb-2 flex min-h-12 items-center gap-2.5 rounded-xl px-1 py-2 transition-colors hover:bg-panel/70"
                 >
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-panel text-xs font-semibold text-ink">
                     {user.avatarUrl ? (
@@ -619,7 +633,7 @@ export function Layout(): React.JSX.Element {
           </div>
         ) : null}
 
-        <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 pb-24 pt-5 sm:px-6 lg:px-8 lg:pt-7">
+        <main className="app-main mx-auto w-full max-w-[1600px] flex-1 pt-5 lg:pt-7">
           <Outlet />
         </main>
       </div>

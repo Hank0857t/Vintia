@@ -450,11 +450,11 @@ export function TablesPage(): React.JSX.Element {
           </section>
 
           <section
-            className="flex flex-wrap items-center gap-3"
+            className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center"
             aria-label="Resumen y búsqueda"
             data-tour="tables-filters"
           >
-            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <div className="grid grid-cols-3 gap-2 sm:flex sm:shrink-0 sm:items-center sm:gap-1.5 sm:gap-2">
               {stats.map((stat) => {
                 const active = statusFilter === stat.key;
                 return (
@@ -464,7 +464,7 @@ export function TablesPage(): React.JSX.Element {
                     aria-pressed={active}
                     onClick={() => setStatusFilter(stat.key)}
                     className={cn(
-                      'flex min-w-14 flex-col items-center gap-1 rounded-xl px-1.5 py-1 transition-colors duration-150 hover:bg-panel/60',
+                      'flex min-w-0 flex-col items-center gap-1 rounded-xl px-1.5 py-1.5 transition-colors duration-150 hover:bg-panel/60 sm:min-w-14 sm:py-1',
                       active && 'bg-panel/80',
                     )}
                   >
@@ -476,14 +476,14 @@ export function TablesPage(): React.JSX.Element {
                     >
                       {stat.count}
                     </span>
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-muted">
+                    <span className="text-[10px] font-semibold uppercase leading-tight tracking-wide text-muted">
                       {stat.label}
                     </span>
                   </button>
                 );
               })}
             </div>
-            <div className="relative min-w-[9.5rem] flex-1">
+            <div className="relative w-full sm:min-w-[9.5rem] sm:flex-1">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
                 aria-hidden="true"
@@ -569,7 +569,7 @@ export function TablesPage(): React.JSX.Element {
                       type="button"
                       aria-label={`Opciones de la mesa ${table.number}`}
                       onClick={() => setActionTable(table)}
-                      className="absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-lg text-muted opacity-80 transition-colors hover:bg-black/20 hover:text-ink focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                      className="absolute right-1.5 top-1.5 flex h-9 w-9 items-center justify-center rounded-lg text-muted opacity-80 transition-colors hover:bg-black/20 hover:text-ink focus-visible:opacity-100 sm:h-8 sm:w-8 sm:opacity-0 sm:group-hover:opacity-100"
                     >
                       <MoreVertical className="h-4 w-4" aria-hidden="true" />
                     </button>

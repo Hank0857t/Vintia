@@ -11,7 +11,7 @@ export function SectionTabs({ section }: { section: string }): React.JSX.Element
   if (tabs.length === 0) return null;
   return (
     <div
-      className="mb-4 flex flex-wrap gap-2"
+      className="scrollbar-none mb-4 flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
       role="navigation"
       aria-label={`Secciones de ${definition.label}`}
       data-tour="section-tabs"
@@ -25,7 +25,7 @@ export function SectionTabs({ section }: { section: string }): React.JSX.Element
             end
             className={({ isActive }) =>
               cn(
-                'inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-sm transition-colors',
+                'inline-flex min-h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3.5 py-2 text-sm transition-colors sm:min-h-0',
                 isActive
                   ? 'border-transparent bg-accent font-medium text-accent-ink'
                   : 'border-line bg-surface text-muted hover:bg-panel hover:text-ink',

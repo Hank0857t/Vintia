@@ -31,7 +31,7 @@ function formatDisplay(date: Date): string {
 }
 
 const triggerClass =
-  'flex h-10 w-full items-center justify-between gap-2 rounded-[10px] border border-line bg-panel/45 px-3 text-left text-sm text-ink transition-colors hover:border-slate-500/50 focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
+  'flex h-11 w-full items-center justify-between gap-2 rounded-[10px] border border-line bg-panel/45 px-3 text-left text-sm text-ink transition-colors hover:border-slate-500/50 focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 sm:h-10';
 
 export function DateRangePicker({
   from,
@@ -64,7 +64,7 @@ export function DateRangePicker({
           type="button"
           aria-label={`Rango de fechas: ${label}`}
           className={cn(
-            'flex h-9 items-center justify-between gap-2.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink transition-colors hover:border-accent/40 focus:border-accent focus:outline-none',
+            'flex h-11 w-full items-center justify-between gap-2.5 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink transition-colors hover:border-accent/40 focus:border-accent focus:outline-none sm:h-9 sm:w-auto',
             className,
           )}
         >

@@ -584,8 +584,8 @@ export function CashPage(): React.JSX.Element {
           ) : (
             <>
             <Card className="mb-4 p-3 sm:p-4">
-            <div className="flex flex-wrap items-end gap-3">
-              <div>
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+              <div className="w-full sm:w-auto">
                 <p className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted">
                   Rango de fechas
                 </p>
@@ -599,7 +599,7 @@ export function CashPage(): React.JSX.Element {
                   }}
                 />
               </div>
-              <div className="w-40">
+              <div className="w-full sm:w-40">
                 <label
                   htmlFor="cash-type"
                   className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
@@ -619,7 +619,7 @@ export function CashPage(): React.JSX.Element {
                   <option value="EGRESO">Egresos</option>
                 </Select>
               </div>
-              <div className="w-48">
+              <div className="w-full sm:w-48">
                 <label
                   htmlFor="cash-register"
                   className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-muted"
@@ -759,8 +759,8 @@ function MovementList({
   showRegister?: boolean;
 }): React.JSX.Element {
   return (
-    <Card className="p-0 sm:p-0">
-      <div className="min-w-0">
+    <Card className="overflow-hidden p-0 sm:p-0">
+      <div className="table-scroll scrollbar-thin min-w-0">
         <table className="w-full text-left text-xs">
           <thead>
             <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">

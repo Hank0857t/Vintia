@@ -97,7 +97,7 @@ export function OrdersPage(): React.JSX.Element {
       />
 
       <div
-        className="-mx-1 mb-4 flex gap-2 overflow-x-auto px-1 pb-1 scrollbar-thin"
+        className="scrollbar-none -mx-1 mb-4 flex gap-2 overflow-x-auto px-1 pb-1"
         data-tour="orders-filters"
       >
         {FILTERS.map((option) => {

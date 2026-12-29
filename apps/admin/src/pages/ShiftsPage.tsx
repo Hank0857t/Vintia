@@ -512,42 +512,42 @@ export function ShiftsPage(): React.JSX.Element {
         </div>
       </Card>
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-3">
-        <Card className="p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] uppercase tracking-wide text-muted">Turnos</p>
-              <p className="mt-1 font-mono text-2xl font-semibold text-ink">
+      <div className="mb-4 grid grid-cols-3 gap-2 sm:gap-3">
+        <Card className="p-3 sm:p-3.5">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+            <div className="min-w-0">
+              <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">Turnos</p>
+              <p className="font-mono text-xl font-semibold text-ink sm:mt-1 sm:text-2xl">
                 {allShifts.length}
               </p>
             </div>
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-panel text-accent">
+            <span className="hidden h-9 w-9 items-center justify-center rounded-lg bg-panel text-accent sm:flex">
               <CalendarDays className="h-4 w-4" aria-hidden="true" />
             </span>
           </div>
         </Card>
-        <Card className="p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] uppercase tracking-wide text-muted">Personal</p>
-              <p className="mt-1 font-mono text-2xl font-semibold text-ink">{uniqueStaff}</p>
+        <Card className="p-3 sm:p-3.5">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+            <div className="min-w-0">
+              <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">Personal</p>
+              <p className="font-mono text-xl font-semibold text-ink sm:mt-1 sm:text-2xl">{uniqueStaff}</p>
             </div>
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-panel text-accent">
+            <span className="hidden h-9 w-9 items-center justify-center rounded-lg bg-panel text-accent sm:flex">
               <Users className="h-4 w-4" aria-hidden="true" />
             </span>
           </div>
         </Card>
-        <Card className="p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-[11px] uppercase tracking-wide text-muted">
+        <Card className="p-3 sm:p-3.5">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+            <div className="min-w-0">
+              <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">
                 Asistencias vinculadas
               </p>
-              <p className="mt-1 font-mono text-2xl font-semibold text-ink">
+              <p className="font-mono text-xl font-semibold text-ink sm:mt-1 sm:text-2xl">
                 {linkedAttendances}
               </p>
             </div>
-            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-panel text-accent">
+            <span className="hidden h-9 w-9 items-center justify-center rounded-lg bg-panel text-accent sm:flex">
               <Clock className="h-4 w-4" aria-hidden="true" />
             </span>
           </div>

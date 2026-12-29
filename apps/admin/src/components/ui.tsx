@@ -24,8 +24,8 @@ const buttonVariants: Record<ButtonVariant, string> = {
 };
 
 const buttonSizes: Record<ButtonSize, string> = {
-  sm: 'h-8 px-2.5 text-xs',
-  md: 'h-10 px-3.5 text-sm',
+  sm: 'h-9 px-3 text-xs sm:h-8 sm:px-2.5',
+  md: 'h-11 px-4 text-sm sm:h-10 sm:px-3.5',
 };
 
 export interface ButtonProps extends ComponentPropsWithRef<'button'> {
@@ -46,7 +46,7 @@ export function Button({
   return (
     <button
       className={cn(
-        'inline-flex items-center justify-center gap-2 rounded-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+        'inline-flex touch-manipulation select-none items-center justify-center gap-2 rounded-[10px] font-medium transition-colors active:brightness-95 disabled:cursor-not-allowed disabled:opacity-50',
         buttonVariants[variant],
         buttonSizes[size],
         className,
@@ -61,7 +61,7 @@ export function Button({
 }
 
 const controlClass =
-  'w-full rounded-[10px] border border-line bg-panel/45 px-3 py-2 text-sm text-ink placeholder:text-slate-500 transition-colors hover:border-slate-500/50 focus:border-accent focus:outline-none disabled:opacity-60';
+  'min-h-11 w-full rounded-[10px] border border-line bg-panel/45 px-3 py-2 text-sm text-ink placeholder:text-slate-500 transition-colors hover:border-slate-500/50 focus:border-accent focus:outline-none disabled:opacity-60 sm:min-h-0';
 
 export function Input({ className, ...props }: ComponentPropsWithRef<'input'>): React.JSX.Element {
   return <input className={cn(controlClass, className)} {...props} />;
@@ -343,10 +343,14 @@ export function PageHeader({
       className="mb-5 flex flex-wrap items-start justify-between gap-3"
     >
       <div>
-        <h1 className="font-display text-[1.65rem] font-semibold leading-tight tracking-tight text-ink sm:text-[1.8rem]">
+        <h1 className="font-display text-[1.5rem] font-semibold leading-tight tracking-tight text-ink sm:text-[1.8rem]">
           {title}
         </h1>
-        {subtitle ? <p className="mt-1 max-w-2xl text-[13px] text-muted">{subtitle}</p> : null}
+        {subtitle ? (
+          <p className="mt-1 max-w-2xl text-sm leading-snug text-muted sm:text-[13px]">
+            {subtitle}
+          </p>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {actions ? (
@@ -432,7 +436,7 @@ export function Dialog({
         <DialogPrimitive.Overlay className="dialog-overlay fixed inset-0 z-40 bg-black/60" />
         <DialogPrimitive.Content
           className={cn(
-            'dialog-content fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[calc(100vw-1.5rem)] overflow-y-auto rounded-2xl border border-line bg-surface p-5 scrollbar-thin sm:w-[calc(100vw-2rem)] sm:p-6',
+            'dialog-content fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-2xl border border-line bg-surface p-4 scrollbar-thin sm:w-[calc(100vw-2rem)] sm:p-6',
             wide ? 'max-w-3xl' : 'max-w-lg',
           )}
         >
@@ -449,14 +453,14 @@ export function Dialog({
             </div>
             <DialogPrimitive.Close
               aria-label="Cerrar"
-              className="-mr-1.5 -mt-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-muted transition-colors hover:bg-panel hover:text-ink"
+              className="-mr-1.5 -mt-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-muted transition-colors hover:bg-panel hover:text-ink"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </DialogPrimitive.Close>
           </div>
           {children}
           {footer ? (
-            <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-line pt-4">
+            <div className="mt-5 flex flex-col-reverse gap-2 border-t border-line pt-4 sm:flex-row sm:flex-wrap sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
               {footer}
             </div>
           ) : null}

@@ -781,7 +781,7 @@ export function MostradorPage(): React.JSX.Element {
                         ) : null}
                       </span>
                     </span>
-                    <span className="flex shrink-0 items-center gap-1.5">
+                    <span className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:shrink-0 sm:justify-end">
                       <span className="font-mono font-semibold text-ink">
                         S/ {sale.status === 'ANULADA' ? sale.total : sale.netTotal}
                       </span>

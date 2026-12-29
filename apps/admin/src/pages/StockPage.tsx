@@ -197,26 +197,26 @@ export function StockPage(): React.JSX.Element {
         </Card>
       ) : null}
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-3">
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-accent">
-            <Boxes className="h-5 w-5" aria-hidden="true" />
+      <div className="mb-4 grid grid-cols-3 gap-2 sm:gap-3">
+        <Card className="flex flex-col items-start gap-2 p-3 sm:flex-row sm:items-center sm:gap-3 sm:p-3.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-panel text-accent sm:h-10 sm:w-10">
+            <Boxes className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
           </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Productos</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
+          <div className="min-w-0">
+            <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">Productos</p>
+            <p className="font-mono text-xl font-semibold leading-tight text-ink sm:text-2xl">
               {items.length}
             </p>
           </div>
         </Card>
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/12 text-amber-300">
-            <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+        <Card className="flex flex-col items-start gap-2 p-3 sm:flex-row sm:items-center sm:gap-3 sm:p-3.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/12 text-amber-300 sm:h-10 sm:w-10">
+            <AlertTriangle className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
           </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Stock bajo</p>
+          <div className="min-w-0">
+            <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">Stock bajo</p>
             <p
-              className={`font-mono text-2xl font-semibold leading-tight ${
+              className={`font-mono text-xl font-semibold leading-tight sm:text-2xl ${
                 lowCount > 0 ? 'text-amber-300' : 'text-[var(--color-success)]'
               }`}
             >
@@ -224,13 +224,13 @@ export function StockPage(): React.JSX.Element {
             </p>
           </div>
         </Card>
-        <Card className="flex items-center gap-3 p-3.5">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-[var(--color-info)]">
-            <Boxes className="h-5 w-5" aria-hidden="true" />
+        <Card className="flex flex-col items-start gap-2 p-3 sm:flex-row sm:items-center sm:gap-3 sm:p-3.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-panel text-[var(--color-info)] sm:h-10 sm:w-10">
+            <Boxes className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
           </span>
-          <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted">Unidades totales</p>
-            <p className="font-mono text-2xl font-semibold leading-tight text-ink">
+          <div className="min-w-0">
+            <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">Unidades totales</p>
+            <p className="font-mono text-xl font-semibold leading-tight text-ink sm:text-2xl">
               {Number(totalUnits.toFixed(3))}
             </p>
           </div>
@@ -238,8 +238,8 @@ export function StockPage(): React.JSX.Element {
       </div>
 
       <Card className="mb-4">
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="relative min-w-[12rem] flex-1">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end sm:gap-3">
+          <div className="relative w-full sm:min-w-[12rem] sm:flex-1">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
               aria-hidden="true"
@@ -255,7 +255,7 @@ export function StockPage(): React.JSX.Element {
               }}
             />
           </div>
-          <div className="w-52">
+          <div className="w-full sm:w-52">
             <Combobox
               aria-label="Filtrar por categoría"
               value={categoryFilter}
@@ -271,7 +271,7 @@ export function StockPage(): React.JSX.Element {
               ]}
             />
           </div>
-          <div className="w-40">
+          <div className="w-full sm:w-40">
             <Select
               aria-label="Filtrar por área"
               className="h-10"
@@ -289,7 +289,7 @@ export function StockPage(): React.JSX.Element {
               ))}
             </Select>
           </div>
-          <div className="w-36">
+          <div className="w-full sm:w-36">
             <Select
               aria-label="Filtrar por estado"
               className="h-10"

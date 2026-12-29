@@ -1024,8 +1024,8 @@ export function ProductsPage(): React.JSX.Element {
       ) : null}
 
       <Card className="mb-4">
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="relative min-w-[12rem] flex-1">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end sm:gap-3">
+          <div className="relative w-full sm:min-w-[12rem] sm:flex-1">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
               aria-hidden="true"
@@ -1041,7 +1041,7 @@ export function ProductsPage(): React.JSX.Element {
               }}
             />
           </div>
-          <div className="w-52">
+          <div className="w-full sm:w-52">
             <Combobox
               aria-label="Filtrar por categoría"
               value={categoryFilter}
@@ -1070,7 +1070,7 @@ export function ProductsPage(): React.JSX.Element {
         </div>
         <CollapsibleSection title="Más filtros" description="Área y estado" className="mt-3 bg-canvas/30">
           <div className="grid gap-3 sm:grid-cols-2">
-                <div className="w-40">
+                <div className="w-full sm:w-40">
                   <Select
                     aria-label="Filtrar por área"
                     className="h-10"

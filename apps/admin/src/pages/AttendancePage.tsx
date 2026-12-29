@@ -101,48 +101,48 @@ export function AttendancePage(): React.JSX.Element {
         className={`mb-5 grid gap-4 ${canSeeQr ? 'lg:grid-cols-[1fr_320px]' : ''}`}
         data-tour="attendance-summary"
       >
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Card className="p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted">
+        <div className="grid grid-cols-3 gap-2 sm:gap-3">
+          <Card className="p-3 sm:p-4">
+            <div className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+              <div className="min-w-0">
+                <p className="text-[10px] font-medium uppercase leading-tight tracking-wide text-muted sm:text-[11px]">
                   Asistencias abiertas
                 </p>
-                <p className="mt-1 font-mono text-3xl font-semibold text-ink">
+                <p className="mt-1 font-mono text-2xl font-semibold text-ink sm:text-3xl">
                   {data?.totalOpen ?? '—'}
                 </p>
               </div>
-              <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-line bg-panel text-muted">
+              <span className="hidden h-11 w-11 items-center justify-center rounded-xl border border-line bg-panel text-muted sm:flex">
                 <Users className="h-5 w-5" aria-hidden="true" />
               </span>
             </div>
           </Card>
-          <Card className="p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted">
+          <Card className="p-3 sm:p-4">
+            <div className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+              <div className="min-w-0">
+                <p className="text-[10px] font-medium uppercase leading-tight tracking-wide text-muted sm:text-[11px]">
                   De turno
                 </p>
-                <p className="mt-1 font-mono text-3xl font-semibold text-[var(--color-success)]">
+                <p className="mt-1 font-mono text-2xl font-semibold text-[var(--color-success)] sm:text-3xl">
                   {data?.onDuty ?? '—'}
                 </p>
               </div>
-              <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+              <span className="hidden h-11 w-11 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 sm:flex">
                 <Clock className="h-5 w-5" aria-hidden="true" />
               </span>
             </div>
           </Card>
-          <Card className="p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted">
+          <Card className="p-3 sm:p-4">
+            <div className="flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+              <div className="min-w-0">
+                <p className="text-[10px] font-medium uppercase leading-tight tracking-wide text-muted sm:text-[11px]">
                   En descanso
                 </p>
-                <p className="mt-1 font-mono text-3xl font-semibold text-amber-300">
+                <p className="mt-1 font-mono text-2xl font-semibold text-amber-300 sm:text-3xl">
                   {data?.onBreak ?? '—'}
                 </p>
               </div>
-              <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300">
+              <span className="hidden h-11 w-11 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300 sm:flex">
                 <Coffee className="h-5 w-5" aria-hidden="true" />
               </span>
             </div>

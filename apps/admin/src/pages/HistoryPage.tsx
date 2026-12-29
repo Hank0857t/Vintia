@@ -437,8 +437,8 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
       ) : null}
 
       {items.length > 0 ? (
-        <Card className="p-0 sm:p-0" data-tour="history-list">
-          <div className="min-w-0">
+        <Card className="overflow-hidden p-0 sm:p-0" data-tour="history-list">
+          <div className="table-scroll scrollbar-thin min-w-0">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">

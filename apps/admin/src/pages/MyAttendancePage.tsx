@@ -463,8 +463,8 @@ export function MyAttendancePage(): React.JSX.Element {
       ) : null}
 
       {canList && items.length > 0 ? (
-        <Card className="p-0" data-tour="my-attendance-history">
-          <div className="min-w-0">
+        <Card className="overflow-hidden p-0" data-tour="my-attendance-history">
+          <div className="table-scroll scrollbar-thin min-w-0">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-line bg-canvas/50 text-[10px] uppercase tracking-wide text-muted">

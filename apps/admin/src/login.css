@@ -271,8 +271,8 @@ html:not([data-theme='dark']) .login-page {
 
 .login-theme {
   position: absolute;
-  top: 1.35rem;
-  right: 1.5rem;
+  top: max(1.35rem, env(safe-area-inset-top));
+  right: max(1.5rem, env(safe-area-inset-right));
   z-index: 20;
 }
 
@@ -281,7 +281,10 @@ html:not([data-theme='dark']) .login-page {
   flex: 1;
   align-items: center;
   justify-content: center;
-  padding: 4.5rem 1.5rem 3rem;
+  padding: max(4.5rem, calc(3rem + env(safe-area-inset-top)))
+    max(1.5rem, env(safe-area-inset-right))
+    max(3rem, env(safe-area-inset-bottom))
+    max(1.5rem, env(safe-area-inset-left));
 }
 
 .login-form-wrap {
@@ -448,11 +451,11 @@ html:not([data-theme='dark']) .login-page {
 
 .login-eye {
   position: absolute;
-  right: 0.35rem;
+  right: 0.25rem;
   top: 50%;
   display: flex;
-  height: 2.2rem;
-  width: 2.2rem;
+  height: 2.5rem;
+  width: 2.5rem;
   transform: translateY(-50%);
   align-items: center;
   justify-content: center;
@@ -553,7 +556,8 @@ html:not([data-theme='dark']) .login-page {
 
 .login-footer {
   border-top: 1px solid var(--login-line);
-  padding: 1rem 1.5rem;
+  padding: 1rem max(1.5rem, env(safe-area-inset-right))
+    max(1rem, env(safe-area-inset-bottom)) max(1.5rem, env(safe-area-inset-left));
   text-align: center;
   font-size: 0.75rem;
   color: var(--login-muted);

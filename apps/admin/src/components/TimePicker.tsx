@@ -32,7 +32,7 @@ function formatDisplay(value: string): string {
 }
 
 const triggerClass =
-  'flex h-10 w-full items-center justify-between gap-2 rounded-[10px] border border-line bg-panel/45 px-3 text-left text-sm text-ink transition-colors hover:border-slate-500/50 focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
+  'flex h-11 w-full items-center justify-between gap-2 rounded-[10px] border border-line bg-panel/45 px-3 text-left text-sm text-ink transition-colors hover:border-slate-500/50 focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 sm:h-10';
 
 /**
  * Selector de hora con el mismo patrón visual que `DatePicker` (Popover Radix + columnas
