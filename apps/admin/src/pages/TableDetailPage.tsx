@@ -64,7 +64,7 @@ import { cn } from '../lib/cn';
 import { formatDateTime, formatQty, formatTime, roundQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import { normalizeSearch } from '../lib/search';
-import { printInternalTicket } from '../lib/ticket';
+import { printHtmlDocument, printInternalTicket } from '../lib/ticket';
 import { useDebouncedValue } from '../lib/use-debounced-value';
 import type {
   CheckResponse,
@@ -150,10 +150,6 @@ function printQrCard(options: {
   const color = /^#[0-9a-fA-F]{6}$/.test(options.primaryColor)
     ? options.primaryColor
     : '#f59e0b';
-  const win = window.open('', '_blank', 'width=720,height=900');
-  if (!win) {
-    throw new Error('Habilita las ventanas emergentes para imprimir la tarjeta.');
-  }
   const logo = options.logoUrl
     ? `<img class="logo" src="${escapeHtml(new URL(options.logoUrl, window.location.origin).href)}" alt="">`
     : `<div class="logo fallback" style="background:${color}">${escapeHtml(options.brandName.slice(0, 1).toUpperCase() || 'L')}</div>`;
@@ -195,12 +191,9 @@ function printQrCard(options: {
       <p class="foot">Carta digital</p>
     </div>
   </div>
-  <script>window.addEventListener('load', function () { setTimeout(function () { window.print(); }, 150); });</script>
 </body>
 </html>`;
-  win.document.open();
-  win.document.write(html);
-  win.document.close();
+  printHtmlDocument(html);
 }
 
 function StatCard({
