@@ -251,13 +251,14 @@ button,
   }
 }
 
-@media (pointer: coarse) {
-  input:not([type='checkbox']):not([type='radio']):not([type='color']):not([type='file']),
-  textarea,
-  select {
-    font-size: 16px !important;
-  }
+/* iOS Safari hace zoom al enfocar controles con font-size < 16px; 16px fijos evitan el zoom sin bloquear la accesibilidad. */
+input:not([type='checkbox']):not([type='radio']):not([type='color']):not([type='file']),
+textarea,
+select {
+  font-size: 16px !important;
+}
 
+@media (pointer: coarse) {
   input:not([type='checkbox']):not([type='radio']):not([type='color']):not([type='file']),
   select {
     min-height: 44px;

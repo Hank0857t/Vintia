@@ -64,6 +64,7 @@ html[data-theme='dark'] {
     font-family: var(--font-sans);
     overscroll-behavior-y: none;
     background-color: var(--color-canvas);
+    -webkit-text-size-adjust: 100%;
   }
 
   button,
@@ -119,6 +120,13 @@ html[data-theme='dark'] {
   .text-balance {
     text-wrap: balance;
   }
+}
+
+/* iOS Safari hace zoom al enfocar controles con font-size < 16px; 16px fijos evitan el zoom sin bloquear la accesibilidad. */
+input:not([type='checkbox']):not([type='radio']):not([type='color']):not([type='file']),
+textarea,
+select {
+  font-size: 16px !important;
 }
 
 /* Superficies planas del sistema Cava & Crema: color sólido y borde. */
