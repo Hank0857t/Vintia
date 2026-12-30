@@ -943,6 +943,12 @@ test('caja: apertura con asistencia, movimientos, cierre que cuadra y bloqueo co
     YAPE_PLIN: '0.00',
     OTRO: '0.00',
   });
+  assert.deepEqual(opened.body.totals.incomeByMethod, {
+    EFECTIVO: '0.00',
+    TARJETA: '0.00',
+    YAPE_PLIN: '0.00',
+    OTRO: '0.00',
+  });
   state.cashRegister1Id = opened.body.id as number;
   assert.equal(await auditCount('cash.register.opened', state.cashRegister1Id), 1);
 
@@ -1009,6 +1015,12 @@ test('caja: apertura con asistencia, movimientos, cierre que cuadra y bloqueo co
   assert.equal(current.body.register.totals.manualIncome, '20.00');
   assert.equal(current.body.register.totals.cashIncome, '20.00');
   assert.equal(current.body.register.totals.byPaymentMethod.EFECTIVO, '0.00');
+  assert.deepEqual(current.body.register.totals.incomeByMethod, {
+    EFECTIVO: '20.00',
+    TARJETA: '0.00',
+    YAPE_PLIN: '0.00',
+    OTRO: '0.00',
+  });
   assert.equal(current.body.movements.length, 2);
 
   const expensesOnly = await api('/caja/movimientos?type=EGRESO', {
@@ -2598,6 +2610,12 @@ test('caja: el cierre final incluye los cobros y con la caja cerrada no se regis
   assert.equal(current.body.register.totals.cashIncome, '818.00');
   assert.equal(current.body.register.totals.expectedNow, '868.00');
   assert.deepEqual(current.body.register.totals.byPaymentMethod, {
+    EFECTIVO: '818.00',
+    TARJETA: '136.00',
+    YAPE_PLIN: '0.00',
+    OTRO: '0.00',
+  });
+  assert.deepEqual(current.body.register.totals.incomeByMethod, {
     EFECTIVO: '818.00',
     TARJETA: '136.00',
     YAPE_PLIN: '0.00',

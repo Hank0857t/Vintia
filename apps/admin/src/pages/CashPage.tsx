@@ -286,13 +286,25 @@ export function CashPage(): React.JSX.Element {
                       </p>
                     </div>
                     <div className="rounded-xl bg-canvas px-3.5 py-3">
-                      <p className="text-[11px] uppercase tracking-wide text-muted">Ingresos</p>
+                      <p className="text-[11px] uppercase tracking-wide text-muted">
+                        Ingreso total
+                      </p>
                       <p className="mt-0.5 font-mono text-lg font-semibold text-[var(--color-success)]">
                         + S/ {register.totals.income}
                       </p>
-                      <p className="text-[10px] text-muted">
-                        Efectivo S/ {register.totals.cashIncome}
-                      </p>
+                      <dl className="mt-2 space-y-1 border-t border-line/70 pt-2 text-[10px]">
+                        {PAYMENT_METHODS.map((method) => (
+                          <div
+                            key={method.key}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            <dt className="truncate text-muted">{method.label}</dt>
+                            <dd className="whitespace-nowrap font-mono font-semibold text-ink">
+                              S/ {register.totals.incomeByMethod[method.key]}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
                     </div>
                     <div className="rounded-xl bg-canvas px-3.5 py-3">
                       <p className="text-[11px] uppercase tracking-wide text-muted">Egresos</p>

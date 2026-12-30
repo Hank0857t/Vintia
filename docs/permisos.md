@@ -313,10 +313,11 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   u `OTRO` no alteran el efectivo físico y se informan por separado en `totals.byPaymentMethod`.
   El cierre guarda `expectedAmount` (efectivo esperado), `countedAmount` y
   `difference = countedAmount − expectedAmount` (positiva = sobrante, negativa = faltante), y
-  audita `income` (todos los ingresos), `manualIncome`, `cashIncome` y `byPaymentMethod`. Con la
-  caja cerrada no se registran movimientos, pedidos, aceptaciones de pedidos ni cobros (`409`).
-  `GET /api/caja/actual` devuelve `{ open, register, movements }` con totales
-  `{ income, expense, expectedNow, manualIncome, cashIncome, byPaymentMethod }`;
+  audita `income` (todos los ingresos), `manualIncome`, `cashIncome`, `byPaymentMethod` e
+  `incomeByMethod` (ingresos brutos por medio; los manuales cuentan como `EFECTIVO`, suma igual a
+  `income`). Con la caja cerrada no se registran movimientos, pedidos, aceptaciones de pedidos ni
+  cobros (`409`). `GET /api/caja/actual` devuelve `{ open, register, movements }` con totales
+  `{ income, expense, expectedNow, manualIncome, cashIncome, byPaymentMethod, incomeByMethod }`;
   `GET /api/caja/movimientos` pagina el historial por local.
 - **Mesas, QR y sesiones:** el `qrToken` solo se expone en `GET /api/mesas/:id/qr` y al
   regenerarlo (`mesas.qr.generar`); `qrUrl` usa `PUBLIC_APP_URL` + `/m/{qrToken}`. Abrir una mesa

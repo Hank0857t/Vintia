@@ -530,6 +530,7 @@ export interface CashTotalsResponse {
   manualIncome: string;
   cashIncome: string;
   byPaymentMethod: Record<PaymentMethod, string>;
+  incomeByMethod: Record<PaymentMethod, string>;
 }
 
 export interface CashRegisterResponse {

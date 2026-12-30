@@ -72,6 +72,8 @@ export interface CashTotals {
   cashIncome: Prisma.Decimal;
   /** Cobros de cuentas agrupados por medio de pago. */
   byPaymentMethod: Record<PaymentMethod, Prisma.Decimal>;
+  /** Ingresos brutos por medio de pago; los manuales cuentan como EFECTIVO. Suma = income. */
+  incomeByMethod: Record<PaymentMethod, Prisma.Decimal>;
 }
 
 function emptyTotals(initialAmount: Prisma.Decimal): CashTotals {
@@ -83,6 +85,7 @@ function emptyTotals(initialAmount: Prisma.Decimal): CashTotals {
     manualIncome: zero,
     cashIncome: zero,
     byPaymentMethod: emptyPaymentMethods(),
+    incomeByMethod: emptyPaymentMethods(),
   };
 }
 
@@ -108,6 +111,7 @@ export interface CashRegisterResponse {
     manualIncome: string;
     cashIncome: string;
     byPaymentMethod: Record<PaymentMethod, string>;
+    incomeByMethod: Record<PaymentMethod, string>;
   };
 }
 
@@ -185,6 +189,7 @@ function toRegisterResponse(
       manualIncome: formatMoney(totals.manualIncome),
       cashIncome: formatMoney(totals.cashIncome),
       byPaymentMethod: formatPaymentMethods(totals.byPaymentMethod),
+      incomeByMethod: formatPaymentMethods(totals.incomeByMethod),
     },
   };
 }
@@ -461,6 +466,7 @@ export class CashService {
             manualIncome: formatMoney(totals.manualIncome),
             cashIncome: formatMoney(totals.cashIncome),
             byPaymentMethod: formatPaymentMethods(totals.byPaymentMethod),
+            incomeByMethod: formatPaymentMethods(totals.incomeByMethod),
             closingNote: input.closingNote ?? null,
           },
         ),
@@ -496,6 +502,7 @@ export class CashService {
     const grossByMethod = emptyPaymentMethods();
     const refundsByMethod = emptyPaymentMethods();
     const byPaymentMethod = emptyPaymentMethods();
+    const incomeByMethod = emptyPaymentMethods();
 
     for (const row of rows) {
       if (row.type === 'INGRESO') {
@@ -530,9 +537,22 @@ export class CashService {
       byPaymentMethod[method] = roundMoney(
         grossByMethod[method].minus(refundsByMethod[method]),
       );
+      incomeByMethod[method] = roundMoney(
+        method === 'EFECTIVO'
+          ? grossByMethod[method].plus(manualIncome)
+          : grossByMethod[method],
+      );
     }
     const cashIncome = roundMoney(manualIncome.plus(grossByMethod.EFECTIVO));
     const expected = roundMoney(initialAmount.plus(cashIncome).minus(cashExpense));
-    return { income, expense, expected, manualIncome, cashIncome, byPaymentMethod };
+    return {
+      income,
+      expense,
+      expected,
+      manualIncome,
+      cashIncome,
+      byPaymentMethod,
+      incomeByMethod,
+    };
   }
 }
