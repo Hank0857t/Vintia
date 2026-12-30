@@ -27,7 +27,12 @@ import {
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { PERMISSIONS, type DocumentType, type PaymentMethod } from '@vintia/shared';
+import {
+  PERMISSIONS,
+  groupOrderItemsForConsumption,
+  type DocumentType,
+  type PaymentMethod,
+} from '@vintia/shared';
 import {
   BillingFields,
   billingSelectionPayload,
@@ -64,7 +69,7 @@ import { cn } from '../lib/cn';
 import { formatDateTime, formatQty, formatTime, roundQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import { normalizeSearch } from '../lib/search';
-import { printInternalTicket } from '../lib/ticket';
+import { printInternalTicket, type TicketLine } from '../lib/ticket';
 import { useDebouncedValue } from '../lib/use-debounced-value';
 import type {
   CheckResponse,
@@ -118,6 +123,96 @@ function checkTone(status: CheckResponse['status']): 'success' | 'info' | 'neutr
 
 function checkLabel(check: CheckResponse): string {
   return check.label ?? `Cuenta N.° ${check.id}`;
+}
+
+/** Agrupa los ítems de la cuenta para que el ticket muestre el consumo acumulado. */
+function ticketLinesForCheck(items: OrderItemResponse[]): TicketLine[] {
+  return groupOrderItemsForConsumption(items).map((line) => ({
+    name: line.label,
+    quantity: line.quantity,
+    unitPrice: line.unitPrice ?? undefined,
+    discountAmount: line.discountTotal !== '0.00' ? line.discountTotal : undefined,
+    lineTotal: line.lineTotal,
+    notes: [line.optionsLabel, line.notes].filter(Boolean).join(' · ') || undefined,
+  }));
+}
+
+interface SessionOrderGroup {
+  key: string;
+  first: OrderItemResponse;
+  items: OrderItemResponse[];
+  quantity: number;
+  lineTotal: string;
+  discountAmount: string;
+  accountDiscountAmount: string;
+}
+
+function centsOf(value: string): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.round(parsed * 100) : 0;
+}
+
+/**
+ * Agrupa comandas visualmente cuando comparten cuenta, estado, producto,
+ * presentación, opciones, canal, nota, precio y origen. Las acciones del grupo
+ * se aplican a cada comanda original para no alterar su ciclo de vida.
+ */
+function groupSessionOrderItems(items: OrderItemResponse[]): SessionOrderGroup[] {
+  const groups = new Map<
+    string,
+    {
+      first: OrderItemResponse;
+      items: OrderItemResponse[];
+      quantity: number;
+      lineTotalCents: number;
+      discountCents: number;
+      accountDiscountCents: number;
+    }
+  >();
+  for (const item of items) {
+    const notes = item.notes?.trim() ?? '';
+    const optionIds = item.selectedOptions
+      .map((option) => option.optionId)
+      .sort((a, b) => a - b);
+    const key = [
+      item.checkId,
+      item.status,
+      item.product.id,
+      item.presentationId ?? 0,
+      item.saleChannel,
+      optionIds.join(','),
+      notes,
+      item.unitPrice,
+      item.cancelReason?.trim() ?? '',
+      item.createdByGuestId ?? 0,
+    ].join('|');
+    const existing = groups.get(key);
+    if (existing) {
+      existing.items.push(item);
+      existing.quantity = roundQty(existing.quantity + item.quantity);
+      existing.lineTotalCents += centsOf(item.lineTotal);
+      existing.discountCents += centsOf(item.discountAmount);
+      existing.accountDiscountCents += centsOf(item.accountDiscountAmount);
+      continue;
+    }
+    groups.set(key, {
+      first: item,
+      items: [item],
+      quantity: item.quantity,
+      lineTotalCents: centsOf(item.lineTotal),
+      discountCents: centsOf(item.discountAmount),
+      accountDiscountCents: centsOf(item.accountDiscountAmount),
+    });
+  }
+  return Array.from(groups.values()).map((group) => ({
+    key: `${group.first.checkId}:${group.first.status}:${group.first.product.id}:${group.first.id}`,
+    first: group.first,
+    items: group.items,
+    quantity: group.quantity,
+    lineTotal: (group.lineTotalCents / 100).toFixed(2),
+    discountAmount: (group.discountCents / 100).toFixed(2),
+    accountDiscountAmount: (group.accountDiscountCents / 100).toFixed(2),
+  }));
 }
 
 function tableStatusBadge(table: TableResponse): {
@@ -492,36 +587,9 @@ export function TableDetailPage(): React.JSX.Element {
         toast.success('Cobro registrado');
         if (userSettings?.autoPrintTicket !== false && session && payCheck) {
           try {
-            const items = session.orderItems
-              .filter(
-                (item) =>
-                  item.checkId === response.id &&
-                  item.status !== 'ANULADO' &&
-                  item.quantity > 0,
-              )
-              .map((item) => {
-                const discount = Number(item.discountAmount) + Number(item.accountDiscountAmount);
-                return {
-                  name: `${item.product.name}${item.presentationName ? ` (${item.presentationName})` : ''}`,
-                  quantity: item.quantity,
-                  unitPrice: item.unitPrice,
-                  discountAmount: discount > 0 ? discount.toFixed(2) : undefined,
-                  lineTotal: item.lineTotal,
-                  notes:
-                    [
-                      item.selectedOptions
-                        .map((option) =>
-                          Number(option.priceDelta) > 0
-                            ? `${option.optionName} (+S/ ${option.priceDelta})`
-                            : option.optionName,
-                        )
-                        .join(' · '),
-                      item.notes,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ') || undefined,
-                };
-              });
+            const items = ticketLinesForCheck(
+              session.orderItems.filter((item) => item.checkId === response.id),
+            );
             printInternalTicket(
               {
                 kindLabel: 'Mesa',
@@ -565,34 +633,9 @@ export function TableDetailPage(): React.JSX.Element {
   const reprintCheckTicket = (check: CheckResponse): void => {
     if (!session) return;
     try {
-      const items = session.orderItems
-        .filter(
-          (item) =>
-            item.checkId === check.id && item.status !== 'ANULADO' && item.quantity > 0,
-        )
-        .map((item) => {
-          const discount = Number(item.discountAmount) + Number(item.accountDiscountAmount);
-          return {
-            name: `${item.product.name}${item.presentationName ? ` (${item.presentationName})` : ''}`,
-            quantity: item.quantity,
-            unitPrice: item.unitPrice,
-            discountAmount: discount > 0 ? discount.toFixed(2) : undefined,
-            lineTotal: item.lineTotal,
-            notes:
-              [
-                item.selectedOptions
-                  .map((option) =>
-                    Number(option.priceDelta) > 0
-                      ? `${option.optionName} (+S/ ${option.priceDelta})`
-                      : option.optionName,
-                  )
-                  .join(' · '),
-                item.notes,
-              ]
-                .filter(Boolean)
-                .join(' · ') || undefined,
-          };
-        });
+      const items = ticketLinesForCheck(
+        session.orderItems.filter((item) => item.checkId === check.id),
+      );
       printInternalTicket(
         {
           kindLabel: 'Mesa',
@@ -609,6 +652,35 @@ export function TableDetailPage(): React.JSX.Element {
           debtText: check.customerDebt ? `Saldo fiado S/ ${check.customerDebt.balance}` : null,
           status: check.status === 'ANULADA' ? 'ANULADA' : 'PAGADA',
           footer: 'Reimpresion · Comprobante interno',
+        },
+        userSettings ?? {},
+      );
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
+
+  const printConsumptionTicket = (check: CheckResponse): void => {
+    if (!session) return;
+    try {
+      const items = ticketLinesForCheck(
+        session.orderItems.filter((item) => item.checkId === check.id),
+      );
+      if (items.length === 0) {
+        toast.info('Esta cuenta aún no tiene consumo para imprimir.');
+        return;
+      }
+      const pending = Number(check.remaining);
+      printInternalTicket(
+        {
+          kindLabel: 'Consumo',
+          reference: `Mesa ${session.table.number} · ${checkLabel(check)}`,
+          dateText: formatDateTime(new Date()),
+          items,
+          total: check.total,
+          payments: [],
+          debtText: pending > 0 ? `Pendiente S/ ${check.remaining}` : 'Pagado',
+          footer: 'Ticket de consumo · No es comprobante de pago',
         },
         userSettings ?? {},
       );
@@ -904,6 +976,8 @@ export function TableDetailPage(): React.JSX.Element {
   const finishedOrders = orderItems.filter(
     (item) => item.status === 'ENTREGADO' || item.status === 'ANULADO',
   );
+  const activeGroups = groupSessionOrderItems(activeOrders);
+  const finishedGroups = groupSessionOrderItems(finishedOrders);
   const targetCheckId =
     openChecks.find((check) => String(check.id) === orderCheckId)?.id ?? openChecks[0]?.id ?? null;
   const orderCheckSelectValue =
@@ -1162,12 +1236,13 @@ export function TableDetailPage(): React.JSX.Element {
     );
   };
 
-  const renderOrderCard = (item: OrderItemResponse): React.JSX.Element => {
+  const renderOrderCard = (group: SessionOrderGroup): React.JSX.Element => {
+    const item = group.first;
     const itemCheck = checks.find((check) => check.id === item.checkId);
     const isFinished = item.status === 'ENTREGADO' || item.status === 'ANULADO';
     return (
       <article
-        key={item.id}
+        key={group.key}
         className={cn(
           'rounded-2xl border p-3.5 transition-colors sm:p-4',
           isFinished
@@ -1178,7 +1253,7 @@ export function TableDetailPage(): React.JSX.Element {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 items-start gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-panel text-sm font-bold text-accent">
-              {formatQty(item.quantity)}×
+              {formatQty(group.quantity)}×
             </span>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -1203,16 +1278,17 @@ export function TableDetailPage(): React.JSX.Element {
               </div>
               <p className="mt-1 text-xs text-muted">
                 {formatTime(item.createdAt)} ·{' '}
-                {itemCheck ? checkLabel(itemCheck) : `Cuenta N.° ${item.checkId}`} ·{' '}
-                <span className="font-semibold text-slate-300">S/ {item.lineTotal}</span>
-                {Number(item.discountAmount) > 0 ? (
+                {itemCheck ? checkLabel(itemCheck) : `Cuenta N.° ${item.checkId}`}
+                {group.items.length > 1 ? ` · ${group.items.length} comandas` : ''} ·{' '}
+                <span className="font-semibold text-slate-300">S/ {group.lineTotal}</span>
+                {Number(group.discountAmount) > 0 ? (
                   <span className="ml-2 rounded bg-panel px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                    Desc. producto -S/ {item.discountAmount}
+                    Desc. producto -S/ {group.discountAmount}
                   </span>
                 ) : null}
-                {Number(item.accountDiscountAmount) > 0 ? (
+                {Number(group.accountDiscountAmount) > 0 ? (
                   <span className="ml-2 rounded bg-panel px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                    Desc. cuenta -S/ {item.accountDiscountAmount}
+                    Desc. cuenta -S/ {group.accountDiscountAmount}
                   </span>
                 ) : null}
                 {item.createdByGuest ? (
@@ -1232,7 +1308,7 @@ export function TableDetailPage(): React.JSX.Element {
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap gap-1.5 sm:justify-end">
-            <OrderActions item={item} />
+            <OrderActions items={group.items} />
           </div>
         </div>
       </article>
@@ -1414,7 +1490,7 @@ export function TableDetailPage(): React.JSX.Element {
             <StatCard
               icon={<UtensilsCrossed className="h-4 w-4" aria-hidden="true" />}
               label="Pedidos"
-              value={String(activeOrders.length)}
+              value={String(activeGroups.length)}
               hint={`${orderItems.length} en total`}
               tone="bg-rose-500/10 text-rose-300"
             />
@@ -1786,8 +1862,8 @@ export function TableDetailPage(): React.JSX.Element {
               <section>
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="text-base font-semibold text-ink">Pedidos de la sesión</h2>
-                  {activeOrders.length > 0 ? (
-                    <Badge tone="accent">{activeOrders.length} en curso</Badge>
+                  {activeGroups.length > 0 ? (
+                    <Badge tone="accent">{activeGroups.length} en curso</Badge>
                   ) : null}
                 </div>
 
@@ -1798,15 +1874,15 @@ export function TableDetailPage(): React.JSX.Element {
                   />
                 ) : (
                   <div className="space-y-4">
-                    {activeOrders.length > 0 ? (
-                      <div className="space-y-2.5">{activeOrders.map(renderOrderCard)}</div>
+                    {activeGroups.length > 0 ? (
+                      <div className="space-y-2.5">{activeGroups.map(renderOrderCard)}</div>
                     ) : null}
-                    {finishedOrders.length > 0 ? (
+                    {finishedGroups.length > 0 ? (
                       <div>
                         <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted">
-                          Finalizados · {finishedOrders.length}
+                          Finalizados · {finishedGroups.length}
                         </p>
-                        <div className="space-y-2.5">{finishedOrders.map(renderOrderCard)}</div>
+                        <div className="space-y-2.5">{finishedGroups.map(renderOrderCard)}</div>
                       </div>
                     ) : null}
                   </div>
@@ -1843,6 +1919,12 @@ export function TableDetailPage(): React.JSX.Element {
                   const paidNumber = Number(check.paidAmount);
                   const paidRatio =
                     totalNumber > 0 ? Math.min(1, Math.max(0, paidNumber / totalNumber)) : 0;
+                  const consumption = groupOrderItemsForConsumption(
+                    orderItems.filter((item) => item.checkId === check.id),
+                  );
+                  const consumptionUnits = roundQty(
+                    consumption.reduce((sum, item) => sum + item.quantity, 0),
+                  );
                   return (
                     <Card
                       key={check.id}
@@ -1856,7 +1938,9 @@ export function TableDetailPage(): React.JSX.Element {
                         <div className="min-w-0">
                           <p className="truncate font-semibold text-ink">{checkLabel(check)}</p>
                           <p className="mt-0.5 text-xs text-muted">
-                            {check.itemCount} ítem{check.itemCount === 1 ? '' : 's'}
+                            {formatQty(consumptionUnits)} unidad
+                            {Math.abs(consumptionUnits - 1) < 0.0001 ? '' : 'es'} ·{' '}
+                            {consumption.length} producto{consumption.length === 1 ? '' : 's'}
                             {check.guest ? ` · ${check.guest.alias}` : ''}
                           </p>
                         </div>
@@ -1911,6 +1995,67 @@ export function TableDetailPage(): React.JSX.Element {
                           />
                         </div>
                       </div>
+
+                      {consumption.length > 0 ? (
+                        <div className="mt-3 rounded-xl border border-line bg-canvas/40 p-2.5">
+                          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                              Consumo acumulado
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] text-muted">
+                                {consumption.length} producto
+                                {consumption.length === 1 ? '' : 's'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => printConsumptionTicket(check)}
+                                aria-label={`Imprimir consumo de ${checkLabel(check)}`}
+                                title="Imprimir consumo"
+                                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-panel"
+                              >
+                                <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                                Imprimir
+                              </button>
+                            </div>
+                          </div>
+                          <ul className="space-y-1.5">
+                            {consumption.map((line) => (
+                              <li
+                                key={line.key}
+                                className="flex items-start justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-ink">
+                                    <span className="font-mono font-semibold text-accent">
+                                      {formatQty(line.quantity)}×
+                                    </span>{' '}
+                                    {line.label}
+                                    {line.saleChannel === 'PARA_LLEVAR' ? (
+                                      <span className="ml-1.5 rounded bg-panel px-1.5 py-0.5 text-[10px] text-muted">
+                                        Para llevar
+                                      </span>
+                                    ) : null}
+                                  </p>
+                                  {line.optionsLabel ? (
+                                    <p className="text-[11px] leading-snug text-muted">
+                                      {line.optionsLabel}
+                                    </p>
+                                  ) : null}
+                                  {line.notes ? (
+                                    <p className="text-[11px] leading-snug text-muted">
+                                      Nota: {line.notes}
+                                    </p>
+                                  ) : null}
+                                </div>
+                                <span className="shrink-0 font-mono text-[11px] font-medium text-ink">
+                                  S/ {line.lineTotal}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
 
                       {check.payments.length > 0 ? (
                         <ul className="mt-2.5 space-y-1">

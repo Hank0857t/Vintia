@@ -206,7 +206,7 @@ export function OrdersPage(): React.JSX.Element {
                 ) : null}
 
                 <div className="mt-3">
-                  <OrderActions item={item} />
+                  <OrderActions items={[item]} />
                 </div>
               </article>
             </Card>

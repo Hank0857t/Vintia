@@ -670,6 +670,49 @@ export function MostradorPage(): React.JSX.Element {
     }
   };
 
+  const handlePrintConsumption = (): void => {
+    if (lines.length === 0) return;
+    try {
+      const items = lines.map((line) => {
+        const discount = productDiscountFor(line);
+        const optionsLabel = line.options
+          .map((option) =>
+            Number(option.priceDelta) > 0
+              ? `${option.optionName} (+S/ ${option.priceDelta})`
+              : option.optionName,
+          )
+          .join(' · ');
+        const notes = [optionsLabel, line.notes.trim()].filter(Boolean).join(' · ');
+        return {
+          name: line.name,
+          quantity: line.quantity,
+          unitPrice: line.price,
+          discountAmount: discount > 0 ? discount.toFixed(2) : undefined,
+          lineTotal: linePreviewTotal(line).toFixed(2),
+          notes: notes || undefined,
+        };
+      });
+      printInternalTicket(
+        {
+          kindLabel: 'Mostrador',
+          reference: 'Consumo',
+          dateText: formatDateTime(new Date()),
+          items,
+          total: total.toFixed(2),
+          payments: [],
+          debtText:
+            checkDiscountAmount > 0
+              ? `Descuento por cuenta -S/ ${checkDiscountAmount.toFixed(2)}`
+              : null,
+          footer: 'Ticket de consumo · No es comprobante de pago',
+        },
+        userSettings ?? {},
+      );
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
+
   return (
     <div>
       <PageHeader
@@ -999,24 +1042,36 @@ export function MostradorPage(): React.JSX.Element {
                   S/ {total.toFixed(2)}
                 </span>
               </div>
-              <Button
-                className="h-11 w-full"
-                loading={createSale.isPending}
-                disabled={lines.length === 0}
-                onClick={() => {
-                  setSaleError(null);
-                  setCashReceived('');
-                  setFiadoCustomerId('');
-                  setFiadoDueDate('');
-                  setFiadoNotes('');
-                  setMethod('EFECTIVO');
-                  setBillingSelection(EMPTY_BILLING_SELECTION);
-                  setPayOpen(true);
-                }}
-              >
-                <Receipt className="h-4 w-4" aria-hidden="true" />
-                Cobrar S/ {total.toFixed(2)}
-              </Button>
+              <div className="space-y-2">
+                <Button
+                  className="h-11 w-full"
+                  loading={createSale.isPending}
+                  disabled={lines.length === 0}
+                  onClick={() => {
+                    setSaleError(null);
+                    setCashReceived('');
+                    setFiadoCustomerId('');
+                    setFiadoDueDate('');
+                    setFiadoNotes('');
+                    setMethod('EFECTIVO');
+                    setBillingSelection(EMPTY_BILLING_SELECTION);
+                    setPayOpen(true);
+                  }}
+                >
+                  <Receipt className="h-4 w-4" aria-hidden="true" />
+                  Cobrar S/ {total.toFixed(2)}
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="h-11 w-full"
+                  disabled={lines.length === 0}
+                  onClick={handlePrintConsumption}
+                >
+                  <Printer className="h-4 w-4" aria-hidden="true" />
+                  Imprimir consumo
+                </Button>
+              </div>
             </div>
           </Card>
         </aside>

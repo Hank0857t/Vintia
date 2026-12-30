@@ -13,6 +13,7 @@ import { useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
+import { formatQty, roundQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import type { OrderItemResponse } from '../lib/types';
 import { Button, Dialog, Field, Textarea } from './ui';
@@ -53,7 +54,7 @@ const REASON_PLACEHOLDER: Record<'anular' | 'revertir', string> = {
   revertir: 'Ej. Se entregó por error o faltó un producto',
 };
 
-export function OrderActions({ item }: { item: OrderItemResponse }): React.JSX.Element | null {
+export function OrderActions({ items }: { items: OrderItemResponse[] }): React.JSX.Element | null {
   const queryClient = useQueryClient();
   const { can } = usePermissions();
   const [reasonAction, setReasonAction] = useState<'anular' | 'revertir' | null>(null);
@@ -61,15 +62,19 @@ export function OrderActions({ item }: { item: OrderItemResponse }): React.JSX.E
   const [reasonError, setReasonError] = useState<string | null>(null);
 
   const mutation = useMutation({
-    mutationFn: ({ action, reason: motive }: { action: OrderAction; reason?: string }) => {
+    mutationFn: async ({ action, reason: motive }: { action: OrderAction; reason?: string }) => {
       const path = action === 'revertir' ? 'revertir-entrega' : action;
       const body =
         action === 'anular' || action === 'revertir' ? { reason: motive ?? '' } : undefined;
-      return api(`/pedidos/${item.id}/${path}`, {
-        method: 'POST',
-        body,
-        idem: newIdempotencyKey(),
-      });
+      let last: unknown;
+      for (const target of items) {
+        last = await api(`/pedidos/${target.id}/${path}`, {
+          method: 'POST',
+          body,
+          idem: newIdempotencyKey(),
+        });
+      }
+      return last;
     },
     onSuccess: (_data, variables) => {
       toast.success(ACTION_OK[variables.action]);
@@ -105,6 +110,14 @@ export function OrderActions({ item }: { item: OrderItemResponse }): React.JSX.E
     setReasonError(null);
     mutation.mutate({ action: reasonAction, reason: trimmed });
   };
+
+  const item = items[0];
+  if (!item) return null;
+
+  const totalQuantity = roundQty(items.reduce((sum, target) => sum + target.quantity, 0));
+  const totalLineTotal = items
+    .reduce((sum, target) => sum + Number(target.lineTotal), 0)
+    .toFixed(2);
 
   const buttons: Array<{
     action: OrderAction;
@@ -296,8 +309,8 @@ export function OrderActions({ item }: { item: OrderItemResponse }): React.JSX.E
               </p>
             ) : null}
             <p className="mt-0.5 text-xs text-muted">
-              Mesa {item.table.number} · {item.quantity} × S/ {item.unitPrice} · Total S/{' '}
-              {item.lineTotal}
+              Mesa {item.table.number} · {formatQty(totalQuantity)} × S/ {item.unitPrice} · Total S/{' '}
+              {totalLineTotal}
             </p>
           </div>
           <Field label="Motivo" htmlFor="order-reason" error={reasonError ?? undefined}>

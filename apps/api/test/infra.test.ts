@@ -22,6 +22,7 @@ import { RedisService } from '../src/common/redis/redis.service';
 import { ApisperuIdentityLookup } from '../src/fiados/apisperu-identity-lookup';
 import { DocumentLookupCache } from '../src/fiados/document-lookup-cache';
 import type { PrismaService } from '../src/prisma/prisma.service';
+import { groupOrderItemsForConsumption, type GroupableOrderItem } from '@vintia/shared';
 
 const prisma = new PrismaClient();
 
@@ -487,6 +488,67 @@ test('facturacion: proveedor Apisperu y mapeo de comprobante', async () => {
   });
   assert.equal((factura.client as Record<string, unknown>).tipoDoc, '6');
   assert.equal((factura.company as Record<string, unknown>).nombreComercial, 'Licoreria Demo');
+});
+
+test('consumo: agrupa el mismo producto, presentacion, opciones, canal y nota', () => {
+  const make = (patch: Partial<GroupableOrderItem>): GroupableOrderItem => ({
+    product: { id: 1, name: 'Pilsen 355ml' },
+    presentationId: null,
+    presentationName: null,
+    saleChannel: 'LOCAL',
+    selectedOptions: [],
+    notes: null,
+    status: 'ENTREGADO',
+    quantity: 1,
+    unitPrice: '10.00',
+    lineTotal: '10.00',
+    discountAmount: '0.00',
+    accountDiscountAmount: '0.00',
+    ...patch,
+  });
+  const grouped = groupOrderItemsForConsumption([
+    make({}),
+    make({ quantity: 2, lineTotal: '20.00', status: 'PENDIENTE', discountAmount: '2.00' }),
+    make({ quantity: 5, lineTotal: '50.00', status: 'ANULADO' }),
+    make({ unitPrice: '11.00', lineTotal: '11.00' }),
+    make({ notes: 'sin hielo' }),
+    make({ notes: 'sin hielo', quantity: 1, lineTotal: '10.00', status: 'ACEPTADO' }),
+    make({
+      presentationId: 7,
+      presentationName: 'Botella',
+      unitPrice: '45.00',
+      lineTotal: '45.00',
+    }),
+    make({
+      selectedOptions: [
+        { optionId: 9, groupName: 'Extras', optionName: 'Hielo', priceDelta: '2.00' },
+      ],
+      unitPrice: '12.00',
+      lineTotal: '12.00',
+    }),
+  ]);
+  assert.equal(grouped.length, 4);
+  assert.deepEqual(
+    {
+      label: grouped[0]?.label,
+      quantity: grouped[0]?.quantity,
+      unitPrice: grouped[0]?.unitPrice,
+      lineTotal: grouped[0]?.lineTotal,
+      discountTotal: grouped[0]?.discountTotal,
+    },
+    {
+      label: 'Pilsen 355ml',
+      quantity: 4,
+      unitPrice: null,
+      lineTotal: '41.00',
+      discountTotal: '2.00',
+    },
+  );
+  assert.equal(grouped[1]?.notes, 'sin hielo');
+  assert.equal(grouped[1]?.quantity, 2);
+  assert.equal(grouped[1]?.lineTotal, '20.00');
+  assert.equal(grouped[2]?.label, 'Pilsen 355ml (Botella)');
+  assert.equal(grouped[3]?.optionsLabel, 'Hielo (+S/ 2.00)');
 });
 
 test('imagenes: sharp recorta GIF animado conservando los fotogramas', async () => {
