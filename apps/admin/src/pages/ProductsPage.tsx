@@ -1070,7 +1070,7 @@ export function ProductsPage(): React.JSX.Element {
                     ))}
                   </Select>
                 </div>
-                <div className="w-32">
+                <div className="w-full sm:w-32">
                   <Select
                     aria-label="Filtrar por estado"
                     className="h-10"
@@ -1140,7 +1140,10 @@ export function ProductsPage(): React.JSX.Element {
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
-                    <h2 className="truncate font-medium text-ink" title={product.name}>
+                    <h2
+                      className="line-clamp-2 min-w-0 font-medium leading-snug text-ink"
+                      title={product.name}
+                    >
                       {product.name}
                     </h2>
                     <Badge tone={product.isActive ? 'success' : 'neutral'}>

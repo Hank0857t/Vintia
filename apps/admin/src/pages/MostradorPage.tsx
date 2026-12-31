@@ -714,7 +714,7 @@ export function MostradorPage(): React.JSX.Element {
   };
 
   return (
-    <div>
+    <div className={lines.length > 0 ? 'pb-24 xl:pb-0' : undefined}>
       <PageHeader
         title="Mostrador"
         subtitle="Ventas para llevar con cobro inmediato."
@@ -867,7 +867,7 @@ export function MostradorPage(): React.JSX.Element {
           ) : null}
         </div>
 
-        <aside className="space-y-4">
+        <aside id="mostrador-cart" className="scroll-mt-20 space-y-4">
           <Card className="p-4" data-tour="mostrador-cart">
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-ink">
@@ -1076,6 +1076,33 @@ export function MostradorPage(): React.JSX.Element {
           </Card>
         </aside>
       </div>
+
+      {lines.length > 0 ? (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur xl:hidden">
+          <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] text-muted">
+                {formatQty(itemCount)} ítem{Math.abs(itemCount - 1) < 0.0001 ? '' : 's'}
+              </p>
+              <p className="font-mono text-lg font-semibold leading-tight text-ink">
+                S/ {total.toFixed(2)}
+              </p>
+            </div>
+            <Button
+              type="button"
+              className="shrink-0"
+              onClick={() => {
+                document
+                  .getElementById('mostrador-cart')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+            >
+              <ShoppingBag className="h-4 w-4" aria-hidden="true" />
+              Ver venta
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       <Dialog
         open={payOpen}

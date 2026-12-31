@@ -49,21 +49,26 @@ export function CollapsibleSection({
 /** Menú desplegable compacto para acciones secundarias. */
 export function MoreMenu({
   label = 'Más acciones',
+  align = 'right',
   children,
   className,
 }: {
   label?: string;
+  align?: 'left' | 'right';
   children: ReactNode;
   className?: string;
 }): React.JSX.Element {
   return (
     <details className={cn('relative inline-block', className)}>
-      <summary className="inline-flex min-h-10 cursor-pointer list-none items-center gap-1 rounded-[10px] border border-line bg-panel/70 px-3 text-xs font-medium text-ink transition-colors hover:bg-panel sm:h-8 sm:min-h-0 sm:px-2.5 [&::-webkit-details-marker]:hidden">
+      <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-[10px] border border-line bg-panel/70 px-3 text-xs font-medium text-ink transition-colors hover:bg-panel sm:h-8 sm:min-h-0 sm:px-2.5 [&::-webkit-details-marker]:hidden">
         {label}
         <ChevronDown className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
       </summary>
       <div
-        className="absolute right-0 z-40 mt-1 min-w-[12rem] rounded-xl border border-line bg-surface p-1 shadow-xl"
+        className={cn(
+          'absolute z-40 mt-1 min-w-[12rem] max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-surface p-1 shadow-xl',
+          align === 'left' ? 'left-0' : 'right-0',
+        )}
         onClick={(event) => {
           const details = event.currentTarget.parentElement;
           if (details instanceof HTMLDetailsElement) details.open = false;

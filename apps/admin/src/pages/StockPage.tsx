@@ -190,7 +190,11 @@ export function StockPage(): React.JSX.Element {
             </p>
           ) : null}
           <div className="mt-4">
-            <Button loading={adjustMutation.isPending} onClick={() => adjustMutation.mutate()}>
+            <Button
+              className="w-full sm:w-auto"
+              loading={adjustMutation.isPending}
+              onClick={() => adjustMutation.mutate()}
+            >
               Registrar ajuste
             </Button>
           </div>

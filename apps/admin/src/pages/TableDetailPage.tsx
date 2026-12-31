@@ -1697,7 +1697,6 @@ export function TableDetailPage(): React.JSX.Element {
               {sessionRemaining <= 0 && canClose ? (
                 <Button
                   variant="secondary"
-                  size="sm"
                   onClick={() => {
                     setCloseReason('');
                     setCloseOpen(true);
@@ -1708,7 +1707,7 @@ export function TableDetailPage(): React.JSX.Element {
                 </Button>
               ) : null}
             </div>
-            <div className="mt-3 grid grid-cols-2 gap-2">
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
               {canRegisterOrder ? (
                 <Button type="button" onClick={focusOrderForm}>
                   <Plus className="h-4 w-4" aria-hidden="true" />
@@ -1729,16 +1728,14 @@ export function TableDetailPage(): React.JSX.Element {
             <div className="mt-2 grid grid-cols-2 gap-2">
               <Button
                 type="button"
-                variant="ghost"
-                size="sm"
+                variant="secondary"
                 onClick={() => scrollToSection('cuentas-sesion')}
               >
                 Ver cuenta
               </Button>
               <Button
                 type="button"
-                variant="ghost"
-                size="sm"
+                variant="secondary"
                 onClick={() => scrollToSection('pedidos-sesion')}
               >
                 Ver pedidos
@@ -1782,7 +1779,7 @@ export function TableDetailPage(): React.JSX.Element {
           </div>
 
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
-            <div className="order-2 space-y-5 xl:order-1">
+            <div className="order-2 min-w-0 space-y-5 xl:order-1">
               {canRegisterOrder ? (
                 <Card id="registrar-pedido" className="scroll-mt-20 overflow-hidden p-0">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-3.5 py-3.5 sm:px-5 sm:py-4">
@@ -2169,7 +2166,7 @@ export function TableDetailPage(): React.JSX.Element {
               </section>
             </div>
 
-            <aside id="cuentas-sesion" className="order-1 scroll-mt-20 space-y-3 xl:order-2">
+            <aside id="cuentas-sesion" className="order-1 min-w-0 scroll-mt-20 space-y-3 xl:order-2">
               <h2 className="text-base font-semibold text-ink">Cuentas</h2>
               {checks.length === 0 ? (
                 <EmptyState title="La sesión no tiene cuentas" />
@@ -2291,7 +2288,7 @@ export function TableDetailPage(): React.JSX.Element {
                                 onClick={() => printConsumptionTicket(check)}
                                 aria-label={`Imprimir consumo de ${checkLabel(check)}`}
                                 title="Imprimir consumo"
-                                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-panel"
+                                className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-accent transition-colors hover:bg-panel"
                               >
                                 <Printer className="h-3.5 w-3.5" aria-hidden="true" />
                                 Imprimir
@@ -2387,7 +2384,7 @@ export function TableDetailPage(): React.JSX.Element {
                             </Button>
                           ) : null}
                           {canFiarReparto || canDiscount || canSplit || canMoveItems || check.status === 'PAGADA' ? (
-                            <MoreMenu label="Más acciones">
+                            <MoreMenu label="Más acciones" align="left">
                               {canFiarReparto ? (
                                 <MenuItem onClick={() => setSplitFiadoCheck(check)}>
                                   <Users className="h-3.5 w-3.5" aria-hidden="true" />
