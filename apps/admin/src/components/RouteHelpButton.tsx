@@ -28,11 +28,12 @@ export function RouteHelpButton({
         if (guide) requestGuide(guide.id);
         else setHelpOpen(true);
       }}
+      aria-label={label}
       title={guide ? `Ver el recorrido paso a paso de ${name}` : `Abrir ayuda de ${name}`}
-      className="flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-2.5 text-xs font-medium text-muted transition-colors hover:border-accent/40 hover:bg-panel hover:text-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+      className="flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-line bg-surface px-0 text-xs font-medium text-muted transition-colors hover:border-accent/40 hover:bg-panel hover:text-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 sm:h-8 sm:w-auto sm:px-2.5"
     >
-      <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
-      {label}
+      <HelpCircle className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+      <span className="hidden sm:inline">{label}</span>
     </button>
   );
 }

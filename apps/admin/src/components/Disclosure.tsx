@@ -58,7 +58,7 @@ export function MoreMenu({
 }): React.JSX.Element {
   return (
     <details className={cn('relative inline-block', className)}>
-      <summary className="inline-flex h-8 cursor-pointer list-none items-center gap-1 rounded-[10px] border border-line bg-panel/70 px-2.5 text-xs font-medium text-ink transition-colors hover:bg-panel [&::-webkit-details-marker]:hidden">
+      <summary className="inline-flex min-h-10 cursor-pointer list-none items-center gap-1 rounded-[10px] border border-line bg-panel/70 px-3 text-xs font-medium text-ink transition-colors hover:bg-panel sm:h-8 sm:min-h-0 sm:px-2.5 [&::-webkit-details-marker]:hidden">
         {label}
         <ChevronDown className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
       </summary>

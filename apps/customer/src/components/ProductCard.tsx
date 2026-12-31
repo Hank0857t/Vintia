@@ -29,6 +29,7 @@ export function ProductCard({
   canAdd,
   index,
   highlighted = false,
+  domId,
   onAdd,
   onQuantity,
 }: {
@@ -37,6 +38,8 @@ export function ProductCard({
   canAdd: boolean;
   index: number;
   highlighted?: boolean;
+  /** `null` evita ids duplicados cuando la tarjeta también aparece en Destacados. */
+  domId?: string | null;
   onAdd: (selection: ProductSelection) => void;
   onQuantity: (
     presentationId: number | null,
@@ -84,7 +87,7 @@ export function ProductCard({
 
   return (
     <article
-      id={`menu-product-${product.id}`}
+      id={domId === null ? undefined : (domId ?? `menu-product-${product.id}`)}
       data-guide="menu-product"
       className={`animate-rise hover-lift flex items-stretch gap-3 rounded-[1.45rem] border bg-surface p-3.5 transition-[border-color,box-shadow] duration-300 ${
         highlighted

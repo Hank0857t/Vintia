@@ -31,7 +31,7 @@ import type {
   TableOpenRequestResponse,
 } from '../lib/types';
 import { CartSheet } from './CartSheet';
-import { ProductCard } from './ProductCard';
+import { ProductCard, type ProductSelection } from './ProductCard';
 import { JoinSheet } from './JoinSheet';
 import { RouletteModal } from './RouletteModal';
 import { OrdersTab } from './OrdersTab';
@@ -218,6 +218,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
   const brandName = brand?.name ?? 'Vintia';
   const table = data?.table;
   const items = data?.items ?? [];
+  const featured = data?.destacados ?? [];
   const sessionOpen = data?.sessionOpen ?? false;
   const requestPending = !guestSession && Boolean(data?.openRequest?.status === 'PENDIENTE');
   const requestRejected =
@@ -386,6 +387,22 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
   const scrollToCategory = (category: string): void => {
     setActiveCategory(category);
     sectionRefs.current[category]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const addProductToCart = (product: CartaProduct, selection: ProductSelection): void => {
+    addItem({
+      id: product.id,
+      name: product.name,
+      salePrice: selection.salePrice,
+      presentationId: selection.presentationId,
+      presentationName: selection.presentationName,
+      saleChannel: selection.saleChannel,
+      optionIds: selection.optionIds,
+      options: selection.options,
+      volumeMinQuantity: selection.volumeMinQuantity,
+      volumePercent: selection.volumePercent,
+    });
+    setActiveCategory(product.categoryName);
   };
 
   const openJoin = (mode: 'order' | 'browse' | 'request'): void => {
@@ -620,6 +637,144 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
             </div>
           </div>
 
+                    <div ref={searchBoxRef} className="relative mt-3" data-guide="menu-search">
+                      <Search
+                        className="pointer-events-none absolute left-3.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-muted"
+                        aria-hidden="true"
+                      />
+                      <Input
+                        role="combobox"
+                        aria-label="Buscar o seleccionar un producto"
+                        aria-expanded={showSuggestions}
+                        aria-controls="menu-search-listbox"
+                        aria-autocomplete="list"
+                        aria-activedescendant={
+                          showSuggestions && suggestions[safeSearchIndex]
+                            ? `menu-suggestion-${suggestions[safeSearchIndex].id}`
+                            : undefined
+                        }
+                        placeholder="Buscar o elegir un producto…"
+                        value={search}
+                        className="h-11 pl-10 pr-10"
+                        onFocus={() => setSearchOpen(true)}
+                        onChange={(event) => {
+                          setSearch(event.target.value);
+                          setSearchOpen(true);
+                          setSearchActiveIndex(0);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'ArrowDown') {
+                            event.preventDefault();
+                            setSearchOpen(true);
+                            setSearchActiveIndex((current) =>
+                              Math.min(suggestions.length - 1, current + 1),
+                            );
+                          } else if (event.key === 'ArrowUp') {
+                            event.preventDefault();
+                            setSearchActiveIndex((current) => Math.max(0, current - 1));
+                          } else if (event.key === 'Enter') {
+                            if (showSuggestions && suggestions[safeSearchIndex]) {
+                              event.preventDefault();
+                              selectProduct(suggestions[safeSearchIndex]);
+                            }
+                          } else if (event.key === 'Escape') {
+                            setSearchOpen(false);
+                          }
+                        }}
+                      />
+                      {search.length > 0 ? (
+                        <button
+                          type="button"
+                          aria-label="Limpiar búsqueda"
+                          onClick={() => {
+                            setSearch('');
+                            setSearchOpen(false);
+                            setSearchActiveIndex(0);
+                          }}
+                          className="press absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:bg-panel hover:text-ink"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      ) : null}
+
+                      {showSuggestions ? (
+                        <div className="animate-fade absolute inset-x-0 top-[calc(100%+0.4rem)] z-40 overflow-hidden rounded-2xl border border-line bg-surface shadow-xl">
+                          {suggestions.length === 0 ? (
+                            <p className="px-3.5 py-4 text-center text-sm text-muted">
+                              No encontramos un producto con ese nombre.
+                            </p>
+                          ) : (
+                            <ul
+                              id="menu-search-listbox"
+                              role="listbox"
+                              aria-label="Productos encontrados"
+                              className="scrollbar-none max-h-72 overflow-y-auto p-1.5"
+                            >
+                              {suggestions.map((product, index) => {
+                                const active = index === safeSearchIndex;
+                                const stock = Number(product.availableStock);
+                                return (
+                                  <li
+                                    key={product.id}
+                                    id={`menu-suggestion-${product.id}`}
+                                    role="option"
+                                    aria-selected={active}
+                                  >
+                                    <button
+                                      type="button"
+                                      onMouseDown={(event) => event.preventDefault()}
+                                      onMouseEnter={() => setSearchActiveIndex(index)}
+                                      onClick={() => selectProduct(product)}
+                                      className={`press flex min-h-[3.25rem] w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                                        active ? 'bg-[var(--brand)]/10' : 'hover:bg-panel'
+                                      }`}
+                                    >
+                                      <span
+                                        className="brand-tile relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-line font-display text-base text-ink/65"
+                                        aria-hidden="true"
+                                      >
+                                        {(product.name.trim().slice(0, 1) || '?').toUpperCase()}
+                                        {product.imageUrl ? (
+                                          <img
+                                            src={product.imageUrl}
+                                            alt=""
+                                            loading="lazy"
+                                            onError={(event) => {
+                                              event.currentTarget.style.display = 'none';
+                                            }}
+                                            className="absolute inset-0 h-full w-full object-cover"
+                                          />
+                                        ) : null}
+                                      </span>
+                                      <span className="min-w-0 flex-1">
+                                        <span className="block truncate text-sm font-medium text-ink">
+                                          {product.name}
+                                        </span>
+                                        <span className="block truncate text-[11px] text-muted">
+                                          {product.categoryName}
+                                          {product.brandName ? ` · ${product.brandName}` : ''}
+                                          {stock <= 0 ? ' · Agotado' : ''}
+                                        </span>
+                                      </span>
+                                      <span className="shrink-0 font-mono text-sm font-semibold text-ink">
+                                        {centsToMoney(toCents(product.salePrice))}
+                                      </span>
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                          {search.trim().length > 0 && matches.length > suggestions.length ? (
+                            <p className="border-t border-line px-3.5 py-2 text-[11px] text-muted">
+                              Mostrando {suggestions.length} de {matches.length} · escribe para
+                              afinar la búsqueda.
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+
           {categories.length > 1 ? (
             <div
               role="tablist"
@@ -743,143 +898,44 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                       </Card>
                     ) : null}
 
-                    <div ref={searchBoxRef} className="relative mb-4" data-guide="menu-search">
-                      <Search
-                        className="pointer-events-none absolute left-3.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-muted"
-                        aria-hidden="true"
-                      />
-                      <Input
-                        role="combobox"
-                        aria-label="Buscar o seleccionar un producto"
-                        aria-expanded={showSuggestions}
-                        aria-controls="menu-search-listbox"
-                        aria-autocomplete="list"
-                        aria-activedescendant={
-                          showSuggestions && suggestions[safeSearchIndex]
-                            ? `menu-suggestion-${suggestions[safeSearchIndex].id}`
-                            : undefined
-                        }
-                        placeholder="Buscar o elegir un producto…"
-                        value={search}
-                        className="h-12 pl-10 pr-11"
-                        onFocus={() => setSearchOpen(true)}
-                        onChange={(event) => {
-                          setSearch(event.target.value);
-                          setSearchOpen(true);
-                          setSearchActiveIndex(0);
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'ArrowDown') {
-                            event.preventDefault();
-                            setSearchOpen(true);
-                            setSearchActiveIndex((current) =>
-                              Math.min(suggestions.length - 1, current + 1),
-                            );
-                          } else if (event.key === 'ArrowUp') {
-                            event.preventDefault();
-                            setSearchActiveIndex((current) => Math.max(0, current - 1));
-                          } else if (event.key === 'Enter') {
-                            if (showSuggestions && suggestions[safeSearchIndex]) {
-                              event.preventDefault();
-                              selectProduct(suggestions[safeSearchIndex]);
-                            }
-                          } else if (event.key === 'Escape') {
-                            setSearchOpen(false);
-                          }
-                        }}
-                      />
-                      {search.length > 0 ? (
-                        <button
-                          type="button"
-                          aria-label="Limpiar búsqueda"
-                          onClick={() => {
-                            setSearch('');
-                            setSearchOpen(false);
-                            setSearchActiveIndex(0);
-                          }}
-                          className="press absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-muted hover:bg-panel hover:text-ink"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      ) : null}
-
-                      {showSuggestions ? (
-                        <div className="animate-fade absolute inset-x-0 top-[calc(100%+0.4rem)] z-40 overflow-hidden rounded-2xl border border-line bg-surface shadow-xl">
-                          {suggestions.length === 0 ? (
-                            <p className="px-3.5 py-4 text-center text-sm text-muted">
-                              No encontramos un producto con ese nombre.
-                            </p>
-                          ) : (
-                            <ul
-                              id="menu-search-listbox"
-                              role="listbox"
-                              aria-label="Productos encontrados"
-                              className="scrollbar-none max-h-72 overflow-y-auto p-1.5"
-                            >
-                              {suggestions.map((product, index) => {
-                                const active = index === safeSearchIndex;
-                                const stock = Number(product.availableStock);
-                                return (
-                                  <li
-                                    key={product.id}
-                                    id={`menu-suggestion-${product.id}`}
-                                    role="option"
-                                    aria-selected={active}
-                                  >
-                                    <button
-                                      type="button"
-                                      onMouseDown={(event) => event.preventDefault()}
-                                      onMouseEnter={() => setSearchActiveIndex(index)}
-                                      onClick={() => selectProduct(product)}
-                                      className={`press flex min-h-[3.25rem] w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
-                                        active ? 'bg-[var(--brand)]/10' : 'hover:bg-panel'
-                                      }`}
-                                    >
-                                      <span
-                                        className="brand-tile relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-line font-display text-base text-ink/65"
-                                        aria-hidden="true"
-                                      >
-                                        {(product.name.trim().slice(0, 1) || '?').toUpperCase()}
-                                        {product.imageUrl ? (
-                                          <img
-                                            src={product.imageUrl}
-                                            alt=""
-                                            loading="lazy"
-                                            onError={(event) => {
-                                              event.currentTarget.style.display = 'none';
-                                            }}
-                                            className="absolute inset-0 h-full w-full object-cover"
-                                          />
-                                        ) : null}
-                                      </span>
-                                      <span className="min-w-0 flex-1">
-                                        <span className="block truncate text-sm font-medium text-ink">
-                                          {product.name}
-                                        </span>
-                                        <span className="block truncate text-[11px] text-muted">
-                                          {product.categoryName}
-                                          {product.brandName ? ` · ${product.brandName}` : ''}
-                                          {stock <= 0 ? ' · Agotado' : ''}
-                                        </span>
-                                      </span>
-                                      <span className="shrink-0 font-mono text-sm font-semibold text-ink">
-                                        {centsToMoney(toCents(product.salePrice))}
-                                      </span>
-                                    </button>
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          )}
-                          {search.trim().length > 0 && matches.length > suggestions.length ? (
-                            <p className="border-t border-line px-3.5 py-2 text-[11px] text-muted">
-                              Mostrando {suggestions.length} de {matches.length} · escribe para
-                              afinar la búsqueda.
-                            </p>
-                          ) : null}
+                    {!activeCriteria && featured.length > 0 ? (
+                      <section aria-label="Productos destacados" className="mb-5">
+                        <div className="mb-2.5">
+                          <p className="font-promo text-[13px] font-normal uppercase tracking-[0.08em] text-[var(--brand)]">
+                            Sugerencias
+                          </p>
+                          <h2 className="font-promo text-[1.7rem] font-normal leading-none tracking-[0.04em] text-ink">
+                            Los más pedidos
+                          </h2>
                         </div>
-                      ) : null}
-                    </div>
+                        <div className="scrollbar-none -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-1">
+                          {featured.map((product, index) => (
+                            <div
+                              key={product.id}
+                              className="w-[19rem] max-w-[86vw] shrink-0 snap-start"
+                            >
+                              <ProductCard
+                                product={product}
+                                cart={cart}
+                                canAdd={canAdd}
+                                index={index}
+                                domId={null}
+                                onAdd={(selection) => addProductToCart(product, selection)}
+                                onQuantity={(presentationId, saleChannel, next, optionIds) =>
+                                  setQuantity(
+                                    product.id,
+                                    presentationId,
+                                    saleChannel,
+                                    next,
+                                    optionIds,
+                                  )
+                                }
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    ) : null}
 
                     <div data-guide="menu-filters" className="mb-4 space-y-2">
                       <div className="relative -mx-1">
@@ -1038,7 +1094,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                             ref={(node) => {
                               sectionRefs.current[category] = node;
                             }}
-                            className="scroll-mt-[7.5rem]"
+                            className="scroll-mt-[11.5rem]"
                           >
                             <h2 className="font-promo mb-2.5 text-[1.7rem] font-normal leading-none tracking-[0.04em] text-ink">
                               {category}
@@ -1052,21 +1108,7 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                                   canAdd={canAdd}
                                   index={index}
                                   highlighted={selectedProductId === product.id}
-                                  onAdd={(selection) => {
-                                    addItem({
-                                      id: product.id,
-                                      name: product.name,
-                                      salePrice: selection.salePrice,
-                                      presentationId: selection.presentationId,
-                                      presentationName: selection.presentationName,
-                                      saleChannel: selection.saleChannel,
-                                      optionIds: selection.optionIds,
-                                      options: selection.options,
-                                      volumeMinQuantity: selection.volumeMinQuantity,
-                                      volumePercent: selection.volumePercent,
-                                    });
-                                    setActiveCategory(category);
-                                  }}
+                                  onAdd={(selection) => addProductToCart(product, selection)}
                                   onQuantity={(presentationId, saleChannel, next, optionIds) =>
                                     setQuantity(
                                       product.id,

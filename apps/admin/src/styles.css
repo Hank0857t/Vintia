@@ -274,6 +274,15 @@ select {
     font-size: 0.8125rem;
     line-height: 1.375;
   }
+
+  /* En móvil cada pantalla ya tiene su botón de guía en la cabecera; el FAB global tapa contenido. */
+  .guide-fab {
+    display: none;
+  }
+
+  .app-main {
+    padding-bottom: calc(2rem + env(safe-area-inset-bottom));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

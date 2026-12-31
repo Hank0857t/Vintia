@@ -16,6 +16,7 @@ import type {
   PaymentMethod,
   PermissionKey,
   PurchaseStatus,
+  SaleChannel,
   TableStatus,
   TaxAffectation,
   WorkAreaRef,
@@ -581,6 +582,31 @@ export interface CashMovementListResponse {
   total: number;
   page: number;
   pageSize: number;
+}
+
+export interface CashMovementSaleDetailResponse {
+  kind: 'MESA' | 'MOSTRADOR' | 'FIADO';
+  checkId: number;
+  checkLabel: string;
+  tableNumber: string | null;
+  items: Array<{
+    key: string;
+    label: string;
+    optionsLabel: string | null;
+    notes: string | null;
+    saleChannel: SaleChannel;
+    quantity: number;
+    unitPrice: string | null;
+    lineTotal: string;
+    discountTotal: string;
+  }>;
+  total: string;
+  paymentAmount: string;
+}
+
+export interface CashMovementDetailResponse {
+  movement: CashMovementResponse;
+  sale: CashMovementSaleDetailResponse | null;
 }
 
 export interface OpenRequestSummary {

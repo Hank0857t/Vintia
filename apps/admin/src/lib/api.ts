@@ -1,3 +1,4 @@
+import { createRandomId } from '@vintia/shared';
 import { useAuthStore } from './auth-store';
 import type { AuthTokens, MeResponse } from './types';
 
@@ -24,7 +25,7 @@ interface RequestOptions {
 }
 
 export function newIdempotencyKey(): string {
-  return crypto.randomUUID();
+  return createRandomId();
 }
 
 let refreshPromise: Promise<boolean> | null = null;

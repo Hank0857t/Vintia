@@ -115,6 +115,7 @@ export interface PublicCartaResponse {
   sessionOpen: boolean;
   accountMode: 'SHARED' | 'SPLIT' | null;
   items: CartaProduct[];
+  destacados: CartaProduct[];
   orderingEnabled: boolean;
   orderingMessage: string | null;
   requestOpenEnabled: boolean;
@@ -138,6 +139,7 @@ export interface TableOpenRequestResponse {
 
 export interface CartaResponse {
   items: CartaProduct[];
+  destacados: CartaProduct[];
   orderingEnabled: boolean;
   orderingMessage: string | null;
   confirmationRequired: boolean;

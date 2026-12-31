@@ -3,6 +3,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   CalendarClock,
+  Info,
   LockKeyhole,
   RefreshCw,
   TrendingDown,
@@ -22,6 +23,7 @@ import {
   Badge,
   Button,
   Card,
+  Dialog,
   EmptyState,
   ErrorState,
   Field,
@@ -31,12 +33,14 @@ import {
   Select,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
-import { formatDateTime, formatTime } from '../lib/format';
+import { formatDateTime, formatQty, formatTime } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import type {
   CashCurrentResponse,
+  CashMovementDetailResponse,
   CashMovementListResponse,
   CashMovementResponse,
+  CashMovementSaleDetailResponse,
   CashRegisterResponse,
 } from '../lib/types';
 
@@ -50,6 +54,16 @@ const PAYMENT_METHODS: Array<{ key: PaymentMethod; label: string; color: string 
 function amount(value: string | null | undefined): number {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function paymentMethodLabel(method: PaymentMethod): string {
+  return PAYMENT_METHODS.find((item) => item.key === method)?.label ?? method;
+}
+
+function saleDetailTitle(sale: CashMovementSaleDetailResponse): string {
+  if (sale.kind === 'MOSTRADOR') return `Venta de mostrador #${sale.checkId}`;
+  if (sale.kind === 'FIADO') return `Abono de deuda · ${sale.checkLabel}`;
+  return `Mesa ${sale.tableNumber ?? '—'} · ${sale.checkLabel}`;
 }
 
 export function CashPage(): React.JSX.Element {
@@ -75,6 +89,7 @@ export function CashPage(): React.JSX.Element {
   const [historyPage, setHistoryPage] = useState(1);
   const [historyPageSize, setHistoryPageSize] = useState(10);
   const [movementsTab, setMovementsTab] = useState<'abierta' | 'historial'>('abierta');
+  const [detailMovement, setDetailMovement] = useState<CashMovementResponse | null>(null);
 
   const currentQuery = useQuery({
     queryKey: ['cash', 'current'],
@@ -107,6 +122,15 @@ export function CashPage(): React.JSX.Element {
     queryFn: () =>
       api<CashMovementListResponse>(`/caja/movimientos?${historyParams.toString()}`),
     enabled: canView && !invalidHistoryRange,
+  });
+  const detailMovementId = detailMovement?.id ?? null;
+  const detailQuery = useQuery({
+    queryKey: ['cash', 'movement-detail', detailMovementId],
+    queryFn: () => {
+      if (detailMovementId === null) throw new Error('Movimiento no seleccionado.');
+      return api<CashMovementDetailResponse>(`/caja/movimientos/${detailMovementId}/detalle`);
+    },
+    enabled: canView && detailMovementId !== null,
   });
   const historyHasFilters = Boolean(historyFrom || historyTo || historyType || historyRegister);
   const historyTotal = historyQuery.data?.total ?? 0;
@@ -591,7 +615,7 @@ export function CashPage(): React.JSX.Element {
                 description="Los cobros y movimientos manuales aparecerán aquí."
               />
             ) : (
-              <MovementList movements={current.movements} />
+              <MovementList movements={current.movements} onViewDetail={setDetailMovement} />
             )
           ) : (
             <>
@@ -704,7 +728,11 @@ export function CashPage(): React.JSX.Element {
           ) : null}
           {historyQuery.data && historyQuery.data.items.length > 0 ? (
             <>
-              <MovementList movements={historyQuery.data.items} showRegister />
+              <MovementList
+                movements={historyQuery.data.items}
+                showRegister
+                onViewDetail={setDetailMovement}
+              />
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-3">
                   <p className="text-xs text-muted">
@@ -759,6 +787,125 @@ export function CashPage(): React.JSX.Element {
           )}
         </section>
       ) : null}
+
+      <Dialog
+        open={detailMovement !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailMovement(null);
+        }}
+        title="Detalle de la venta"
+        description={
+          detailMovement
+            ? `${detailMovement.concept} · ${formatDateTime(detailMovement.createdAt)}`
+            : undefined
+        }
+        wide
+        footer={
+          <Button variant="secondary" onClick={() => setDetailMovement(null)}>
+            Cerrar
+          </Button>
+        }
+      >
+        {detailQuery.isLoading ? <LoadingBlock label="Cargando detalle…" /> : null}
+        {detailQuery.isError ? (
+          <ErrorState
+            message={errorMessage(detailQuery.error)}
+            onRetry={() => void detailQuery.refetch()}
+          />
+        ) : null}
+        {detailQuery.data ? (
+          detailQuery.data.sale ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-line bg-canvas/50 p-3.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-ink">
+                    {saleDetailTitle(detailQuery.data.sale)}
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {detailQuery.data.movement.payment ? (
+                      <Badge tone="info">
+                        {paymentMethodLabel(detailQuery.data.movement.payment.method)}
+                      </Badge>
+                    ) : null}
+                    <span className="text-xs text-muted">
+                      {detailQuery.data.sale.items.length} producto
+                      {detailQuery.data.sale.items.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <p className="text-[11px] uppercase tracking-wide text-muted">
+                    Pagado en esta operación
+                  </p>
+                  <p className="font-mono text-xl font-semibold text-[var(--color-success)]">
+                    S/ {detailQuery.data.sale.paymentAmount}
+                  </p>
+                  <p className="text-[11px] text-muted">
+                    Total venta S/ {detailQuery.data.sale.total}
+                  </p>
+                </div>
+              </div>
+
+              {detailQuery.data.sale.items.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-line px-3 py-6 text-center text-sm text-muted">
+                  Esta venta no tiene productos registrados.
+                </p>
+              ) : (
+                <ul className="divide-y divide-line rounded-xl border border-line">
+                  {detailQuery.data.sale.items.map((line) => (
+                    <li
+                      key={line.key}
+                      className="flex items-start justify-between gap-3 px-3.5 py-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-ink">
+                          <span className="font-mono font-semibold text-accent">
+                            {formatQty(line.quantity)}×
+                          </span>{' '}
+                          {line.label}
+                          {line.saleChannel === 'PARA_LLEVAR' ? (
+                            <span className="ml-1.5 rounded bg-panel px-1.5 py-0.5 text-[10px] text-muted">
+                              Para llevar
+                            </span>
+                          ) : null}
+                        </p>
+                        {line.optionsLabel ? (
+                          <p className="mt-0.5 text-xs text-muted">{line.optionsLabel}</p>
+                        ) : null}
+                        {line.notes ? (
+                          <p className="mt-0.5 text-xs text-muted">Nota: {line.notes}</p>
+                        ) : null}
+                        {line.unitPrice ? (
+                          <p className="mt-0.5 text-xs text-muted">
+                            S/ {line.unitPrice} c/u
+                            {line.discountTotal !== '0.00'
+                              ? ` · Descuento -S/ ${line.discountTotal}`
+                              : ''}
+                          </p>
+                        ) : null}
+                      </div>
+                      <p className="shrink-0 font-mono text-sm font-semibold text-ink">
+                        S/ {line.lineTotal}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-canvas/50 px-3.5 py-3 text-sm">
+                <span className="text-muted">Total de la venta</span>
+                <span className="font-mono font-semibold text-ink">
+                  S/ {detailQuery.data.sale.total}
+                </span>
+              </div>
+            </div>
+          ) : (
+            <p className="rounded-xl border border-dashed border-line px-3 py-6 text-center text-sm text-muted">
+              Este movimiento no tiene una venta con productos asociada.
+            </p>
+          )
+        ) : null}
+      </Dialog>
     </div>
   );
 }
@@ -766,9 +913,11 @@ export function CashPage(): React.JSX.Element {
 function MovementList({
   movements,
   showRegister = false,
+  onViewDetail,
 }: {
   movements: CashMovementListResponse['items'];
   showRegister?: boolean;
+  onViewDetail: (movement: CashMovementResponse) => void;
 }): React.JSX.Element {
   return (
     <Card className="overflow-hidden p-0 sm:p-0">
@@ -781,6 +930,7 @@ function MovementList({
               <th className="px-3 py-2 font-semibold">Fecha / usuario</th>
               {showRegister ? <th className="px-3 py-2 font-semibold">Caja</th> : null}
               <th className="px-3 py-2 text-right font-semibold">Monto</th>
+              <th className="px-3 py-2 text-right font-semibold">Detalle</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
@@ -848,6 +998,21 @@ function MovementList({
                     }`}
                   >
                     {isIncome ? '+' : '−'} S/ {movement.amount}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                    {movement.payment ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => onViewDetail(movement)}
+                      >
+                        <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                        Ver información
+                      </Button>
+                    ) : (
+                      <span className="text-[11px] text-muted">—</span>
+                    )}
                   </td>
                 </tr>
               );

@@ -452,8 +452,8 @@ export function UsersPage(): React.JSX.Element {
       ) : null}
 
       {usersQuery.data && total > 0 ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
+        <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
             <p className="text-xs text-muted">
               Mostrando {fromRow}–{toRow} de {total} · página {page} de {totalPages}
             </p>
@@ -461,7 +461,7 @@ export function UsersPage(): React.JSX.Element {
               Mostrar
               <Select
                 aria-label="Usuarios por página"
-                className="h-8 w-20 py-1 text-xs"
+                className="h-10 w-24 py-1 text-xs sm:h-8 sm:w-20"
                 value={pageSize}
                 onChange={(event) => {
                   setPageSize(Number(event.target.value));
@@ -476,7 +476,7 @@ export function UsersPage(): React.JSX.Element {
               </Select>
             </label>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
             <Button
               variant="secondary"
               size="sm"

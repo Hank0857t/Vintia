@@ -1,3 +1,5 @@
+import { createRandomId } from '@vintia/shared';
+
 export interface WakeLockSentinelLike {
   released: boolean;
   release: () => Promise<void>;
@@ -19,7 +21,7 @@ const SOUND_KEY = 'vintia.sound';
 export function getDeviceId(): string {
   const existing = window.localStorage.getItem(DEVICE_KEY);
   if (existing && existing.length >= 8) return existing;
-  const created = crypto.randomUUID();
+  const created = createRandomId();
   window.localStorage.setItem(DEVICE_KEY, created);
   return created;
 }

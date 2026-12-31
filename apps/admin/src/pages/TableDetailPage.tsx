@@ -29,6 +29,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   PERMISSIONS,
+  allocateGroupDiscount,
   groupOrderItemsForConsumption,
   type DocumentType,
   type PaymentMethod,
@@ -145,6 +146,18 @@ interface SessionOrderGroup {
   lineTotal: string;
   discountAmount: string;
   accountDiscountAmount: string;
+}
+
+interface DiscountLineRow {
+  key: string;
+  orderItemIds: number[];
+  targets: Array<{ orderItemId: number; quantity: number; unitPrice: string }>;
+  label: string;
+  quantity: number;
+  unitPrice: string;
+  type: '' | 'PERCENT' | 'FIXED';
+  value: string;
+  discountQuantity: string;
 }
 
 function centsOf(value: string): number {
@@ -318,7 +331,7 @@ function StatCard({
           <p className="text-[10px] font-medium uppercase leading-tight tracking-wide text-muted sm:text-[11px]">
             {label}
           </p>
-          <p className="font-mono mt-1 truncate text-lg font-semibold tracking-tight text-ink sm:text-2xl">
+          <p className="font-mono mt-1 break-words text-base font-semibold leading-tight tracking-tight text-ink sm:text-2xl">
             {value}
           </p>
         </div>
@@ -394,17 +407,7 @@ export function TableDetailPage(): React.JSX.Element {
   const [discountCheckValue, setDiscountCheckValue] = useState('');
   const [discountReason, setDiscountReason] = useState('');
   const [discountError, setDiscountError] = useState<string | null>(null);
-  const [discountLines, setDiscountLines] = useState<
-    Array<{
-      orderItemId: number;
-      label: string;
-      quantity: number;
-      unitPrice: string;
-      type: '' | 'PERCENT' | 'FIXED';
-      value: string;
-      discountQuantity: string;
-    }>
-  >([]);
+  const [discountLines, setDiscountLines] = useState<DiscountLineRow[]>([]);
 
   const [splitCheck, setSplitCheck] = useState<CheckResponse | null>(null);
   const [splitLabel, setSplitLabel] = useState('');
@@ -777,8 +780,17 @@ export function TableDetailPage(): React.JSX.Element {
         }
         checkDiscount = { type: discountCheckType, value };
       }
-      const items = discountLines.map((line) => {
-        if (line.type === '') return { orderItemId: line.orderItemId, discount: null };
+      const items: Array<{
+        orderItemId: number;
+        discount: { type: 'PERCENT' | 'FIXED'; value: number; quantity: number } | null;
+      }> = [];
+      for (const line of discountLines) {
+        if (line.type === '') {
+          for (const target of line.targets) {
+            items.push({ orderItemId: target.orderItemId, discount: null });
+          }
+          continue;
+        }
         const value = Number(line.value);
         const quantity = Number(line.discountQuantity);
         if (!Number.isFinite(value) || value < 0) {
@@ -792,11 +804,22 @@ export function TableDetailPage(): React.JSX.Element {
             `La cantidad con descuento de ${line.label} debe ser mayor a 0 y no superar ${formatQty(line.quantity)}.`,
           );
         }
-        return {
-          orderItemId: line.orderItemId,
-          discount: { type: line.type, value, quantity },
-        };
-      });
+        if (
+          line.type === 'FIXED' &&
+          value > Math.round(Number(line.unitPrice) * quantity * 100) / 100
+        ) {
+          throw new Error(
+            `El descuento fijo de ${line.label} supera el importe de las unidades seleccionadas.`,
+          );
+        }
+        items.push(
+          ...allocateGroupDiscount(line.targets, {
+            type: line.type,
+            value,
+            affectedQuantity: quantity,
+          }),
+        );
+      }
       return api<CheckResponse>(`/cuentas/${discountCheck.id}/descuentos`, {
         method: 'POST',
         body: {
@@ -1130,6 +1153,102 @@ export function TableDetailPage(): React.JSX.Element {
     );
   };
 
+  const repeatOrderItem = async (item: OrderItemResponse): Promise<void> => {
+    let product = products.find((candidate) => candidate.id === item.product.id);
+    if (!product) {
+      try {
+        product = await api<ProductResponse>(`/productos/${item.product.id}`);
+      } catch (error) {
+        toast.error(errorMessage(error));
+        return;
+      }
+    }
+    if (!product.isActive) {
+      toast.error('El producto ya no está disponible.');
+      return;
+    }
+    const presentation =
+      item.presentationId === null
+        ? null
+        : (product.presentations.find((candidate) => candidate.id === item.presentationId) ??
+          null);
+    if (item.presentationId !== null && (!presentation || !presentation.isActive)) {
+      toast.error('La presentación de este producto ya no está disponible.');
+      return;
+    }
+    const optionIds = item.selectedOptions.map((option) => option.optionId);
+    const availableOptionIds = new Set(
+      product.optionGroups.flatMap((group) => group.options.map((option) => option.id)),
+    );
+    if (optionIds.some((optionId) => !availableOptionIds.has(optionId))) {
+      toast.error('Las opciones de este producto cambiaron; agrégalo desde la lista.');
+      return;
+    }
+    const stock = roundQty(
+      Number(product.stock.quantity) / (presentation ? Number(presentation.factor) : 1),
+    );
+    if (stock <= 0) {
+      toast.error('No hay stock suficiente para repetir este producto.');
+      return;
+    }
+    const saleChannel = item.saleChannel;
+    const key = draftKey(product.id, item.presentationId, saleChannel, optionIds);
+    const existing = draftItems.find(
+      (draft) =>
+        draftKey(draft.productId, draft.presentationId, draft.saleChannel, draft.optionIds) ===
+        key,
+    );
+    if (existing && existing.quantity >= stock) {
+      toast.error('Ya alcanzaste el stock disponible en el pedido actual.');
+      return;
+    }
+    const delta = item.selectedOptions.reduce(
+      (sum, option) => sum + Number(option.priceDelta),
+      0,
+    );
+    const localPrice = (
+      Number(presentation ? presentation.salePrice : product.salePrice) + delta
+    ).toFixed(2);
+    const takeawayPrice = (
+      Number(presentation ? presentation.takeawayPrice : product.takeawayPrice) + delta
+    ).toFixed(2);
+    const salePrice = saleChannel === 'PARA_LLEVAR' ? takeawayPrice : localPrice;
+    const name = presentation ? `${product.name} (${presentation.name})` : product.name;
+    setDraftItems((current) => {
+      const currentExisting = current.find(
+        (draft) =>
+          draftKey(draft.productId, draft.presentationId, draft.saleChannel, draft.optionIds) ===
+          key,
+      );
+      if (currentExisting) {
+        return current.map((draft) =>
+          draft === currentExisting
+            ? { ...draft, quantity: Math.min(stock, roundQty(draft.quantity + 1)) }
+            : draft,
+        );
+      }
+      return [
+        ...current,
+        {
+          productId: product.id,
+          presentationId: item.presentationId,
+          name,
+          salePrice,
+          localPrice,
+          takeawayPrice,
+          saleChannel,
+          stock,
+          quantity: 1,
+          notes: item.notes ?? '',
+          optionIds,
+          options: item.selectedOptions.map((option) => ({ ...option })),
+        },
+      ];
+    });
+    setOrderError(null);
+    toast.success('Agregado al pedido actual');
+  };
+
   const setDraftNotes = (key: string, notes: string): void => {
     setDraftItems((current) =>
       current.map((item) =>
@@ -1218,22 +1337,103 @@ export function TableDetailPage(): React.JSX.Element {
     const active = orderItems.filter(
       (item) => item.checkId === check.id && item.status !== 'ANULADO',
     );
+    const groups = new Map<string, OrderItemResponse[]>();
+    for (const item of active) {
+      const notes = item.notes?.trim() ?? '';
+      const optionIds = item.selectedOptions
+        .map((option) => option.optionId)
+        .sort((a, b) => a - b);
+      const key = [
+        item.product.id,
+        item.presentationId ?? 0,
+        item.saleChannel,
+        optionIds.join(','),
+        notes,
+        item.unitPrice,
+        item.discountType ?? '',
+      ].join('|');
+      const group = groups.get(key);
+      if (group) group.push(item);
+      else groups.set(key, [item]);
+    }
     setDiscountCheck(check);
     setDiscountCheckType(check.discountType ?? '');
     setDiscountCheckValue(check.discountValue ?? '');
     setDiscountReason(check.discountReason ?? '');
     setDiscountError(null);
     setDiscountLines(
-      active.map((item) => ({
-        orderItemId: item.id,
-        label: `${item.product.name}${item.presentationName ? ` (${item.presentationName})` : ''}`,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-        type: item.discountType ?? '',
-        value: item.discountValue ?? '',
-        discountQuantity: String(item.discountQuantity ?? item.quantity),
-      })),
+      Array.from(groups.entries()).map(([key, group]) => {
+        const first = group[0]!;
+        const quantity = roundQty(group.reduce((sum, item) => sum + item.quantity, 0));
+        const optionsLabel = first.selectedOptions
+          .map((option) =>
+            Number(option.priceDelta) > 0
+              ? `${option.optionName} (+S/ ${option.priceDelta})`
+              : option.optionName,
+          )
+          .join(' · ');
+        const notes = first.notes?.trim();
+        const label = [
+          `${first.product.name}${first.presentationName ? ` (${first.presentationName})` : ''}`,
+          optionsLabel,
+          notes ? `Nota: ${notes}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const discounted = group.filter((item) => item.discountType !== null);
+        const type = discounted[0]?.discountType ?? '';
+        const discountQuantity = roundQty(
+          discounted.reduce(
+            (sum, item) => sum + (Number(item.discountQuantity ?? item.quantity) || 0),
+            0,
+          ),
+        );
+        const value =
+          type === 'FIXED'
+            ? discounted
+                .reduce((sum, item) => sum + (Number(item.discountValue) || 0), 0)
+                .toFixed(2)
+            : (discounted[0]?.discountValue ?? '');
+        return {
+          key,
+          orderItemIds: group.map((item) => item.id),
+          targets: group.map((item) => ({
+            orderItemId: item.id,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+          })),
+          label,
+          quantity,
+          unitPrice: first.unitPrice,
+          type,
+          value,
+          discountQuantity: formatQty(
+            discounted.length > 0 ? discountQuantity : quantity,
+          ),
+        };
+      }),
     );
+  };
+
+  const startPay = (check: CheckResponse): void => {
+    setPayCheck(check);
+    setPayMethod('EFECTIVO');
+    setPayAmount(check.remaining);
+    setPayReference('');
+    setPayCashReceived('');
+    setPayError(null);
+    setBillingSelection(defaultBillingSelection('TICKET'));
+  };
+
+  const scrollToSection = (elementId: string): void => {
+    document.getElementById(elementId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const focusOrderForm = (): void => {
+    scrollToSection('registrar-pedido');
+    window.setTimeout(() => {
+      document.getElementById('order-product-search')?.focus({ preventScroll: true });
+    }, 320);
   };
 
   const renderOrderCard = (group: SessionOrderGroup): React.JSX.Element => {
@@ -1308,6 +1508,18 @@ export function TableDetailPage(): React.JSX.Element {
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap gap-1.5 sm:justify-end">
+            {canRegisterOrder ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                aria-label={`Agregar una unidad más de ${item.product.name} al pedido actual`}
+                title="Agregar 1 más al pedido actual"
+                onClick={() => void repeatOrderItem(item)}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            ) : null}
             <OrderActions items={group.items} />
           </div>
         </div>
@@ -1468,7 +1680,73 @@ export function TableDetailPage(): React.JSX.Element {
 
       {session ? (
         <>
-          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4">
+          <Card className="border-accent/30 bg-surface p-3.5 xl:hidden">
+            <div className="flex items-end justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium uppercase tracking-wide text-muted">
+                  Pendiente
+                </p>
+                <p className="font-mono text-2xl font-semibold leading-tight text-amber-300">
+                  S/ {sessionRemaining.toFixed(2)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-muted">
+                  Total S/ {sessionTotal.toFixed(2)} · {checks.length} cuenta
+                  {checks.length === 1 ? '' : 's'}
+                </p>
+              </div>
+              {sessionRemaining <= 0 && canClose ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setCloseReason('');
+                    setCloseOpen(true);
+                  }}
+                >
+                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  Cerrar mesa
+                </Button>
+              ) : null}
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              {canRegisterOrder ? (
+                <Button type="button" onClick={focusOrderForm}>
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Agregar producto
+                </Button>
+              ) : null}
+              {blockingChecks[0] && can(PERMISSIONS.mesas.cuentas.cobrar) ? (
+                <Button
+                  type="button"
+                  variant={canRegisterOrder ? 'secondary' : 'primary'}
+                  onClick={() => startPay(blockingChecks[0]!)}
+                >
+                  <Banknote className="h-4 w-4" aria-hidden="true" />
+                  Cobrar S/ {blockingChecks[0].remaining}
+                </Button>
+              ) : null}
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => scrollToSection('cuentas-sesion')}
+              >
+                Ver cuenta
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => scrollToSection('pedidos-sesion')}
+              >
+                Ver pedidos
+              </Button>
+            </div>
+          </Card>
+
+          <div className="hidden gap-2.5 sm:grid sm:grid-cols-2 sm:gap-3 xl:grid-cols-4">
             <StatCard
               icon={<Wallet className="h-4 w-4" aria-hidden="true" />}
               label="Total"
@@ -1506,8 +1784,8 @@ export function TableDetailPage(): React.JSX.Element {
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
             <div className="order-2 space-y-5 xl:order-1">
               {canRegisterOrder ? (
-                <Card className="overflow-hidden p-0">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-4">
+                <Card id="registrar-pedido" className="scroll-mt-20 overflow-hidden p-0">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-3.5 py-3.5 sm:px-5 sm:py-4">
                     <div className="flex items-center gap-2.5">
                       <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent/10 text-accent">
                         <ShoppingCart className="h-4 w-4" aria-hidden="true" />
@@ -1533,7 +1811,7 @@ export function TableDetailPage(): React.JSX.Element {
                     </div>
                   </div>
 
-                  <div className="grid gap-4 px-5 py-4 lg:grid-cols-[minmax(0,1fr)_270px]">
+                  <div className="grid gap-4 px-3.5 py-4 sm:px-5 lg:grid-cols-[minmax(0,1fr)_270px]">
                     <div className="space-y-3">
                       <div className="relative">
                         <Search
@@ -1541,6 +1819,7 @@ export function TableDetailPage(): React.JSX.Element {
                           aria-hidden="true"
                         />
                         <Input
+                          id="order-product-search"
                           aria-label="Buscar producto por nombre, marca o categoría"
                           placeholder="Buscar producto…"
                           value={productSearch}
@@ -1556,7 +1835,7 @@ export function TableDetailPage(): React.JSX.Element {
                           aria-pressed={categoryFilter === 'ALL'}
                           onClick={() => setCategoryFilter('ALL')}
                           className={cn(
-                            'rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                            'min-h-9 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors',
                             categoryFilter === 'ALL'
                               ? 'border-accent/60 bg-accent/15 text-accent'
                               : 'border-line bg-canvas/40 text-muted hover:border-slate-600 hover:text-ink',
@@ -1573,7 +1852,7 @@ export function TableDetailPage(): React.JSX.Element {
                               aria-pressed={active}
                               onClick={() => setCategoryFilter(category)}
                               className={cn(
-                                'rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors',
+                                'min-h-9 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors',
                                 active
                                   ? 'border-accent/60 bg-accent/15 text-accent'
                                   : 'border-line bg-canvas/40 text-muted hover:border-slate-600 hover:text-ink',
@@ -1814,7 +2093,7 @@ export function TableDetailPage(): React.JSX.Element {
                     </div>
                   </div>
 
-                  <div className="space-y-3 border-t border-line px-5 py-4">
+                  <div className="space-y-3 border-t border-line px-3.5 py-4 sm:px-5">
                     <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end">
                       <Field label="Cuenta destino" htmlFor="order-check">
                         <Select
@@ -1859,7 +2138,7 @@ export function TableDetailPage(): React.JSX.Element {
                 </Card>
               ) : null}
 
-              <section>
+              <section id="pedidos-sesion" className="scroll-mt-20">
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="text-base font-semibold text-ink">Pedidos de la sesión</h2>
                   {activeGroups.length > 0 ? (
@@ -1890,7 +2169,7 @@ export function TableDetailPage(): React.JSX.Element {
               </section>
             </div>
 
-            <aside className="order-1 space-y-3 xl:order-2">
+            <aside id="cuentas-sesion" className="order-1 scroll-mt-20 space-y-3 xl:order-2">
               <h2 className="text-base font-semibold text-ink">Cuentas</h2>
               {checks.length === 0 ? (
                 <EmptyState title="La sesión no tiene cuentas" />
@@ -2080,17 +2359,8 @@ export function TableDetailPage(): React.JSX.Element {
                         <div className="mt-3 flex flex-wrap items-center gap-2">
                           {canPay ? (
                             <Button
-                              size="sm"
-                              className="flex-1"
-                              onClick={() => {
-                                setPayCheck(check);
-                                setPayMethod('EFECTIVO');
-                                setPayAmount(check.remaining);
-                                setPayReference('');
-                                setPayCashReceived('');
-                                setPayError(null);
-                                setBillingSelection(defaultBillingSelection('TICKET'));
-                              }}
+                              className="min-w-[8.5rem] flex-1"
+                              onClick={() => startPay(check)}
                             >
                               <Banknote className="h-3.5 w-3.5" aria-hidden="true" />
                               Cobrar
@@ -2099,7 +2369,6 @@ export function TableDetailPage(): React.JSX.Element {
                           {canFiar ? (
                             <Button
                               variant="secondary"
-                              size="sm"
                               onClick={() => {
                                 setFiadoCheck(check);
                                 setFiadoNewCustomer(false);
@@ -2554,7 +2823,7 @@ export function TableDetailPage(): React.JSX.Element {
             ) : (
               discountLines.map((line, index) => (
                 <div
-                  key={line.orderItemId}
+                  key={line.key}
                   className="rounded-xl border border-line bg-canvas/50 p-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">

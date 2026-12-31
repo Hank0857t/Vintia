@@ -16,7 +16,7 @@ import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { formatQty, roundQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import type { OrderItemResponse } from '../lib/types';
-import { Button, Dialog, Field, Textarea } from './ui';
+import { Button, Dialog, Field, Input, Textarea } from './ui';
 
 type OrderAction =
   | 'confirmar'
@@ -46,7 +46,7 @@ const REASON_TITLE: Record<'anular' | 'revertir', string> = {
 
 const REASON_DESCRIPTION: Record<'anular' | 'revertir', string> = {
   anular: 'El pedido quedará anulado y, si ya había descontado stock, se repondrá.',
-  revertir: 'El pedido volverá a estar pendiente de entrega y se registrará el motivo.',
+  revertir: 'La cantidad revertida volverá a estar pendiente de entrega y se registrará el motivo.',
 };
 
 const REASON_PLACEHOLDER: Record<'anular' | 'revertir', string> = {
@@ -60,12 +60,35 @@ export function OrderActions({ items }: { items: OrderItemResponse[] }): React.J
   const [reasonAction, setReasonAction] = useState<'anular' | 'revertir' | null>(null);
   const [reason, setReason] = useState('');
   const [reasonError, setReasonError] = useState<string | null>(null);
+  const [revertQuantity, setRevertQuantity] = useState('');
 
   const mutation = useMutation({
-    mutationFn: async ({ action, reason: motive }: { action: OrderAction; reason?: string }) => {
-      const path = action === 'revertir' ? 'revertir-entrega' : action;
-      const body =
-        action === 'anular' || action === 'revertir' ? { reason: motive ?? '' } : undefined;
+    mutationFn: async ({
+      action,
+      reason: motive,
+      quantity,
+    }: {
+      action: OrderAction;
+      reason?: string;
+      quantity?: number;
+    }) => {
+      if (action === 'revertir') {
+        let remaining = quantity ?? 0;
+        let last: unknown;
+        for (const target of items) {
+          if (remaining <= 0) break;
+          const portion = roundQty(Math.min(target.quantity, remaining));
+          last = await api(`/pedidos/${target.id}/revertir-entrega`, {
+            method: 'POST',
+            body: { reason: motive ?? '', quantity: portion },
+            idem: newIdempotencyKey(),
+          });
+          remaining = roundQty(remaining - portion);
+        }
+        return last;
+      }
+      const path = action;
+      const body = action === 'anular' ? { reason: motive ?? '' } : undefined;
       let last: unknown;
       for (const target of items) {
         last = await api(`/pedidos/${target.id}/${path}`, {
@@ -84,6 +107,7 @@ export function OrderActions({ items }: { items: OrderItemResponse[] }): React.J
       if (variables.action === 'anular' || variables.action === 'revertir') {
         setReasonAction(null);
         setReason('');
+        setRevertQuantity('');
         setReasonError(null);
       }
     },
@@ -93,22 +117,16 @@ export function OrderActions({ items }: { items: OrderItemResponse[] }): React.J
   const run = (action: OrderAction): void => {
     if (action === 'anular' || action === 'revertir') {
       setReason('');
+      setRevertQuantity(
+        action === 'revertir'
+          ? formatQty(roundQty(items.reduce((sum, target) => sum + target.quantity, 0)))
+          : '',
+      );
       setReasonError(null);
       setReasonAction(action);
       return;
     }
     mutation.mutate({ action });
-  };
-
-  const submitReason = (): void => {
-    if (!reasonAction) return;
-    const trimmed = reason.trim();
-    if (trimmed.length < 3) {
-      setReasonError('El motivo debe tener al menos 3 caracteres.');
-      return;
-    }
-    setReasonError(null);
-    mutation.mutate({ action: reasonAction, reason: trimmed });
   };
 
   const item = items[0];
@@ -118,6 +136,29 @@ export function OrderActions({ items }: { items: OrderItemResponse[] }): React.J
   const totalLineTotal = items
     .reduce((sum, target) => sum + Number(target.lineTotal), 0)
     .toFixed(2);
+
+  const submitReason = (): void => {
+    if (!reasonAction) return;
+    const trimmed = reason.trim();
+    if (trimmed.length < 3) {
+      setReasonError('El motivo debe tener al menos 3 caracteres.');
+      return;
+    }
+    if (reasonAction === 'revertir') {
+      const quantity = Number(revertQuantity);
+      if (!Number.isFinite(quantity) || quantity <= 0 || quantity > totalQuantity) {
+        setReasonError(
+          `La cantidad a revertir debe ser mayor a 0 y no superar ${formatQty(totalQuantity)}.`,
+        );
+        return;
+      }
+      setReasonError(null);
+      mutation.mutate({ action: reasonAction, reason: trimmed, quantity });
+      return;
+    }
+    setReasonError(null);
+    mutation.mutate({ action: reasonAction, reason: trimmed });
+  };
 
   const buttons: Array<{
     action: OrderAction;
@@ -313,6 +354,21 @@ export function OrderActions({ items }: { items: OrderItemResponse[] }): React.J
               {totalLineTotal}
             </p>
           </div>
+          {reasonAction === 'revertir' ? (
+            <Field
+              label="Cantidad a revertir"
+              htmlFor="order-revert-quantity"
+              hint={`De ${formatQty(totalQuantity)} entregadas. El resto sigue como entregado.`}
+            >
+              <Input
+                id="order-revert-quantity"
+                type="text"
+                inputMode="decimal"
+                value={revertQuantity}
+                onChange={(event) => setRevertQuantity(event.target.value)}
+              />
+            </Field>
+          ) : null}
           <Field label="Motivo" htmlFor="order-reason" error={reasonError ?? undefined}>
             <Textarea
               id="order-reason"

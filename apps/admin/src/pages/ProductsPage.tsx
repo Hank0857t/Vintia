@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
-import { useRef, useState, type ChangeEvent } from 'react';
+import { forwardRef, useImperativeHandle, useRef, useState, type ChangeEvent } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS, type TaxAffectation } from '@vintia/shared';
 import {
@@ -125,7 +125,11 @@ const EMPTY_FORM: ProductForm = {
   priceChangeReason: '',
 };
 
-function parsePresentationVolume(
+export interface PresentationManagerHandle {
+  collect(): ProductPresentationResponse[];
+}
+
+function parsePresentationVolumeFields(
   minRaw: string,
   percentRaw: string,
 ): { minQuantity: number | null; percent: number | null } {
@@ -146,17 +150,63 @@ function parsePresentationVolume(
   return { minQuantity, percent };
 }
 
-function PresentationManager({
-  productId,
-  unit,
-  presentations,
-  onChange,
-}: {
-  productId: number | null;
-  unit: string;
-  presentations: ProductPresentationResponse[];
-  onChange: (next: ProductPresentationResponse[]) => void;
-}): React.JSX.Element {
+function normalizePresentationDraft(
+  presentation: ProductPresentationResponse,
+): ProductPresentationResponse {
+  const name = presentation.name.trim();
+  const numericFactor = Number(presentation.factor);
+  const numericPrice = Number(presentation.salePrice);
+  const numericTakeaway =
+    presentation.takeawayPrice.trim() === '' ? undefined : Number(presentation.takeawayPrice);
+  if (name.length < 2) throw new Error('El nombre de la presentacion es obligatorio.');
+  if (!Number.isFinite(numericFactor) || numericFactor <= 0) {
+    throw new Error(`El factor de "${name}" debe ser mayor a cero.`);
+  }
+  if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+    throw new Error(`Ingresa un precio valido para "${name}".`);
+  }
+  if (numericTakeaway !== undefined && (!Number.isFinite(numericTakeaway) || numericTakeaway < 0)) {
+    throw new Error(`Ingresa un precio para llevar valido para "${name}".`);
+  }
+  const volume = parsePresentationVolumeFields(
+    presentation.volumeDiscountMinQuantity ?? '',
+    presentation.volumeDiscountPercent ?? '',
+  );
+  const effectiveTakeaway = numericTakeaway ?? numericPrice;
+  return {
+    ...presentation,
+    name,
+    factor: numericFactor.toFixed(3),
+    salePrice: numericPrice.toFixed(2),
+    takeawayPrice: effectiveTakeaway.toFixed(2),
+    volumeDiscountMinQuantity: volume.minQuantity === null ? null : volume.minQuantity.toFixed(3),
+    volumeDiscountPercent: volume.percent === null ? null : volume.percent.toFixed(2),
+  };
+}
+
+function normalizePresentationList(
+  presentations: readonly ProductPresentationResponse[],
+): ProductPresentationResponse[] {
+  const normalized = presentations.map(normalizePresentationDraft);
+  const seen = new Set<string>();
+  for (const presentation of normalized) {
+    const key = presentation.name.trim().toLowerCase();
+    if (seen.has(key)) {
+      throw new Error(`Ya existe una presentacion llamada "${presentation.name}".`);
+    }
+    seen.add(key);
+  }
+  return normalized;
+}
+
+export const PresentationManager = forwardRef<
+  PresentationManagerHandle,
+  {
+    unit: string;
+    presentations: ProductPresentationResponse[];
+    onChange: (next: ProductPresentationResponse[]) => void;
+  }
+>(function PresentationManager({ unit, presentations, onChange }, ref) {
   const [name, setName] = useState('');
   const [factor, setFactor] = useState('1');
   const [salePrice, setSalePrice] = useState('');
@@ -164,239 +214,91 @@ function PresentationManager({
   const [volumeMin, setVolumeMin] = useState('');
   const [volumePercent, setVolumePercent] = useState('');
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editFactor, setEditFactor] = useState('1');
-  const [editPrice, setEditPrice] = useState('');
-  const [editTakeaway, setEditTakeaway] = useState('');
-  const [editVolumeMin, setEditVolumeMin] = useState('');
-  const [editVolumePercent, setEditVolumePercent] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
 
-  const create = async (): Promise<void> => {
-    const trimmed = name.trim();
-    const numericFactor = Number(factor);
-    const numericPrice = Number(salePrice);
-    const numericTakeaway = takeawayPrice.trim() === '' ? undefined : Number(takeawayPrice);
-    if (trimmed.length < 2) {
-      toast.error('El nombre de la presentacion es obligatorio.');
-      return;
-    }
-    if (!Number.isFinite(numericFactor) || numericFactor <= 0) {
-      toast.error('El factor debe ser mayor a cero.');
-      return;
-    }
-    if (!Number.isFinite(numericPrice) || numericPrice < 0) {
-      toast.error('Ingresa un precio valido.');
-      return;
-    }
-    if (numericTakeaway !== undefined && (!Number.isFinite(numericTakeaway) || numericTakeaway < 0)) {
-      toast.error('Ingresa un precio para llevar valido.');
-      return;
-    }
-    let volume: { minQuantity: number | null; percent: number | null };
+  const nextDraftId = (): number =>
+    presentations.reduce((minimum, item) => Math.min(minimum, item.id), 0) - 1;
+
+  const buildNewDraft = (): ProductPresentationResponse => {
+    const now = new Date().toISOString();
+    return normalizePresentationDraft({
+      id: nextDraftId(),
+      productId: 0,
+      name,
+      factor: factor.trim() === '' ? '1' : factor,
+      salePrice,
+      takeawayPrice: takeawayPrice.trim() === '' ? salePrice : takeawayPrice,
+      volumeDiscountMinQuantity: volumeMin.trim() === '' ? null : volumeMin,
+      volumeDiscountPercent: volumePercent.trim() === '' ? null : volumePercent,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  };
+
+  const resetNewForm = (): void => {
+    setName('');
+    setFactor('1');
+    setSalePrice('');
+    setTakeawayPrice('');
+    setVolumeMin('');
+    setVolumePercent('');
+  };
+
+  const addPresentation = (): void => {
     try {
-      volume = parsePresentationVolume(volumeMin, volumePercent);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Descuento por volumen invalido.');
-      return;
-    }
-    if (productId === null) {
-      if (
-        presentations.some(
-          (presentation) => presentation.name.trim().toLowerCase() === trimmed.toLowerCase(),
-        )
-      ) {
-        toast.error('Ya existe una presentacion con ese nombre.');
-        return;
+      if (name.trim().length < 2) {
+        throw new Error('El nombre de la presentacion es obligatorio.');
       }
-      const now = new Date().toISOString();
-      const effectiveTakeaway = numericTakeaway ?? numericPrice;
-      onChange([
-        ...presentations,
-        {
-          id: -(Date.now() + presentations.length),
-          productId: 0,
-          name: trimmed,
-          factor: numericFactor.toFixed(3),
-          salePrice: numericPrice.toFixed(2),
-          takeawayPrice: effectiveTakeaway.toFixed(2),
-          volumeDiscountMinQuantity:
-            volume.minQuantity === null ? null : volume.minQuantity.toFixed(3),
-          volumeDiscountPercent:
-            volume.percent === null ? null : volume.percent.toFixed(2),
-          isActive: true,
-          createdAt: now,
-          updatedAt: now,
-        },
-      ]);
-      setName('');
-      setFactor('1');
-      setSalePrice('');
-      setTakeawayPrice('');
-      setVolumeMin('');
-      setVolumePercent('');
-      toast.success('Presentacion agregada');
-      return;
-    }
-    setBusy('new');
-    try {
-      const created = await api<ProductPresentationResponse>(
-        `/productos/${productId}/presentaciones`,
-        {
-          method: 'POST',
-          body: {
-            name: trimmed,
-            factor: numericFactor,
-            salePrice: numericPrice,
-            ...(numericTakeaway !== undefined ? { takeawayPrice: numericTakeaway } : {}),
-            volumeDiscountMinQuantity: volume.minQuantity,
-            volumeDiscountPercent: volume.percent,
-          },
-          idem: newIdempotencyKey(),
-        },
-      );
-      onChange([...presentations, created]);
-      setName('');
-      setFactor('1');
-      setSalePrice('');
-      setTakeawayPrice('');
-      setVolumeMin('');
-      setVolumePercent('');
+      if (salePrice.trim() === '') {
+        throw new Error('Ingresa un precio valido.');
+      }
+      const draft = buildNewDraft();
+      const next = [...presentations, draft];
+      normalizePresentationList(next);
+      onChange(next);
+      resetNewForm();
       toast.success('Presentacion agregada');
     } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusy(null);
+      toast.error(error instanceof Error ? error.message : 'Presentacion invalida.');
     }
   };
 
-  const startEdit = (presentation: ProductPresentationResponse): void => {
-    setEditingId(presentation.id);
-    setEditName(presentation.name);
-    setEditFactor(String(Number(presentation.factor)));
-    setEditPrice(presentation.salePrice);
-    setEditTakeaway(presentation.takeawayPrice);
-    setEditVolumeMin(
-      presentation.volumeDiscountMinQuantity
-        ? formatQty(presentation.volumeDiscountMinQuantity)
-        : '',
+  const updatePresentation = (
+    presentationId: number,
+    patch: Partial<ProductPresentationResponse>,
+  ): void => {
+    onChange(
+      presentations.map((item) =>
+        item.id === presentationId
+          ? { ...item, ...patch, updatedAt: new Date().toISOString() }
+          : item,
+      ),
     );
-    setEditVolumePercent(presentation.volumeDiscountPercent ?? '');
   };
 
-  const saveEdit = async (presentation: ProductPresentationResponse): Promise<void> => {
-    const trimmed = editName.trim();
-    const numericFactor = Number(editFactor);
-    const numericPrice = Number(editPrice);
-    const numericTakeaway = editTakeaway.trim() === '' ? undefined : Number(editTakeaway);
-    if (trimmed.length < 2) {
-      toast.error('El nombre de la presentacion es obligatorio.');
-      return;
-    }
-    if (!Number.isFinite(numericFactor) || numericFactor <= 0) {
-      toast.error('El factor debe ser mayor a cero.');
-      return;
-    }
-    if (!Number.isFinite(numericPrice) || numericPrice < 0) {
-      toast.error('Ingresa un precio valido.');
-      return;
-    }
-    if (numericTakeaway !== undefined && (!Number.isFinite(numericTakeaway) || numericTakeaway < 0)) {
-      toast.error('Ingresa un precio para llevar valido.');
-      return;
-    }
-    let editVolume: { minQuantity: number | null; percent: number | null };
-    try {
-      editVolume = parsePresentationVolume(editVolumeMin, editVolumePercent);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Descuento por volumen invalido.');
-      return;
-    }
-    if (productId === null) {
-      if (
-        presentations.some(
-          (item) =>
-            item.id !== presentation.id &&
-            item.name.trim().toLowerCase() === trimmed.toLowerCase(),
-        )
-      ) {
-        toast.error('Ya existe una presentacion con ese nombre.');
-        return;
+  const removePresentation = (presentationId: number): void => {
+    onChange(presentations.filter((item) => item.id !== presentationId));
+    if (editingId === presentationId) setEditingId(null);
+  };
+
+  useImperativeHandle(ref, () => ({
+    collect(): ProductPresentationResponse[] {
+      const hasPending =
+        name.trim() !== '' ||
+        salePrice.trim() !== '' ||
+        takeawayPrice.trim() !== '' ||
+        volumeMin.trim() !== '' ||
+        volumePercent.trim() !== '';
+      if (!hasPending) return normalizePresentationList(presentations);
+      if (name.trim().length < 2) {
+        throw new Error('Completa el nombre de la presentacion pendiente o limpia sus campos.');
       }
-      const now = new Date().toISOString();
-      const effectiveTakeaway = numericTakeaway ?? numericPrice;
-      onChange(
-        presentations.map((item) =>
-          item.id === presentation.id
-            ? {
-                ...item,
-                name: trimmed,
-                factor: numericFactor.toFixed(3),
-                salePrice: numericPrice.toFixed(2),
-                takeawayPrice: effectiveTakeaway.toFixed(2),
-                volumeDiscountMinQuantity:
-                  editVolume.minQuantity === null ? null : editVolume.minQuantity.toFixed(3),
-                volumeDiscountPercent:
-                  editVolume.percent === null ? null : editVolume.percent.toFixed(2),
-                updatedAt: now,
-              }
-            : item,
-        ),
-      );
-      setEditingId(null);
-      toast.success('Presentacion actualizada');
-      return;
-    }
-    setBusy(`edit-${presentation.id}`);
-    try {
-      const updated = await api<ProductPresentationResponse>(
-        `/productos/${productId}/presentaciones/${presentation.id}`,
-        {
-          method: 'PATCH',
-          body: {
-            name: trimmed,
-            factor: numericFactor,
-            salePrice: numericPrice,
-            ...(numericTakeaway !== undefined ? { takeawayPrice: numericTakeaway } : {}),
-            volumeDiscountMinQuantity: editVolume.minQuantity,
-            volumeDiscountPercent: editVolume.percent,
-          },
-          idem: newIdempotencyKey(),
-        },
-      );
-      onChange(presentations.map((item) => (item.id === updated.id ? updated : item)));
-      setEditingId(null);
-      toast.success('Presentacion actualizada');
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const toggleActive = async (presentation: ProductPresentationResponse): Promise<void> => {
-    if (productId === null) {
-      onChange(presentations.filter((item) => item.id !== presentation.id));
-      return;
-    }
-    setBusy(`toggle-${presentation.id}`);
-    try {
-      const updated = await api<ProductPresentationResponse>(
-        `/productos/${productId}/presentaciones/${presentation.id}`,
-        {
-          method: 'PATCH',
-          body: { isActive: !presentation.isActive },
-          idem: newIdempotencyKey(),
-        },
-      );
-      onChange(presentations.map((item) => (item.id === updated.id ? updated : item)));
-      toast.success(updated.isActive ? 'Presentacion activada' : 'Presentacion desactivada');
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusy(null);
-    }
-  };
+      if (salePrice.trim() === '') {
+        throw new Error('Ingresa el precio de la presentacion pendiente.');
+      }
+      return normalizePresentationList([...presentations, buildNewDraft()]);
+    },
+  }));
 
   return (
     <div className="rounded-xl border border-line bg-canvas/40 p-3.5 sm:col-span-2">
@@ -410,19 +312,19 @@ function PresentationManager({
         <ul className="mb-3 space-y-1.5">
           {presentations.map((presentation) => {
             const editing = editingId === presentation.id;
+            const existing = presentation.id > 0;
             return (
-              <li
-                key={presentation.id}
-                className="rounded-lg border border-line bg-surface px-3 py-2"
-              >
+              <li key={presentation.id} className="rounded-lg border border-line bg-surface px-3 py-2">
                 {editing ? (
                   <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                     <Input
                       aria-label="Nombre de la presentacion"
                       placeholder="Nombre"
-                      value={editName}
+                      value={presentation.name}
                       maxLength={60}
-                      onChange={(event) => setEditName(event.target.value)}
+                      onChange={(event) =>
+                        updatePresentation(presentation.id, { name: event.target.value })
+                      }
                     />
                     <Input
                       aria-label="Factor de unidades"
@@ -430,8 +332,10 @@ function PresentationManager({
                       step="0.001"
                       min="0.001"
                       placeholder="Factor"
-                      value={editFactor}
-                      onChange={(event) => setEditFactor(event.target.value)}
+                      value={presentation.factor}
+                      onChange={(event) =>
+                        updatePresentation(presentation.id, { factor: event.target.value })
+                      }
                     />
                     <Input
                       aria-label="Precio de la presentacion"
@@ -439,8 +343,10 @@ function PresentationManager({
                       step="0.01"
                       min="0"
                       placeholder="Local S/"
-                      value={editPrice}
-                      onChange={(event) => setEditPrice(event.target.value)}
+                      value={presentation.salePrice}
+                      onChange={(event) =>
+                        updatePresentation(presentation.id, { salePrice: event.target.value })
+                      }
                     />
                     <Input
                       aria-label="Precio para llevar de la presentacion"
@@ -448,8 +354,10 @@ function PresentationManager({
                       step="0.01"
                       min="0"
                       placeholder="Llevar S/"
-                      value={editTakeaway}
-                      onChange={(event) => setEditTakeaway(event.target.value)}
+                      value={presentation.takeawayPrice}
+                      onChange={(event) =>
+                        updatePresentation(presentation.id, { takeawayPrice: event.target.value })
+                      }
                     />
                     <Input
                       aria-label="Cantidad minima para descuento por volumen"
@@ -457,8 +365,12 @@ function PresentationManager({
                       step="0.001"
                       min="0"
                       placeholder="Desde unidades"
-                      value={editVolumeMin}
-                      onChange={(event) => setEditVolumeMin(event.target.value)}
+                      value={presentation.volumeDiscountMinQuantity ?? ''}
+                      onChange={(event) =>
+                        updatePresentation(presentation.id, {
+                          volumeDiscountMinQuantity: event.target.value || null,
+                        })
+                      }
                     />
                     <Input
                       aria-label="Porcentaje de descuento por volumen"
@@ -467,24 +379,26 @@ function PresentationManager({
                       min="0"
                       max="100"
                       placeholder="% volumen"
-                      value={editVolumePercent}
-                      onChange={(event) => setEditVolumePercent(event.target.value)}
+                      value={presentation.volumeDiscountPercent ?? ''}
+                      onChange={(event) =>
+                        updatePresentation(presentation.id, {
+                          volumeDiscountPercent: event.target.value || null,
+                        })
+                      }
                     />
                     <div className="flex gap-2">
-                      <Button
-                        size="sm"
-                        loading={busy === `edit-${presentation.id}`}
-                        onClick={() => void saveEdit(presentation)}
-                      >
-                        Guardar
+                      <Button size="sm" onClick={() => setEditingId(null)}>
+                        Listo
                       </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setEditingId(null)}
-                      >
-                        Cancelar
-                      </Button>
+                      {!existing ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => removePresentation(presentation.id)}
+                        >
+                          Quitar
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 ) : (
@@ -507,23 +421,26 @@ function PresentationManager({
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Button
+                        type="button"
                         variant="secondary"
                         size="sm"
-                        onClick={() => startEdit(presentation)}
+                        onClick={() => setEditingId(presentation.id)}
                       >
                         Editar
                       </Button>
                       <Button
-                        variant={productId === null || presentation.isActive ? 'ghost' : 'secondary'}
+                        type="button"
+                        variant={existing && !presentation.isActive ? 'secondary' : 'ghost'}
                         size="sm"
-                        loading={busy === `toggle-${presentation.id}`}
-                        onClick={() => void toggleActive(presentation)}
+                        onClick={() =>
+                          existing
+                            ? updatePresentation(presentation.id, {
+                                isActive: !presentation.isActive,
+                              })
+                            : removePresentation(presentation.id)
+                        }
                       >
-                        {productId === null
-                          ? 'Quitar'
-                          : presentation.isActive
-                            ? 'Desactivar'
-                            : 'Activar'}
+                        {existing ? (presentation.isActive ? 'Desactivar' : 'Activar') : 'Quitar'}
                       </Button>
                     </div>
                   </div>
@@ -533,9 +450,7 @@ function PresentationManager({
           })}
         </ul>
       ) : (
-        <p className="mb-3 text-xs text-muted">
-          Solo unidad base.
-        </p>
+        <p className="mb-3 text-xs text-muted">Solo unidad base.</p>
       )}
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         <Input
@@ -591,17 +506,55 @@ function PresentationManager({
           value={volumePercent}
           onChange={(event) => setVolumePercent(event.target.value)}
         />
-        <Button
-          variant="secondary"
-          size="sm"
-          loading={busy === 'new'}
-          onClick={() => void create()}
-        >
+        <Button type="button" variant="secondary" size="sm" onClick={addPresentation}>
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           Agregar
         </Button>
       </div>
     </div>
+  );
+});
+
+function presentationPayload(presentation: ProductPresentationResponse): {
+  name: string;
+  factor: number;
+  salePrice: number;
+  takeawayPrice: number;
+  volumeDiscountMinQuantity: number | null;
+  volumeDiscountPercent: number | null;
+} {
+  return {
+    name: presentation.name.trim(),
+    factor: Number(presentation.factor),
+    salePrice: Number(presentation.salePrice),
+    takeawayPrice: Number(presentation.takeawayPrice),
+    volumeDiscountMinQuantity:
+      presentation.volumeDiscountMinQuantity === null
+        ? null
+        : Number(presentation.volumeDiscountMinQuantity),
+    volumeDiscountPercent:
+      presentation.volumeDiscountPercent === null
+        ? null
+        : Number(presentation.volumeDiscountPercent),
+  };
+}
+
+function presentationChanged(
+  original: ProductPresentationResponse,
+  current: ProductPresentationResponse,
+): boolean {
+  const normalizeVolume = (value: string | null): number | null =>
+    value === null ? null : Number(value);
+  return (
+    original.name.trim() !== current.name.trim() ||
+    Number(original.factor) !== Number(current.factor) ||
+    Number(original.salePrice) !== Number(current.salePrice) ||
+    Number(original.takeawayPrice) !== Number(current.takeawayPrice) ||
+    normalizeVolume(original.volumeDiscountMinQuantity) !==
+      normalizeVolume(current.volumeDiscountMinQuantity) ||
+    normalizeVolume(original.volumeDiscountPercent) !==
+      normalizeVolume(current.volumeDiscountPercent) ||
+    original.isActive !== current.isActive
   );
 }
 
@@ -627,6 +580,7 @@ export function ProductsPage(): React.JSX.Element {
   const [draftPresentations, setDraftPresentations] = useState<ProductPresentationResponse[]>([]);
   const [draftOptionGroups, setDraftOptionGroups] = useState<OptionGroupDraft[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const presentationManagerRef = useRef<PresentationManagerHandle>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
   const [imageRemoved, setImageRemoved] = useState(false);
@@ -755,6 +709,7 @@ export function ProductsPage(): React.JSX.Element {
     setImageCrop(null);
     setImageRemoved(false);
     setCropFile(null);
+    setDraftPresentations(product.presentations.map((presentation) => ({ ...presentation })));
     setDraftOptionGroups(
       (product.optionGroups ?? []).map((group) => ({
         name: group.name,
@@ -766,6 +721,7 @@ export function ProductsPage(): React.JSX.Element {
         })),
       })),
     );
+    setShowAdvanced(false);
     setFormError(null);
     setDialogOpen(true);
   };
@@ -881,6 +837,10 @@ export function ProductsPage(): React.JSX.Element {
         return { name, required: group.required, multiple: group.multiple, options };
       });
 
+      const finalPresentations = canEditPhoto
+        ? (presentationManagerRef.current?.collect() ?? normalizePresentationList(draftPresentations))
+        : [];
+
       let product: ProductResponse;
       if (editing) {
         const payload: Record<string, unknown> = {
@@ -907,6 +867,33 @@ export function ProductsPage(): React.JSX.Element {
           body: payload,
           idem: newIdempotencyKey(),
         });
+        const originalById = new Map(
+          editing.presentations.map((presentation) => [presentation.id, presentation]),
+        );
+        for (const presentation of finalPresentations) {
+          if (presentation.id < 0) {
+            await api<ProductPresentationResponse>(
+              `/productos/${product.id}/presentaciones`,
+              {
+                method: 'POST',
+                body: presentationPayload(presentation),
+                idem: newIdempotencyKey(),
+              },
+            );
+            continue;
+          }
+          const original = originalById.get(presentation.id);
+          if (original && presentationChanged(original, presentation)) {
+            await api<ProductPresentationResponse>(
+              `/productos/${product.id}/presentaciones/${presentation.id}`,
+              {
+                method: 'PATCH',
+                body: { ...presentationPayload(presentation), isActive: presentation.isActive },
+                idem: newIdempotencyKey(),
+              },
+            );
+          }
+        }
       } else {
         product = await api<ProductResponse>('/productos', {
           method: 'POST',
@@ -930,15 +917,8 @@ export function ProductsPage(): React.JSX.Element {
             ...(initialStock > 0 && form.initialStockReason.trim()
               ? { initialStockReason: form.initialStockReason.trim() }
               : {}),
-            ...(canEditPhoto && draftPresentations.length > 0
-              ? {
-                  presentations: draftPresentations.map((presentation) => ({
-                    name: presentation.name,
-                    factor: Number(presentation.factor),
-                    salePrice: Number(presentation.salePrice),
-                    takeawayPrice: Number(presentation.takeawayPrice),
-                  })),
-                }
+            ...(finalPresentations.length > 0
+              ? { presentations: finalPresentations.map((presentation) => presentationPayload(presentation)) }
               : {}),
           },
           idem: newIdempotencyKey(),
@@ -967,6 +947,7 @@ export function ProductsPage(): React.JSX.Element {
       setImageRemoved(false);
       setDraftPresentations([]);
       setDraftOptionGroups([]);
+      setShowAdvanced(false);
       void queryClient.invalidateQueries({ queryKey: ['products'] });
       void queryClient.invalidateQueries({ queryKey: ['stock'] });
     },
@@ -1645,27 +1626,14 @@ export function ProductsPage(): React.JSX.Element {
             value={draftOptionGroups}
             onChange={setDraftOptionGroups}
           />
-          {editing ? (
-            canEditPhoto ? (
-              <PresentationManager
-                key={editing.id}
-                productId={editing.id}
-                unit={editing.unit}
-                presentations={editing.presentations}
-                onChange={(next) => {
-                  setEditing((current) =>
-                    current ? { ...current, presentations: next } : current,
-                  );
-                  void queryClient.invalidateQueries({ queryKey: ['products'] });
-                }}
-              />
-            ) : null
-          ) : canEditPhoto ? (
+          {canEditPhoto ? (
             <PresentationManager
-              productId={null}
+              ref={presentationManagerRef}
               unit={
-                unitsQuery.data?.find((unitItem) => String(unitItem.id) === form.unitId)
-                  ?.abbreviation ?? 'UND'
+                editing
+                  ? editing.unit
+                  : (unitsQuery.data?.find((unitItem) => String(unitItem.id) === form.unitId)
+                      ?.abbreviation ?? 'UND')
               }
               presentations={draftPresentations}
               onChange={setDraftPresentations}

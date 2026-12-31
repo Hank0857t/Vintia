@@ -197,14 +197,14 @@ export function StockPage(): React.JSX.Element {
         </Card>
       ) : null}
 
-      <div className="mb-4 grid grid-cols-3 gap-2 sm:gap-3">
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3">
         <Card className="flex flex-col items-start gap-2 p-3 sm:flex-row sm:items-center sm:gap-3 sm:p-3.5">
           <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-panel text-accent sm:h-10 sm:w-10">
             <Boxes className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
           </span>
           <div className="min-w-0">
             <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">Productos</p>
-            <p className="font-mono text-xl font-semibold leading-tight text-ink sm:text-2xl">
+            <p className="font-mono text-lg font-semibold leading-tight text-ink sm:text-2xl">
               {items.length}
             </p>
           </div>
@@ -216,7 +216,7 @@ export function StockPage(): React.JSX.Element {
           <div className="min-w-0">
             <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">Stock bajo</p>
             <p
-              className={`font-mono text-xl font-semibold leading-tight sm:text-2xl ${
+              className={`font-mono text-lg font-semibold leading-tight sm:text-2xl ${
                 lowCount > 0 ? 'text-amber-300' : 'text-[var(--color-success)]'
               }`}
             >
@@ -224,13 +224,13 @@ export function StockPage(): React.JSX.Element {
             </p>
           </div>
         </Card>
-        <Card className="flex flex-col items-start gap-2 p-3 sm:flex-row sm:items-center sm:gap-3 sm:p-3.5">
+        <Card className="col-span-2 flex flex-col items-start gap-2 p-3 sm:col-span-1 sm:flex-row sm:items-center sm:gap-3 sm:p-3.5">
           <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-panel text-[var(--color-info)] sm:h-10 sm:w-10">
             <Boxes className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
           </span>
           <div className="min-w-0">
             <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">Unidades totales</p>
-            <p className="font-mono text-xl font-semibold leading-tight text-ink sm:text-2xl">
+            <p className="font-mono break-all text-lg font-semibold leading-tight text-ink sm:text-2xl">
               {Number(totalUnits.toFixed(3))}
             </p>
           </div>
