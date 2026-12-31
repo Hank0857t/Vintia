@@ -1350,6 +1350,12 @@ export const orderReasonSchema = z.object({
 });
 export type OrderReasonInput = z.infer<typeof orderReasonSchema>;
 
+/** Revertir entrega: por defecto revierte toda la línea; `quantity` permite revertir parte. */
+export const revertDeliverySchema = orderReasonSchema.extend({
+  quantity: positiveQuantitySchema.optional(),
+});
+export type RevertDeliveryInput = z.infer<typeof revertDeliverySchema>;
+
 // ---------- App del cliente (endpoints públicos / invitados) ----------
 
 export const guestJoinSchema = z.object({

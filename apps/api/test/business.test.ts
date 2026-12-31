@@ -2563,6 +2563,144 @@ test('cuentas: dividir y mover cantidades parciales conserva snapshot, estado y 
 });
 
 // =====================================================================
+// 6.1 Reversión parcial de entrega
+// =====================================================================
+
+test('pedidos: revertir entrega parcial conserva el resto como entregado', async () => {
+  const cashier = state.tokens.cashier;
+  const stockBefore = await stockOf(state.product1Id);
+
+  const tableRes = await api('/mesas', {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('rev-table-create'),
+    body: { number: 'BZREV', name: 'Mesa Reversión', zone: 'Terraza', capacity: 4 },
+  });
+  expectStatus(tableRes, 201);
+  const tableId = tableRes.body.id as number;
+
+  const sessionRes = await api(`/mesas/${tableId}/sesiones`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('rev-session-open'),
+    body: { accountMode: 'SHARED' },
+  });
+  expectStatus(sessionRes, 201);
+  const sessionId = sessionRes.body.id as number;
+
+  const orderRes = await api(`/sesiones/${sessionId}/pedidos`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('rev-order-create'),
+    body: { items: [{ productId: state.product1Id, quantity: 4 }] },
+  });
+  expectStatus(orderRes, 201);
+  const itemId = orderRes.body.items[0].id as number;
+  const originalLineTotal = orderRes.body.items[0].lineTotal as string;
+
+  const accepted = await api(`/pedidos/${itemId}/aceptar`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('rev-order-accept'),
+  });
+  expectStatus(accepted, 200);
+  for (const [action, key] of [
+    ['preparar', 'rev-order-prepare'],
+    ['listo', 'rev-order-ready'],
+    ['entregar', 'rev-order-deliver'],
+  ] as const) {
+    const step = await api(`/pedidos/${itemId}/${action}`, {
+      method: 'POST',
+      token: cashier,
+      ip: IP.cashier,
+      idem: idem(key),
+    });
+    expectStatus(step, 200);
+  }
+
+  const tooMany = await api(`/pedidos/${itemId}/revertir-entrega`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('rev-too-many'),
+    body: { reason: 'Cantidad mayor a la entregada', quantity: 5 },
+  });
+  expectStatus(tooMany, 400);
+
+  const reverted = await api(`/pedidos/${itemId}/revertir-entrega`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('rev-partial-one'),
+    body: { reason: 'Se entregó una de más', quantity: 1 },
+  });
+  expectStatus(reverted, 200);
+  assert.equal(reverted.body.status, 'LISTO');
+  assert.equal(Number(reverted.body.quantity), 1);
+  assert.equal(reverted.body.deliveredById, null);
+  assert.notEqual(reverted.body.id, itemId);
+
+  const remaining = await api(`/pedidos/${itemId}`, {
+    token: cashier,
+    ip: IP.cashier,
+  });
+  expectStatus(remaining, 200);
+  assert.equal(remaining.body.status, 'ENTREGADO');
+  assert.equal(Number(remaining.body.quantity), 3);
+  assert.equal(
+    (Number(remaining.body.lineTotal) + Number(reverted.body.lineTotal)).toFixed(2),
+    Number(originalLineTotal).toFixed(2),
+  );
+  assert.equal(
+    await prisma.activityLog.count({
+      where: {
+        branchId: state.branchId,
+        action: 'order.item.delivery_reverted',
+        entityId: String(reverted.body.id),
+      },
+    }),
+    1,
+  );
+
+  const revertRemaining = await api(`/pedidos/${itemId}/revertir-entrega`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('rev-full-cleanup'),
+    body: { reason: 'Limpieza de reversión parcial' },
+  });
+  expectStatus(revertRemaining, 200);
+  assert.equal(revertRemaining.body.status, 'LISTO');
+  assert.equal(Number(revertRemaining.body.quantity), 3);
+
+  for (const [index, targetId] of [itemId, reverted.body.id as number].entries()) {
+    const cancelled = await api(`/pedidos/${targetId}/anular`, {
+      method: 'POST',
+      token: cashier,
+      ip: IP.cashier,
+      idem: idem(`rev-cancel-${index + 1}`),
+      body: { reason: 'Limpieza de reversión parcial' },
+    });
+    expectStatus(cancelled, 200);
+  }
+  assert.equal(await stockOf(state.product1Id), stockBefore);
+
+  const closed = await api(`/sesiones/${sessionId}/cerrar`, {
+    method: 'POST',
+    token: cashier,
+    ip: IP.cashier,
+    idem: idem('rev-session-close'),
+    body: {},
+  });
+  expectStatus(closed, 200);
+  assert.equal(closed.body.table.status, 'LIBRE');
+});
+
+// =====================================================================
 // 7. Cierre final de caja con los cobros y bloqueo de ventas
 // =====================================================================
 
@@ -2629,6 +2767,58 @@ test('caja: el cierre final incluye los cobros y con la caja cerrada no se regis
     assert.equal(movement.type, 'INGRESO');
     assert.ok(movement.payment, 'Cada ingreso de cobro debe estar ligado a su Payment');
   }
+
+  // Detalle de venta de un cobro de mesa: productos, cantidades, total y pago de la operación.
+  const paidMovement = (
+    current.body.movements as Array<{
+      id: number;
+      amount: string;
+      payment: { checkId: number } | null;
+    }>
+  ).find((movement) => movement.payment !== null);
+  assert.ok(paidMovement);
+  const saleDetail = await api(`/caja/movimientos/${paidMovement.id}/detalle`, {
+    token: cashier,
+    ip: IP.cashier,
+  });
+  expectStatus(saleDetail, 200);
+  assert.equal(saleDetail.body.movement.id, paidMovement.id);
+  assert.equal(saleDetail.body.sale.kind, 'MESA');
+  assert.equal(saleDetail.body.sale.checkId, paidMovement.payment?.checkId);
+  assert.equal(saleDetail.body.sale.paymentAmount, paidMovement.amount);
+  assert.ok(saleDetail.body.sale.tableNumber);
+  assert.ok(Array.isArray(saleDetail.body.sale.items) && saleDetail.body.sale.items.length > 0);
+  assert.ok(typeof saleDetail.body.sale.items[0].label === 'string');
+  assert.ok(Number(saleDetail.body.sale.items[0].quantity) > 0);
+  assert.ok(Number(saleDetail.body.sale.total) > 0);
+
+  const detailForbidden = await api(`/caja/movimientos/${paidMovement.id}/detalle`, {
+    token: state.tokens.nobody,
+    ip: IP.nobody,
+  });
+  expectStatus(detailForbidden, 403);
+  const detailMissing = await api('/caja/movimientos/99999999/detalle', {
+    token: cashier,
+    ip: IP.cashier,
+  });
+  expectStatus(detailMissing, 404);
+
+  // Un movimiento manual no tiene venta asociada.
+  const manualHistory = await api(`/caja/movimientos?cashRegisterId=${state.cashRegister1Id}`, {
+    token: cashier,
+    ip: IP.cashier,
+  });
+  expectStatus(manualHistory, 200);
+  const manualMovement = (
+    manualHistory.body.items as Array<{ id: number; payment: unknown | null }>
+  ).find((movement) => movement.payment === null);
+  assert.ok(manualMovement);
+  const manualDetail = await api(`/caja/movimientos/${manualMovement.id}/detalle`, {
+    token: cashier,
+    ip: IP.cashier,
+  });
+  expectStatus(manualDetail, 200);
+  assert.equal(manualDetail.body.sale, null);
 
   // Con mesas abiertas el cierre de caja se bloquea y no deja auditoría.
   const closeWithOpenTables = await api('/caja/cierre', {
@@ -3837,6 +4027,20 @@ test('precios local/llevar y venta de mostrador con cobro inmediato', async () =
     where: { orderItemId: check.orderItems[0]?.id, type: 'VENTA' },
   });
   assert.equal(saleMovement.quantity.toFixed(3), '-3.000');
+  const takeawayMovementId = check.payments[0]?.cashMovementId;
+  assert.ok(takeawayMovementId);
+  const takeawayDetail = await api(`/caja/movimientos/${takeawayMovementId}/detalle`, {
+    token,
+    ip: IP.admin,
+  });
+  expectStatus(takeawayDetail, 200);
+  assert.equal(takeawayDetail.body.sale.kind, 'MOSTRADOR');
+  assert.equal(takeawayDetail.body.sale.tableNumber, null);
+  assert.equal(takeawayDetail.body.sale.items.length, 1);
+  assert.equal(takeawayDetail.body.sale.items[0].label, 'Biz Pilsen Mostrador (Six Pack)');
+  assert.equal(takeawayDetail.body.sale.items[0].quantity, 1);
+  assert.equal(takeawayDetail.body.sale.items[0].lineTotal, '30.00');
+  assert.equal(takeawayDetail.body.sale.items[0].notes, 'Frio');
 
   const sales = await api('/mostrador/ventas?page=1&pageSize=5', { token, ip: IP.admin });
   expectStatus(sales, 200);
@@ -5068,6 +5272,13 @@ test('presentaciones: descuento por volumen propio de la presentacion', async ()
   });
   const publicCarta = await api(`/publico/mesas/${cartTable.qrToken}/carta`);
   expectStatus(publicCarta, 200);
+  const destacados = publicCarta.body.destacados as Array<{ id: number }>;
+  assert.ok(Array.isArray(destacados) && destacados.length > 0, 'La carta publica sugiere destacados');
+  assert.ok(
+    destacados.every((item) =>
+      (publicCarta.body.items as Array<{ id: number }>).some((cartaItem) => cartaItem.id === item.id),
+    ),
+  );
   const listed = (publicCarta.body.items as Array<{
     id: number;
     volumeDiscountMinQuantity: string | null;

@@ -116,6 +116,8 @@ export interface PublicCartaResponse {
   sessionOpen: boolean;
   accountMode: AccountMode | null;
   items: CartaProduct[];
+  /** Productos destacados: los más pedidos disponibles en este local. */
+  destacados: CartaProduct[];
   orderingEnabled: boolean;
   orderingMessage: string | null;
   requestOpenEnabled: boolean;
@@ -175,6 +177,8 @@ export interface CartaProduct {
 
 export interface CartaResponse {
   items: CartaProduct[];
+  /** Productos destacados: los más pedidos disponibles en este local. */
+  destacados: CartaProduct[];
   orderingEnabled: boolean;
   orderingMessage: string | null;
   confirmationRequired: boolean;
@@ -294,6 +298,7 @@ export class PublicService {
     } else {
       requestOpenMessage = 'La caja está cerrada. Pide al personal que abra la mesa.';
     }
+    const destacados = await this.loadFeaturedProducts(table.branch.id, items);
 
     return {
       branch: brand,
@@ -306,6 +311,7 @@ export class PublicService {
       sessionOpen: session !== null,
       accountMode: session?.accountMode ?? null,
       items,
+      destacados,
       orderingEnabled: ordering.orderingEnabled,
       orderingMessage: ordering.orderingMessage,
       requestOpenEnabled,
@@ -758,9 +764,11 @@ export class PublicService {
       settings,
       true,
     );
+    const destacados = await this.loadFeaturedProducts(guest.branchId, items);
 
     return {
       items,
+      destacados,
       orderingEnabled: ordering.orderingEnabled,
       orderingMessage: ordering.orderingMessage,
       confirmationRequired: settings?.requireOrderConfirmation ?? true,
@@ -830,6 +838,28 @@ export class PublicService {
       throw new NotFoundException('No hay un local activo configurado.');
     }
     return this.getBrand(branch);
+  }
+
+  /** Los más pedidos del local, limitados a productos disponibles en la carta actual. */
+  private async loadFeaturedProducts(
+    branchId: number,
+    items: CartaProduct[],
+  ): Promise<CartaProduct[]> {
+    if (items.length === 0) return [];
+    const grouped = await this.prisma.orderItem.groupBy({
+      by: ['productId'],
+      where: { status: { not: 'ANULADO' }, session: { branchId } },
+      _sum: { quantity: true },
+      orderBy: [{ _sum: { quantity: 'desc' } }, { productId: 'asc' }],
+      take: 6,
+    });
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const featured: CartaProduct[] = [];
+    for (const row of grouped) {
+      const product = byId.get(row.productId);
+      if (product) featured.push(product);
+    }
+    return featured;
   }
 
   private async loadCartaProducts(branchId: number): Promise<CartaProduct[]> {

@@ -4,19 +4,22 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type {
-  CashMovementType,
-  CashRegisterStatus,
-  CloseCashRegisterInput,
-  CreateCashMovementInput,
-  ListCashMovementsQuery,
-  OpenCashRegisterInput,
-  PaymentMethod,
+import {
+  groupOrderItemsForConsumption,
+  type CashMovementType,
+  type CashRegisterStatus,
+  type CloseCashRegisterInput,
+  type CreateCashMovementInput,
+  type GroupedOrderItem,
+  type ListCashMovementsQuery,
+  type OpenCashRegisterInput,
+  type PaymentMethod,
 } from '@vintia/shared';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
 import { resolveDateRange } from '../common/date-range';
 import { dec, formatMoney, roundMoney } from '../common/money';
+import { parseSelectedOptions } from '../orders/order.types';
 import {
   lockCashBranch,
   lockOpenCashRegister,
@@ -147,6 +150,21 @@ export interface CashMovementListResponse {
   pageSize: number;
 }
 
+export interface CashMovementSaleDetail {
+  kind: 'MESA' | 'MOSTRADOR' | 'FIADO';
+  checkId: number;
+  checkLabel: string;
+  tableNumber: string | null;
+  items: GroupedOrderItem[];
+  total: string;
+  paymentAmount: string;
+}
+
+export interface CashMovementDetailResponse {
+  movement: CashMovementResponse;
+  sale: CashMovementSaleDetail | null;
+}
+
 function toMovementResponse(movement: MovementWithRelations): CashMovementResponse {
   return {
     id: movement.id,
@@ -262,6 +280,85 @@ export class CashService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
+  }
+
+  async getMovementDetail(
+    actor: AuthUser,
+    movementId: number,
+  ): Promise<CashMovementDetailResponse> {
+    const movement = await this.prisma.cashMovement.findFirst({
+      where: { id: movementId, branchId: actor.branchId },
+      include: {
+        ...movementInclude,
+        customerDebtPayment: { select: { id: true } },
+      },
+    });
+    if (!movement) throw new NotFoundException('El movimiento de caja no existe.');
+
+    let sale: CashMovementSaleDetail | null = null;
+    const checkId = movement.payment?.checkId ?? null;
+    if (checkId !== null) {
+      const check = await this.prisma.check.findUnique({
+        where: { id: checkId },
+        include: {
+          session: {
+            select: {
+              table: { select: { number: true, isVirtual: true } },
+            },
+          },
+          orderItems: {
+            select: {
+              product: { select: { id: true, name: true } },
+              presentationId: true,
+              presentationName: true,
+              saleChannel: true,
+              selectedOptions: true,
+              notes: true,
+              status: true,
+              quantity: true,
+              unitPrice: true,
+              lineTotal: true,
+              discountAmount: true,
+              accountDiscountAmount: true,
+            },
+          },
+        },
+      });
+      if (check) {
+        const items = groupOrderItemsForConsumption(
+          check.orderItems.map((item) => ({
+            product: item.product,
+            presentationId: item.presentationId,
+            presentationName: item.presentationName,
+            saleChannel: item.saleChannel,
+            selectedOptions: parseSelectedOptions(item.selectedOptions),
+            notes: item.notes,
+            status: item.status,
+            quantity: Number(item.quantity),
+            unitPrice: formatMoney(item.unitPrice),
+            lineTotal: formatMoney(item.lineTotal),
+            discountAmount: formatMoney(item.discountAmount),
+            accountDiscountAmount: formatMoney(item.accountDiscountAmount),
+          })),
+        );
+        const kind: CashMovementSaleDetail['kind'] = movement.customerDebtPayment
+          ? 'FIADO'
+          : check.session.table.isVirtual
+            ? 'MOSTRADOR'
+            : 'MESA';
+        sale = {
+          kind,
+          checkId: check.id,
+          checkLabel: check.label ?? `Cuenta N.° ${check.id}`,
+          tableNumber: check.session.table.isVirtual ? null : check.session.table.number,
+          items,
+          total: formatMoney(check.total),
+          paymentAmount: formatMoney(movement.amount),
+        };
+      }
+    }
+
+    return { movement: toMovementResponse(movement), sale };
   }
 
   async listMovements(

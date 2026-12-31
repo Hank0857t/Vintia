@@ -3,6 +3,8 @@ import {
   Controller,
   Get,
   HttpCode,
+  Param,
+  ParseIntPipe,
   Post,
   Query,
 } from '@nestjs/common';
@@ -26,6 +28,7 @@ import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
 import {
   CashService,
   type CashCurrentResponse,
+  type CashMovementDetailResponse,
   type CashMovementListResponse,
   type CashMovementResponse,
   type CashRegisterResponse,
@@ -71,6 +74,15 @@ export class CashController {
     @Query(new ZodValidationPipe(listCashMovementsQuerySchema)) query: ListCashMovementsQuery,
   ): Promise<CashMovementListResponse> {
     return this.cash.listMovements(actor, query);
+  }
+
+  @Get('movimientos/:id/detalle')
+  @RequirePermissions(PERMISSIONS.caja.movimientos.ver)
+  getMovementDetail(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() actor: AuthUser,
+  ): Promise<CashMovementDetailResponse> {
+    return this.cash.getMovementDetail(actor, id);
   }
 
   @Post('movimientos')

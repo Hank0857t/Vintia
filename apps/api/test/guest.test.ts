@@ -387,6 +387,7 @@ test('invitados: QR + PIN, carta, declaración de edad y límites de intentos', 
   assert.equal(carta.body.items[0].availableStock, '20.000');
   assert.equal(carta.body.confirmationRequired, true);
   assert.equal(carta.body.orderingEnabled, true);
+  assert.deepEqual(carta.body.destacados, []);
 
   const noToken = await api('/publico/carta');
   expectStatus(noToken, 401);

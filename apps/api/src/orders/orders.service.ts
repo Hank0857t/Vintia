@@ -11,6 +11,7 @@ import type {
   ListOrdersQuery,
   OrderReasonInput,
   ReassignOrderInput,
+  RevertDeliveryInput,
 } from '@vintia/shared';
 import { ActivityService, type ActivityRecordInput } from '../activity/activity.service';
 import type { AuthUser, GuestAuthUser, RequestMeta } from '../common/auth/auth-user';
@@ -26,6 +27,7 @@ import {
   formatMoney,
   formatQuantity,
   roundMoney,
+  roundQuantity,
 } from '../common/money';
 import {
   baseQuantityFor,
@@ -1300,7 +1302,7 @@ export class OrdersService {
 
   async revertDelivery(
     id: number,
-    input: OrderReasonInput,
+    input: RevertDeliveryInput,
     actor: AuthUser,
     meta: RequestMeta,
   ): Promise<OrderItemResponse> {
@@ -1313,11 +1315,166 @@ export class OrdersService {
         );
       }
 
+      const revertQuantity =
+        input.quantity !== undefined ? dec(input.quantity) : item.quantity;
+      if (revertQuantity.greaterThan(item.quantity)) {
+        throw new BadRequestException(
+          `La cantidad a revertir (${formatQuantity(revertQuantity)}) supera la entregada (${formatQuantity(item.quantity)}).`,
+        );
+      }
+
       const previousStatus = item.readyAt
         ? 'LISTO'
         : item.preparedAt
           ? 'EN_PREPARACION'
           : 'ACEPTADO';
+
+      if (revertQuantity.lessThan(item.quantity)) {
+        const remainingQuantity = roundQuantity(item.quantity.minus(revertQuantity));
+        const baseDiscountQuantity = item.discountType
+          ? (item.discountQuantity ?? item.quantity)
+          : new Prisma.Decimal(0);
+        let revertedDiscountQuantity = new Prisma.Decimal(0);
+        let remainingDiscountQuantity = new Prisma.Decimal(0);
+        if (item.discountType) {
+          revertedDiscountQuantity = roundQuantity(
+            baseDiscountQuantity.times(revertQuantity).div(item.quantity),
+          );
+          if (revertedDiscountQuantity.greaterThan(revertQuantity)) {
+            revertedDiscountQuantity = revertQuantity;
+          }
+          remainingDiscountQuantity = roundQuantity(
+            baseDiscountQuantity.minus(revertedDiscountQuantity),
+          );
+          if (remainingDiscountQuantity.greaterThan(remainingQuantity)) {
+            remainingDiscountQuantity = remainingQuantity;
+          }
+        }
+        let revertedDiscountValue = item.discountValue;
+        let remainingDiscountValue = item.discountValue;
+        if (item.discountType === 'FIXED' && item.discountValue !== null) {
+          if (revertedDiscountQuantity.lessThanOrEqualTo(0)) {
+            revertedDiscountValue = null;
+            remainingDiscountValue = item.discountValue;
+          } else if (remainingDiscountQuantity.lessThanOrEqualTo(0)) {
+            revertedDiscountValue = item.discountValue;
+            remainingDiscountValue = null;
+          } else {
+            const totalDiscountQuantity = revertedDiscountQuantity.plus(
+              remainingDiscountQuantity,
+            );
+            revertedDiscountValue = roundMoney(
+              item.discountValue.times(revertedDiscountQuantity).div(totalDiscountQuantity),
+            );
+            remainingDiscountValue = roundMoney(
+              item.discountValue.minus(revertedDiscountValue),
+            );
+          }
+        }
+        const revertedDiscount =
+          item.discountType && revertedDiscountQuantity.greaterThan(0)
+            ? {
+                type: item.discountType,
+                value: revertedDiscountValue,
+                quantity: revertedDiscountQuantity,
+              }
+            : { type: null, value: null, quantity: null };
+        const remainingDiscount =
+          item.discountType && remainingDiscountQuantity.greaterThan(0)
+            ? {
+                type: item.discountType,
+                value: remainingDiscountValue,
+                quantity: remainingDiscountQuantity,
+              }
+            : { type: null, value: null, quantity: null };
+
+        const created = await tx.orderItem.create({
+          data: {
+            sessionId: item.sessionId,
+            checkId: item.checkId,
+            productId: item.productId,
+            presentationId: item.presentationId,
+            presentationName: item.presentationName,
+            factor: item.factor,
+            baseQuantity: baseQuantityFor(revertQuantity, item.factor),
+            quantity: revertQuantity,
+            unitPrice: item.unitPrice,
+            saleChannel: item.saleChannel,
+            discountType: revertedDiscount.type,
+            discountValue: revertedDiscount.value,
+            discountQuantity: revertedDiscount.quantity,
+            discountReason: revertedDiscount.type ? item.discountReason : null,
+            taxAffectation: item.taxAffectation,
+            taxRate: item.taxRate,
+            priceIncludesIgv: item.priceIncludesIgv,
+            selectedOptions:
+              item.selectedOptions === null
+                ? Prisma.JsonNull
+                : (item.selectedOptions as Prisma.InputJsonValue),
+            notes: item.notes,
+            status: previousStatus,
+            createdByGuestId: item.createdByGuestId,
+            createdByUserId: item.createdByUserId,
+            confirmedById: item.confirmedById,
+            confirmedAt: item.confirmedAt,
+            acceptedById: item.acceptedById,
+            acceptedAt: item.acceptedAt,
+            preparedById: item.preparedById,
+            preparedAt: item.preparedAt,
+            readyAt: item.readyAt,
+            deliveredById: null,
+            deliveredAt: null,
+            escalatedAt: item.escalatedAt,
+            stockDeductedAt: item.stockDeductedAt,
+            splitFromId: item.id,
+            createdAt: item.createdAt,
+          },
+          select: { id: true },
+        });
+        await tx.orderItem.update({
+          where: { id: item.id },
+          data: {
+            quantity: remainingQuantity,
+            baseQuantity: baseQuantityFor(remainingQuantity, item.factor),
+            discountType: remainingDiscount.type,
+            discountValue: remainingDiscount.value,
+            discountQuantity: remainingDiscount.quantity,
+            discountReason: remainingDiscount.type ? item.discountReason : null,
+          },
+        });
+        await recalculateCheckTotal(tx, item.checkId);
+        const revertedItem = await this.reloadItem(tx, created.id);
+        await this.activity.record(
+          this.buildActivity(
+            revertedItem,
+            'order.item.delivery_reverted',
+            actor,
+            meta,
+            {
+              reason: input.reason,
+              productId: item.productId,
+              productName: item.product.name,
+              quantity: Number(revertQuantity),
+              remainingQuantity: Number(remainingQuantity),
+              checkId: item.checkId,
+              previousStatus: 'ENTREGADO',
+              newStatus: previousStatus,
+              splitFromId: item.id,
+              previousDeliveredById: item.deliveredById,
+              previousDeliveredByName: item.deliveredBy?.name ?? null,
+            },
+          ),
+          tx,
+        );
+        await this.emitOrderEvent(
+          tx,
+          DOMAIN_EVENTS.ORDER_ITEM_DELIVERY_REVERTED,
+          revertedItem,
+          { userId: actor.id, userName: actor.name, reason: input.reason },
+        );
+        return revertedItem;
+      }
+
       const updated = await tx.orderItem.updateMany({
         where: { id, status: 'ENTREGADO' },
         data: { status: previousStatus, deliveredById: null, deliveredAt: null },
@@ -1341,13 +1498,13 @@ export class OrdersService {
         tx,
       );
 
-      const reverted = await this.reloadItem(tx, id);
-      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_DELIVERY_REVERTED, reverted, {
+      const revertedItem = await this.reloadItem(tx, id);
+      await this.emitOrderEvent(tx, DOMAIN_EVENTS.ORDER_ITEM_DELIVERY_REVERTED, revertedItem, {
         userId: actor.id,
         userName: actor.name,
         reason: input.reason,
       });
-      return reverted;
+      return revertedItem;
     });
 
     return toOrderItemResponse(reverted);

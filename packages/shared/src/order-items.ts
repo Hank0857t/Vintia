@@ -120,3 +120,73 @@ export function groupOrderItemsForConsumption(
     }),
   );
 }
+
+export interface DiscountAllocationTarget {
+  orderItemId: number;
+  quantity: number;
+  unitPrice: string;
+}
+
+export interface DiscountAllocationEntry {
+  orderItemId: number;
+  discount: {
+    type: 'PERCENT' | 'FIXED';
+    value: number;
+    quantity: number;
+  } | null;
+}
+
+/**
+ * Reparte un descuento aplicado a una línea agrupada entre las comandas
+ * originales que la componen. El porcentaje se copia a cada comanda afectada;
+ * el monto fijo se distribuye en centavos de forma proporcional a las unidades
+ * afectadas para que la suma coincida con el descuento pedido.
+ */
+export function allocateGroupDiscount(
+  targets: readonly DiscountAllocationTarget[],
+  input: { type: 'PERCENT' | 'FIXED'; value: number; affectedQuantity: number },
+): DiscountAllocationEntry[] {
+  const totalQuantity = roundQty(
+    targets.reduce((sum, target) => sum + Math.max(0, target.quantity), 0),
+  );
+  const requested = roundQty(Math.max(0, input.affectedQuantity));
+  const affectedQuantity = roundQty(Math.min(requested, totalQuantity));
+  if (affectedQuantity <= 0) {
+    return targets.map((target) => ({ orderItemId: target.orderItemId, discount: null }));
+  }
+  const allocations: Array<{ orderItemId: number; quantity: number }> = [];
+  let remaining = affectedQuantity;
+  for (const target of targets) {
+    const quantity = roundQty(Math.min(Math.max(0, target.quantity), remaining));
+    allocations.push({ orderItemId: target.orderItemId, quantity });
+    remaining = roundQty(remaining - quantity);
+  }
+  const totalCents = Math.round((Number.isFinite(input.value) ? input.value : 0) * 100);
+  const lastAffectedIndex = allocations.reduce(
+    (last, allocation, index) => (allocation.quantity > 0 ? index : last),
+    -1,
+  );
+  let distributedCents = 0;
+  return allocations.map((allocation, index) => {
+    if (allocation.quantity <= 0) {
+      return { orderItemId: allocation.orderItemId, discount: null };
+    }
+    let value = input.value;
+    if (input.type === 'FIXED') {
+      const shareCents =
+        index === lastAffectedIndex
+          ? totalCents - distributedCents
+          : Math.floor((totalCents * allocation.quantity) / affectedQuantity + 1e-9);
+      distributedCents += shareCents;
+      value = shareCents / 100;
+    }
+    return {
+      orderItemId: allocation.orderItemId,
+      discount: {
+        type: input.type,
+        value: roundQty(value),
+        quantity: allocation.quantity,
+      },
+    };
+  });
+}

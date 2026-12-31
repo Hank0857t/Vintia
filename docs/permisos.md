@@ -123,7 +123,7 @@ ocultan cada botón con `<Can permission="...">` / `usePermissions().can(...)`.
 | `mesas.pedidos.liberar` | Botón «Liberar» en `/pedidos` | `POST /api/pedidos/:id/liberar` |
 | `mesas.pedidos.reasignar` | Acción «Reasignar» en `/pedidos` | `POST /api/pedidos/:id/reasignar` |
 | `mesas.pedidos.entregar` | Botón «Entregar» en `/pedidos` y `/mesas/:mesaId` | `POST /api/pedidos/:id/entregar` |
-| `mesas.pedidos.revertir_entrega` | Acción «Revertir entrega» (con motivo) en `/pedidos` | `POST /api/pedidos/:id/revertir-entrega` |
+| `mesas.pedidos.revertir_entrega` | Acción «Revertir entrega» (con motivo y cantidad opcional) en `/pedidos` y `/mesas/:mesaId` | `POST /api/pedidos/:id/revertir-entrega` |
 | `mesas.pedidos.anular` | Acción «Anular» (con motivo) en `/pedidos` y `/mesas/:mesaId` | `POST /api/pedidos/:id/anular` |
 | `mesas.cuentas.dividir` | Botón «Dividir cuenta» en `/mesas/:mesaId` | `POST /api/cuentas/:id/dividir` |
 | `mesas.cuentas.mover_items` | Acción «Mover ítems» entre cuentas en `/mesas/:mesaId` | `POST /api/cuentas/mover-items` |
@@ -318,7 +318,11 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   `income`). Con la caja cerrada no se registran movimientos, pedidos, aceptaciones de pedidos ni
   cobros (`409`). `GET /api/caja/actual` devuelve `{ open, register, movements }` con totales
   `{ income, expense, expectedNow, manualIncome, cashIncome, byPaymentMethod, incomeByMethod }`;
-  `GET /api/caja/movimientos` pagina el historial por local.
+  `GET /api/caja/movimientos` pagina el historial por local;
+  `GET /api/caja/movimientos/:id/detalle` devuelve el movimiento y su venta asociada
+  (`sale.kind` `MESA`, `MOSTRADOR` o `FIADO`, productos agrupados, total de venta e importe pagado
+  en esa operación) o `sale: null` si es un movimiento manual; exige `caja.movimientos.ver` y
+  respeta el local del usuario (`404` si no existe en su local).
 - **Mesas, QR y sesiones:** el `qrToken` solo se expone en `GET /api/mesas/:id/qr` y al
   regenerarlo (`mesas.qr.generar`); `qrUrl` usa `PUBLIC_APP_URL` + `/m/{qrToken}`. Abrir una mesa
   crea la sesión con PIN de 4 dígitos libre en el local y la primera cuenta (`Cuenta general` en
@@ -344,8 +348,10 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   el stock con `REVERSA`. **Preparar** (`ACEPTADO → EN_PREPARACION`), **Listo**
   (`EN_PREPARACION → LISTO`, opcional) y **Entregar** (`ACEPTADO`/`EN_PREPARACION`/`LISTO →
   ENTREGADO`) usan actualizaciones condicionales; un ítem entregado no se entrega dos veces.
-  **Revertir entrega** exige motivo y vuelve al estado previo (`LISTO`, `EN_PREPARACION` o
-  `ACEPTADO` según sus marcas). **Anular** exige motivo, no aplica a `ENTREGADO`, revierte stock
+  **Revertir entrega** exige motivo y acepta `quantity` opcional: por defecto revierte toda la
+  línea al estado previo (`LISTO`, `EN_PREPARACION` o `ACEPTADO` según sus marcas); si `quantity`
+  es menor, divide la comanda y solo esa cantidad vuelve al estado previo mientras el resto sigue
+  `ENTREGADO` (conserva snapshot fiscal, opciones y descuento proporcional). **Anular** exige motivo, no aplica a `ENTREGADO`, revierte stock
   con `REVERSA` si ya se descontó, recalcula el total y rechaza con `409` si el nuevo total queda
   por debajo de lo ya pagado (aplica igual a cuentas con pagos parciales; ADR-020).
 - **Cuentas y cobro:** `dividir` crea una nueva cuenta abierta en la misma sesión y acepta

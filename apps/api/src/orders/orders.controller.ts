@@ -14,10 +14,12 @@ import {
   listOrdersQuerySchema,
   orderReasonSchema,
   reassignOrderSchema,
+  revertDeliverySchema,
   type CreateOrderInput,
   type ListOrdersQuery,
   type OrderReasonInput,
   type ReassignOrderInput,
+  type RevertDeliveryInput,
 } from '@vintia/shared';
 import type { AuthUser, RequestMeta } from '../common/auth/auth-user';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -158,7 +160,7 @@ export class OrdersController {
   @Idempotent()
   revertDelivery(
     @Param('id', ParseIntPipe) id: number,
-    @Body(new ZodValidationPipe(orderReasonSchema)) body: OrderReasonInput,
+    @Body(new ZodValidationPipe(revertDeliverySchema)) body: RevertDeliveryInput,
     @CurrentUser() actor: AuthUser,
     @RequestMetaParam() meta: RequestMeta,
   ): Promise<OrderItemResponse> {

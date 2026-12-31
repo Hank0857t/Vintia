@@ -22,7 +22,12 @@ import { RedisService } from '../src/common/redis/redis.service';
 import { ApisperuIdentityLookup } from '../src/fiados/apisperu-identity-lookup';
 import { DocumentLookupCache } from '../src/fiados/document-lookup-cache';
 import type { PrismaService } from '../src/prisma/prisma.service';
-import { groupOrderItemsForConsumption, type GroupableOrderItem } from '@vintia/shared';
+import {
+  allocateGroupDiscount,
+  createRandomId,
+  groupOrderItemsForConsumption,
+  type GroupableOrderItem,
+} from '@vintia/shared';
 
 const prisma = new PrismaClient();
 
@@ -549,6 +554,70 @@ test('consumo: agrupa el mismo producto, presentacion, opciones, canal y nota', 
   assert.equal(grouped[1]?.lineTotal, '20.00');
   assert.equal(grouped[2]?.label, 'Pilsen 355ml (Botella)');
   assert.equal(grouped[3]?.optionsLabel, 'Hielo (+S/ 2.00)');
+});
+
+test('random id: usa randomUUID y cae a getRandomValues o fallback en contexto inseguro', () => {
+  assert.equal(createRandomId({ randomUUID: () => 'uuid-1' }), 'uuid-1');
+  const fromBytes = createRandomId({
+    getRandomValues: (array) => {
+      array.fill(0xab);
+      return array;
+    },
+  });
+  assert.match(
+    fromBytes,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  const fallback = createRandomId({});
+  assert.ok(fallback.length >= 8 && fallback.length <= 128);
+  assert.notEqual(createRandomId({}), fallback);
+});
+
+test('descuento agrupado: reparte porcentaje y monto fijo entre comandas originales', () => {
+  const targets = [
+    { orderItemId: 11, quantity: 1, unitPrice: '10.00' },
+    { orderItemId: 12, quantity: 1, unitPrice: '10.00' },
+    { orderItemId: 13, quantity: 1, unitPrice: '10.00' },
+    { orderItemId: 14, quantity: 1, unitPrice: '10.00' },
+  ];
+  assert.deepEqual(
+    allocateGroupDiscount(targets, { type: 'FIXED', value: 10, affectedQuantity: 2 }),
+    [
+      { orderItemId: 11, discount: { type: 'FIXED', value: 5, quantity: 1 } },
+      { orderItemId: 12, discount: { type: 'FIXED', value: 5, quantity: 1 } },
+      { orderItemId: 13, discount: null },
+      { orderItemId: 14, discount: null },
+    ],
+  );
+  assert.deepEqual(
+    allocateGroupDiscount(
+      [
+        { orderItemId: 21, quantity: 2, unitPrice: '10.00' },
+        { orderItemId: 22, quantity: 2, unitPrice: '10.00' },
+      ],
+      { type: 'PERCENT', value: 10, affectedQuantity: 2.5 },
+    ),
+    [
+      { orderItemId: 21, discount: { type: 'PERCENT', value: 10, quantity: 2 } },
+      { orderItemId: 22, discount: { type: 'PERCENT', value: 10, quantity: 0.5 } },
+    ],
+  );
+  const rounded = allocateGroupDiscount(
+    [
+      { orderItemId: 31, quantity: 1, unitPrice: '10.00' },
+      { orderItemId: 32, quantity: 1, unitPrice: '10.00' },
+      { orderItemId: 33, quantity: 1, unitPrice: '10.00' },
+    ],
+    { type: 'FIXED', value: 1, affectedQuantity: 3 },
+  );
+  assert.deepEqual(
+    rounded.map((entry) => entry.discount?.value),
+    [0.33, 0.33, 0.34],
+  );
+  assert.deepEqual(
+    allocateGroupDiscount(targets, { type: 'PERCENT', value: 10, affectedQuantity: 0 }),
+    targets.map((target) => ({ orderItemId: target.orderItemId, discount: null })),
+  );
 });
 
 test('imagenes: sharp recorta GIF animado conservando los fotogramas', async () => {

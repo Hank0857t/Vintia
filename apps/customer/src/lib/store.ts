@@ -1,3 +1,4 @@
+import { createRandomId } from '@vintia/shared';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { roundQty } from './quantity';
@@ -172,11 +173,11 @@ const DEVICE_KEY = 'vintia.customer.deviceId';
 export function getDeviceId(): string {
   const existing = window.localStorage.getItem(DEVICE_KEY);
   if (existing && existing.length >= 8) return existing;
-  const created = crypto.randomUUID();
+  const created = createRandomId();
   window.localStorage.setItem(DEVICE_KEY, created);
   return created;
 }
 
 export function newIdempotencyKey(): string {
-  return crypto.randomUUID();
+  return createRandomId();
 }
