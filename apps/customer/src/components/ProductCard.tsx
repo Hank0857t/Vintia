@@ -29,6 +29,7 @@ export function ProductCard({
   canAdd,
   index,
   highlighted = false,
+  featured = false,
   domId,
   onAdd,
   onQuantity,
@@ -38,6 +39,8 @@ export function ProductCard({
   canAdd: boolean;
   index: number;
   highlighted?: boolean;
+  /** Tarjeta de carrusel: acción en fila propia y sin `nowrap` en pantallas anchas. */
+  featured?: boolean;
   /** `null` evita ids duplicados cuando la tarjeta también aparece en Destacados. */
   domId?: string | null;
   onAdd: (selection: ProductSelection) => void;
@@ -89,7 +92,7 @@ export function ProductCard({
     <article
       id={domId === null ? undefined : (domId ?? `menu-product-${product.id}`)}
       data-guide="menu-product"
-      className={`animate-rise hover-lift flex flex-wrap items-stretch gap-3 rounded-[1.45rem] border bg-surface p-3.5 transition-[border-color,box-shadow] duration-300 sm:flex-nowrap ${
+      className={`animate-rise hover-lift flex flex-wrap items-stretch gap-3 rounded-[1.45rem] border bg-surface p-3.5 transition-[border-color,box-shadow] duration-300 ${featured ? '' : 'sm:flex-nowrap'} ${
         highlighted
           ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/35'
           : 'border-line'
@@ -179,13 +182,15 @@ export function ProductCard({
             <div
               role="group"
               aria-label={`${product.name}: consumo en local o para llevar`}
-              className="mt-1.5 inline-flex rounded-full border border-line bg-canvas p-0.5"
+              className={`mt-1.5 inline-flex rounded-full border border-line bg-canvas p-0.5 ${
+                featured ? 'whitespace-nowrap' : ''
+              }`}
             >
               <button
                 type="button"
                 aria-pressed={selectedChannel === 'LOCAL'}
                 onClick={() => setSelectedChannel('LOCAL')}
-                className={`press rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                className={`press rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
                   selectedChannel === 'LOCAL'
                     ? 'bg-[var(--brand)] text-[var(--brand-ink)]'
                     : 'text-muted hover:text-ink'
@@ -197,7 +202,7 @@ export function ProductCard({
                 type="button"
                 aria-pressed={selectedChannel === 'PARA_LLEVAR'}
                 onClick={() => setSelectedChannel('PARA_LLEVAR')}
-                className={`press rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                className={`press rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
                   selectedChannel === 'PARA_LLEVAR'
                     ? 'bg-[var(--brand)] text-[var(--brand-ink)]'
                     : 'text-muted hover:text-ink'
@@ -235,7 +240,13 @@ export function ProductCard({
         </div>
       </div>
 
-      <div className="ml-auto flex shrink-0 items-center">
+      <div
+        className={
+          featured
+            ? 'flex w-full shrink-0 items-center justify-end'
+            : 'ml-auto flex shrink-0 items-center'
+        }
+      >
         {!hasOptionGroups && quantity > 0 ? (
           <div className="animate-pop inline-flex items-center rounded-2xl border border-line bg-canvas p-0.5">
             <button

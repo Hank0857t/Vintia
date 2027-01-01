@@ -912,13 +912,14 @@ export function MenuScreen({ qrToken }: { qrToken: string }): React.JSX.Element 
                           {featured.map((product, index) => (
                             <div
                               key={product.id}
-                              className="w-[19rem] max-w-[86vw] shrink-0 snap-start"
+                              className="w-[19rem] max-w-[calc(100vw-2rem)] shrink-0 snap-start"
                             >
                               <ProductCard
                                 product={product}
                                 cart={cart}
                                 canAdd={canAdd}
                                 index={index}
+                                featured
                                 domId={null}
                                 onAdd={(selection) => addProductToCart(product, selection)}
                                 onQuantity={(presentationId, saleChannel, next, optionIds) =>
