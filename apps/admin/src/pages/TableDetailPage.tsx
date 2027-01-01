@@ -1789,7 +1789,7 @@ export function TableDetailPage(): React.JSX.Element {
                       </span>
                       <h2 className="text-sm font-semibold text-ink">Registrar pedido</h2>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="ml-auto flex items-center gap-2">
                       {draftItems.length > 0 ? (
                         <Button
                           variant="ghost"
@@ -1922,7 +1922,7 @@ export function TableDetailPage(): React.JSX.Element {
                                   </span>
                                   <span className="min-w-0 flex-1">
                                     <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                      <span className="truncate text-sm font-medium text-ink">
+                                      <span className="line-clamp-2 break-words text-sm font-medium text-ink">
                                         {product.name}
                                       </span>
                                       {presentation ? (
@@ -1936,32 +1936,32 @@ export function TableDetailPage(): React.JSX.Element {
                                         </span>
                                       ) : null}
                                     </span>
-                                    <span className="mt-0.5 block truncate text-[11px] text-muted">
+                                    <span className="mt-0.5 block break-words text-[11px] text-muted">
                                       {[product.brand?.name, product.category.name]
                                         .filter(Boolean)
                                         .join(' / ')}
                                     </span>
-                                  </span>
-                                  <span className="shrink-0 text-right">
-                                    <span className="block text-sm font-semibold tabular-nums text-ink">
-                                      S/ {price}
-                                    </span>
-                                    {takeawayPrice !== price ? (
-                                      <span className="block text-[10px] text-muted">
-                                        Llevar S/ {takeawayPrice}
+                                    <span className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                      <span className="text-sm font-semibold tabular-nums text-ink">
+                                        S/ {price}
                                       </span>
-                                    ) : null}
-                                    <span
-                                      className={cn(
-                                        'mt-0.5 block text-[10px] font-semibold',
-                                        outOfStock
-                                          ? 'text-rose-300'
-                                          : stock <= 5
-                                            ? 'text-amber-300'
-                                            : 'text-muted',
-                                      )}
-                                    >
-                                      {outOfStock ? 'Agotado' : `Stock ${formatQty(stock)}`}
+                                      {takeawayPrice !== price ? (
+                                        <span className="text-[10px] text-muted">
+                                          Llevar S/ {takeawayPrice}
+                                        </span>
+                                      ) : null}
+                                      <span
+                                        className={cn(
+                                          'text-[10px] font-semibold',
+                                          outOfStock
+                                            ? 'text-rose-300'
+                                            : stock <= 5
+                                              ? 'text-amber-300'
+                                              : 'text-muted',
+                                        )}
+                                      >
+                                        {outOfStock ? 'Agotado' : `Stock ${formatQty(stock)}`}
+                                      </span>
                                     </span>
                                   </span>
                                   <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-panel text-muted transition-colors group-hover:bg-accent/15 group-hover:text-accent">
