@@ -1,6 +1,6 @@
 import { Loader2 } from './icons';
 import { useEffect, useState, type ComponentPropsWithRef, type ReactNode } from 'react';
-import { formatQty, parseQty, roundQty } from '../lib/quantity';
+import { formatQtyExact, parseQty, roundQty } from '../lib/quantity';
 
 export function cn(...inputs: Array<string | false | null | undefined>): string {
   return inputs.filter(Boolean).join(' ');
@@ -115,9 +115,9 @@ export function QuantityInput({
   min?: number;
   max?: number;
 }): React.JSX.Element {
-  const [text, setText] = useState(formatQty(value));
+  const [text, setText] = useState(formatQtyExact(value));
   useEffect(() => {
-    setText(formatQty(value));
+    setText(formatQtyExact(value));
   }, [value]);
   return (
     <input
@@ -140,11 +140,11 @@ export function QuantityInput({
       onBlur={(event) => {
         const parsed = parseQty(event.target.value);
         if (parsed === null) {
-          setText(formatQty(value));
+          setText(formatQtyExact(value));
         } else {
           const clamped = roundQty(Math.min(max ?? parsed, Math.max(min, parsed)));
           if (clamped !== value) onChange(clamped);
-          setText(formatQty(clamped));
+          setText(formatQtyExact(clamped));
         }
         onBlur?.(event);
       }}

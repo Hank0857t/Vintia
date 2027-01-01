@@ -582,7 +582,7 @@ export function CashPage(): React.JSX.Element {
               >
                 <TrendingDown className="h-3.5 w-3.5" aria-hidden="true" />
                 Caja abierta
-                <span className="rounded-full bg-black/15 px-1.5 text-[10px] font-semibold">
+                <span className="rounded-full bg-black/10 px-1.5 text-[10px] font-semibold">
                   {current.movements.length}
                 </span>
               </Button>
@@ -593,7 +593,7 @@ export function CashPage(): React.JSX.Element {
               >
                 Historial de movimientos
                 {historyQuery.data ? (
-                  <span className="rounded-full bg-black/15 px-1.5 text-[10px] font-semibold">
+                  <span className="rounded-full bg-black/10 px-1.5 text-[10px] font-semibold">
                     {historyTotal}
                   </span>
                 ) : null}

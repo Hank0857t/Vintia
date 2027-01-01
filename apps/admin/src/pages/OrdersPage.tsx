@@ -11,7 +11,7 @@ import {
   PageHeader,
 } from '../components/ui';
 import { api, errorMessage } from '../lib/api';
-import { formatTime } from '../lib/format';
+import { formatQty, formatTime } from '../lib/format';
 import type { OrderItemResponse, OrderListResponse } from '../lib/types';
 
 export const ORDER_STATUS_LABEL: Record<OrderItemResponse['status'], string> = {
@@ -117,7 +117,7 @@ export function OrdersPage(): React.JSX.Element {
               {option.label}
               <span
                 className={`min-w-5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
-                  activeFilter ? 'bg-black/15 text-accent-ink' : 'bg-panel text-muted'
+                  activeFilter ? 'bg-black/10 text-accent-ink' : 'bg-panel text-muted'
                 }`}
               >
                 {countFor(option.key)}
@@ -158,7 +158,7 @@ export function OrdersPage(): React.JSX.Element {
                         {item.product.name}{item.presentationName ? ` (${item.presentationName})` : ''}
                       </h2>
                       <p className="mt-0.5 text-xs text-muted">
-                        {item.product.area.name} · {item.quantity} × S/ {item.unitPrice}
+                        {item.product.area.name} · {formatQty(item.quantity)} × S/ {item.unitPrice}
                       </p>
                     </div>
                   </div>

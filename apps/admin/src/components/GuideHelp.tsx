@@ -253,7 +253,7 @@ export function GuideHelp(): React.JSX.Element | null {
                     <span
                       className={cn(
                         'rounded-full px-1.5 py-0.5 text-[10px] leading-none',
-                        active ? 'bg-black/15' : 'bg-panel',
+                        active ? 'bg-black/10' : 'bg-panel',
                       )}
                     >
                       {option.count}

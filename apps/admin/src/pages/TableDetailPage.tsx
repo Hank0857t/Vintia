@@ -67,7 +67,7 @@ import {
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
 import { cn } from '../lib/cn';
-import { formatDateTime, formatQty, formatTime, roundQty } from '../lib/format';
+import { formatDateTime, formatQty, formatQtyExact, formatTime, roundQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import { normalizeSearch } from '../lib/search';
 import { printInternalTicket, type TicketLine } from '../lib/ticket';
@@ -801,7 +801,7 @@ export function TableDetailPage(): React.JSX.Element {
         }
         if (!Number.isFinite(quantity) || quantity <= 0 || quantity > line.quantity) {
           throw new Error(
-            `La cantidad con descuento de ${line.label} debe ser mayor a 0 y no superar ${formatQty(line.quantity)}.`,
+            `La cantidad con descuento de ${line.label} debe ser mayor a 0 y no superar ${formatQtyExact(line.quantity)}.`,
           );
         }
         if (
@@ -1407,7 +1407,7 @@ export function TableDetailPage(): React.JSX.Element {
           unitPrice: first.unitPrice,
           type,
           value,
-          discountQuantity: formatQty(
+          discountQuantity: formatQtyExact(
             discounted.length > 0 ? discountQuantity : quantity,
           ),
         };
@@ -1927,7 +1927,7 @@ export function TableDetailPage(): React.JSX.Element {
                                       </span>
                                       {presentation ? (
                                         <span className="rounded bg-panel px-1.5 py-0.5 text-[10px] font-semibold text-accent">
-                                          {presentation.name} ? {presentation.factor} {product.unit}
+                                          {presentation.name} · {formatQty(presentation.factor)} {product.unit}
                                         </span>
                                       ) : null}
                                       {inDraft ? (
@@ -1961,7 +1961,7 @@ export function TableDetailPage(): React.JSX.Element {
                                             : 'text-muted',
                                       )}
                                     >
-                                      {outOfStock ? 'Agotado' : `Stock ${stock}`}
+                                      {outOfStock ? 'Agotado' : `Stock ${formatQty(stock)}`}
                                     </span>
                                   </span>
                                   <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-panel text-muted transition-colors group-hover:bg-accent/15 group-hover:text-accent">
@@ -2040,11 +2040,17 @@ export function TableDetailPage(): React.JSX.Element {
                                   <button
                                     type="button"
                                     aria-label={`Quitar una unidad de ${item.name}`}
-                                    disabled={item.quantity <= 0.001}
-                                    onClick={() =>
-                                      setDraftQuantity(draftKey(item.productId, item.presentationId, item.saleChannel, item.optionIds), Math.max(0.001, roundQty(item.quantity - 1)))
-                                    }
-                                    className="flex h-full w-8 items-center justify-center text-muted transition-colors hover:text-ink disabled:opacity-35"
+                                    onClick={() => {
+                                      const key = draftKey(
+                                        item.productId,
+                                        item.presentationId,
+                                        item.saleChannel,
+                                        item.optionIds,
+                                      );
+                                      if (item.quantity <= 1) removeDraftItem(key);
+                                      else setDraftQuantity(key, roundQty(item.quantity - 1));
+                                    }}
+                                    className="flex h-full w-8 items-center justify-center text-muted transition-colors hover:text-ink"
                                   >
                                     <Minus className="h-3.5 w-3.5" aria-hidden="true" />
                                   </button>

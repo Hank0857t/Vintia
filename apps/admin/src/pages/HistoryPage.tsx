@@ -516,7 +516,7 @@ export function HistoryPage({ mine = false }: { mine?: boolean }): React.JSX.Ele
                             onClick={() =>
                               setExpandedId((current) => (current === item.id ? null : item.id))
                             }
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-panel/70 text-muted transition-colors hover:bg-panel hover:text-ink"
+                            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-line bg-panel/70 text-muted transition-colors hover:bg-panel hover:text-ink sm:h-8 sm:w-8"
                           >
                             <ChevronDown
                               className={cn(

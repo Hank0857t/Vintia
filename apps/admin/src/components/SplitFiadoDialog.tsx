@@ -8,7 +8,7 @@ import { Combobox } from './Combobox';
 import { DatePicker } from './DatePicker';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { cn } from '../lib/cn';
-import { formatQty, parseQty, roundQty } from '../lib/format';
+import { formatQty, formatQtyExact, parseQty, roundQty } from '../lib/format';
 import type {
   CheckResponse,
   CustomerListResponse,
@@ -253,7 +253,7 @@ export function SplitFiadoDialog({
         );
         if (Math.abs(assigned - item.quantity) > 0.0005) {
           throw new Error(
-            `Las cantidades de "${item.product.name}" deben sumar exactamente ${formatQty(item.quantity)} (asignadas: ${formatQty(assigned)}).`,
+            `Las cantidades de "${item.product.name}" deben sumar exactamente ${formatQtyExact(item.quantity)} (asignadas: ${formatQtyExact(assigned)}).`,
           );
         }
       }

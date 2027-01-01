@@ -257,7 +257,7 @@ export function Layout(): React.JSX.Element {
           )}
         >
           {!isCollapsed ? (
-            <p className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted/70">
+            <p className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted">
               {group.group}
             </p>
           ) : null}

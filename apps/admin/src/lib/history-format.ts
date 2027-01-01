@@ -1,4 +1,4 @@
-import { formatDateTime } from './format';
+import { formatDateTime, formatQty } from './format';
 import type { HistoryItemResponse } from './types';
 
 export interface HistoryDetailRow {
@@ -362,6 +362,26 @@ const MONEY_FIELDS = new Set([
 
 const PERCENT_FIELDS = new Set(['taxRate']);
 
+const QUANTITY_FIELDS = new Set([
+  'quantity',
+  'minStock',
+  'previousQuantity',
+  'newQuantity',
+  'stockBefore',
+  'stockAfter',
+  'initialStock',
+  'baseQuantity',
+  'returnedBase',
+  'discountQuantity',
+  'volumeDiscountMinQuantity',
+  'quantityMoved',
+  'fromQuantity',
+  'toQuantity',
+  'requestedQuantity',
+  'approvedQuantity',
+  'factor',
+]);
+
 const HIDDEN_DETAIL_KEYS = new Set([
   'alias',
   'areaId',
@@ -444,7 +464,7 @@ function formatMoneyValue(value: unknown): string {
 
 function formatQuantityValue(value: unknown): string {
   const number = Number(value);
-  return Number.isFinite(number) ? String(Number(number.toFixed(3))) : String(value);
+  return Number.isFinite(number) ? formatQty(number) : String(value);
 }
 
 function formatDateOnly(value: string): string {
@@ -465,6 +485,7 @@ function formatValue(key: string, value: unknown): string {
   if (typeof value === 'number') {
     if (MONEY_FIELDS.has(key)) return formatMoneyValue(value);
     if (PERCENT_FIELDS.has(key)) return `${value}%`;
+    if (QUANTITY_FIELDS.has(key)) return formatQuantityValue(value);
     return String(value);
   }
   if (typeof value === 'string') {
@@ -473,6 +494,7 @@ function formatValue(key: string, value: unknown): string {
     if (VALUE_LABELS[value]) return VALUE_LABELS[value];
     if (MONEY_FIELDS.has(key)) return formatMoneyValue(value);
     if (PERCENT_FIELDS.has(key)) return `${value}%`;
+    if (QUANTITY_FIELDS.has(key)) return formatQuantityValue(value);
     if (/^\d{4}-\d{2}-\d{2}T/.test(value)) return formatDateTime(value);
     if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return formatDateOnly(value);
     return value;

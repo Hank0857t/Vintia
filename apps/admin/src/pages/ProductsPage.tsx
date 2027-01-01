@@ -29,7 +29,7 @@ import {
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { cn } from '../lib/cn';
-import { formatQty } from '../lib/format';
+import { formatQty, formatQtyExact } from '../lib/format';
 import { useAuthStore } from '../lib/auth-store';
 import { usePermissions } from '../lib/permissions';
 import { useDebouncedValue } from '../lib/use-debounced-value';
@@ -332,7 +332,7 @@ export const PresentationManager = forwardRef<
                       step="0.001"
                       min="0.001"
                       placeholder="Factor"
-                      value={presentation.factor}
+                      value={formatQtyExact(presentation.factor)}
                       onChange={(event) =>
                         updatePresentation(presentation.id, { factor: event.target.value })
                       }
@@ -365,7 +365,11 @@ export const PresentationManager = forwardRef<
                       step="0.001"
                       min="0"
                       placeholder="Desde unidades"
-                      value={presentation.volumeDiscountMinQuantity ?? ''}
+                      value={
+                        presentation.volumeDiscountMinQuantity
+                          ? formatQtyExact(presentation.volumeDiscountMinQuantity)
+                          : ''
+                      }
                       onChange={(event) =>
                         updatePresentation(presentation.id, {
                           volumeDiscountMinQuantity: event.target.value || null,
@@ -411,7 +415,7 @@ export const PresentationManager = forwardRef<
                         </Badge>
                       </p>
                       <p className="mt-0.5 text-[11px] text-muted">
-                        1 {presentation.name} = {presentation.factor} {unit} · Local S/{' '}
+                        1 {presentation.name} = {formatQty(presentation.factor)} {unit} · Local S/{' '}
                         {presentation.salePrice} · Llevar S/ {presentation.takeawayPrice}
                         {presentation.volumeDiscountMinQuantity &&
                         presentation.volumeDiscountPercent
@@ -691,14 +695,14 @@ export function ProductsPage(): React.JSX.Element {
       salePrice: product.salePrice,
       takeawayPrice: product.takeawayPrice,
       volumeDiscountMinQuantity: product.volumeDiscountMinQuantity
-        ? formatQty(product.volumeDiscountMinQuantity)
+        ? formatQtyExact(product.volumeDiscountMinQuantity)
         : '',
       volumeDiscountPercent: product.volumeDiscountPercent ?? '',
       cost: product.cost,
       taxRate: product.taxRate,
       priceIncludesIgv: product.priceIncludesIgv,
       unitId: String(product.unitId),
-      minStock: product.stock.minStock,
+      minStock: formatQtyExact(product.stock.minStock),
       initialStock: '0',
       initialStockReason: '',
       isActive: product.isActive,
@@ -1196,12 +1200,12 @@ export function ProductsPage(): React.JSX.Element {
                       product.stock.lowStock ? 'text-amber-300' : 'text-ink'
                     }`}
                   >
-                    {product.stock.quantity}
+                    {formatQty(product.stock.quantity)}
                     <span className="ml-1 text-[11px] font-normal text-muted">
                       {product.unit}
                     </span>
                   </p>
-                  <p className="text-[10px] text-muted">Mín. {product.stock.minStock}</p>
+                  <p className="text-[10px] text-muted">Mín. {formatQty(product.stock.minStock)}</p>
                 </div>
               </div>
 
@@ -1213,7 +1217,7 @@ export function ProductsPage(): React.JSX.Element {
                         key={presentation.id}
                         tone={presentation.isActive ? 'neutral' : 'danger'}
                       >
-                        {presentation.name} S/ {presentation.salePrice}{presentation.takeawayPrice !== presentation.salePrice ? ` / Llevar ${presentation.takeawayPrice}` : ''} · {presentation.factor}{' '}
+                        {presentation.name} S/ {presentation.salePrice}{presentation.takeawayPrice !== presentation.salePrice ? ` / Llevar ${presentation.takeawayPrice}` : ''} · {formatQty(presentation.factor)}{' '}
                         {product.unit}
                       </Badge>
                     ))}

@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { cn } from '../lib/cn';
-import { formatQty, parseQty, roundQty } from '../lib/format';
+import { formatQtyExact, parseQty, roundQty } from '../lib/format';
 import { RouteHelpButton } from './RouteHelpButton';
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -82,9 +82,9 @@ export function QuantityInput({
   min?: number;
   max?: number;
 }): React.JSX.Element {
-  const [text, setText] = useState(formatQty(value));
+  const [text, setText] = useState(formatQtyExact(value));
   useEffect(() => {
-    setText(formatQty(value));
+    setText(formatQtyExact(value));
   }, [value]);
   return (
     <Input
@@ -104,11 +104,11 @@ export function QuantityInput({
       onBlur={(event) => {
         const parsed = parseQty(event.target.value);
         if (parsed === null) {
-          setText(formatQty(value));
+          setText(formatQtyExact(value));
         } else {
           const clamped = roundQty(Math.min(max ?? parsed, Math.max(min, parsed)));
           if (clamped !== value) onChange(clamped);
-          setText(formatQty(clamped));
+          setText(formatQtyExact(clamped));
         }
         onBlur?.(event);
       }}
@@ -319,7 +319,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium',
+        'inline-flex items-center whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium',
         badgeTones[tone],
       )}
     >
@@ -338,27 +338,34 @@ export function PageHeader({
   actions?: ReactNode;
 }): React.JSX.Element {
   return (
-    <header
-      data-tour="page-header"
-      className="mb-5 flex flex-wrap items-start justify-between gap-3"
-    >
-      <div>
-        <h1 className="font-display text-[1.5rem] font-semibold leading-tight tracking-tight text-ink sm:text-[1.8rem]">
-          {title}
-        </h1>
-        {subtitle ? (
-          <p className="mt-1 max-w-2xl text-sm leading-snug text-muted sm:text-[13px]">
-            {subtitle}
-          </p>
-        ) : null}
+    <header data-tour="page-header" className="mb-5 flex flex-wrap items-start justify-between gap-x-2 gap-y-3">
+      <div className="flex min-w-0 flex-1 items-start justify-between gap-3 sm:contents">
+        <div className="min-w-0">
+          <h1 className="font-display text-[1.5rem] font-semibold leading-tight tracking-tight text-ink sm:text-[1.8rem]">
+            {title}
+          </h1>
+          {subtitle ? (
+            <p className="mt-1 max-w-2xl text-sm leading-snug text-muted sm:text-[13px]">
+              {subtitle}
+            </p>
+          ) : null}
+        </div>
+        <div className="shrink-0 sm:hidden">
+          <RouteHelpButton fallbackTitle={title} />
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="contents sm:flex sm:items-center sm:gap-2">
         {actions ? (
-          <div data-tour="page-actions" className="flex flex-wrap items-center gap-2">
+          <div
+            data-tour="page-actions"
+            className="flex w-full flex-wrap items-center gap-2 sm:w-auto"
+          >
             {actions}
           </div>
         ) : null}
-        <RouteHelpButton fallbackTitle={title} />
+        <div className="hidden sm:block">
+          <RouteHelpButton fallbackTitle={title} />
+        </div>
       </div>
     </header>
   );

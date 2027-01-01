@@ -21,7 +21,7 @@ import {
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { cn } from '../lib/cn';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, formatQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import type {
   ProductListResponse,
@@ -43,11 +43,6 @@ const EMPTY_LINE: PurchaseLine = {
   quantity: '1',
   unitCost: '',
 };
-
-function formatQty(value: string): string {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? String(parsed) : value;
-}
 
 function lineSubtotal(line: PurchaseLine): number {
   const quantity = Number(line.quantity);
@@ -404,7 +399,7 @@ export function PurchasesPage(): React.JSX.Element {
                       (item) =>
                         `${formatQty(item.quantity)} × ${item.product.name}${
                           item.presentationName
-                            ? ` (${item.presentationName}: ${item.baseQuantity} ${item.product.unit})`
+                            ? ` (${item.presentationName}: ${formatQty(item.baseQuantity)} ${item.product.unit})`
                             : ''
                         }`,
                     )
@@ -670,7 +665,7 @@ export function PurchasesPage(): React.JSX.Element {
                   </option>
                   {activePresentations.map((presentation) => (
                     <option key={presentation.id} value={presentation.id}>
-                      {presentation.name} ({presentation.factor} {lineProduct?.unit})
+                      {presentation.name} ({formatQty(presentation.factor)} {lineProduct?.unit})
                     </option>
                   ))}
                 </Select>

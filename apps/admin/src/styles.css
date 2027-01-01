@@ -7,14 +7,14 @@
   --color-panel: #f1f1f4;
   --color-line: #e4e4e7;
   --color-ink: #18181b;
-  --color-muted: #71717a;
-  --color-accent: #d6336c;
-  --color-accent-hover: #b92b5b;
+  --color-muted: #63636d;
+  --color-accent: #a61d46;
+  --color-accent-hover: #8b183b;
   --color-accent-ink: #ffffff;
   --color-secondary: #d97706;
-  --color-danger: #dc2626;
-  --color-success: #15803d;
-  --color-info: #2563eb;
+  --color-danger: #b91c1c;
+  --color-success: #116232;
+  --color-info: #1d4ed8;
   --font-sans: "Inter", system-ui, sans-serif;
   --font-display: "Inter", system-ui, sans-serif;
   --font-promo: "Inter", system-ui, sans-serif;
@@ -78,20 +78,20 @@ html:not([data-theme='dark']) {
   --color-amber-400: #d97706;
   --color-amber-500: #d97706;
   --color-emerald-200: #166534;
-  --color-emerald-300: #15803d;
-  --color-emerald-400: #15803d;
+  --color-emerald-300: #116232;
+  --color-emerald-400: #116232;
   --color-emerald-500: #15803d;
   --color-red-200: #991b1b;
-  --color-red-300: #b91c1c;
+  --color-red-300: #991b1b;
   --color-red-500: #dc2626;
   --color-rose-200: #9f1239;
   --color-rose-300: #be123c;
   --color-rose-400: #be123c;
   --color-rose-500: #e11d48;
   --color-sky-100: #1e40af;
-  --color-sky-200: #1d4ed8;
-  --color-sky-300: #2563eb;
-  --color-sky-400: #2563eb;
+  --color-sky-200: #1e40af;
+  --color-sky-300: #1d4ed8;
+  --color-sky-400: #1d4ed8;
   --color-sky-500: #2563eb;
 }
 
@@ -264,7 +264,7 @@ select {
     min-height: 44px;
   }
 
-  button {
+  button:not([role='switch']) {
     min-height: 40px;
   }
 }

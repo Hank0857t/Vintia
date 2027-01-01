@@ -17,13 +17,9 @@ import {
 } from '../components/ui';
 import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, formatQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import type { AdjustmentListResponse, ProductListResponse } from '../lib/types';
-
-function formatQty(value: number): string {
-  return Number.isFinite(value) ? String(Number(value.toFixed(3))) : '0';
-}
 
 export function AdjustmentsPage(): React.JSX.Element {
   const navigate = useNavigate();

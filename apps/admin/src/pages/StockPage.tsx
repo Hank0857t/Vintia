@@ -17,7 +17,7 @@ import {
   Select,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
-import { formatDateTime } from '../lib/format';
+import { formatDateTime, formatQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import { normalizeSearch } from '../lib/search';
 import type { StockItemResponse } from '../lib/types';
@@ -147,7 +147,7 @@ export function StockPage(): React.JSX.Element {
                 options={items.map((item) => ({
                   value: String(item.productId),
                   label: item.product.name,
-                  description: `${item.quantity} ${item.product.unit} · ${item.product.category.name}`,
+                  description: `${formatQty(item.quantity)} ${item.product.unit} · ${item.product.category.name}`,
                   keywords: `${item.product.sku ?? ''} ${item.product.area.name}`,
                 }))}
               />
@@ -235,7 +235,7 @@ export function StockPage(): React.JSX.Element {
           <div className="min-w-0">
             <p className="text-[10px] uppercase leading-tight tracking-wide text-muted sm:text-[11px]">Unidades totales</p>
             <p className="font-mono break-all text-lg font-semibold leading-tight text-ink sm:text-2xl">
-              {Number(totalUnits.toFixed(3))}
+              {formatQty(totalUnits)}
             </p>
           </div>
         </Card>
@@ -369,14 +369,14 @@ export function StockPage(): React.JSX.Element {
                         item.lowStock ? 'text-amber-300' : 'text-ink'
                       }`}
                     >
-                      {item.quantity}
+                      {formatQty(item.quantity)}
                       <span className="ml-1 text-xs font-normal text-muted">
                         {item.product.unit}
                       </span>
                     </p>
                   </div>
                   <div className="text-right text-xs text-muted">
-                    <p>Mínimo {item.minStock}</p>
+                    <p>Mínimo {formatQty(item.minStock)}</p>
                     <p className="mt-0.5">{item.product.area.name}</p>
                   </div>
                 </div>

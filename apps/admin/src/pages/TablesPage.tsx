@@ -24,6 +24,7 @@ import {
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { cn } from '../lib/cn';
+import { formatQty } from '../lib/format';
 import { normalizeSearch } from '../lib/search';
 import { usePermissions } from '../lib/permissions';
 import type { TableResponse } from '../lib/types';
@@ -744,7 +745,7 @@ export function TablesPage(): React.JSX.Element {
                   >
                     <span className="min-w-0">
                       <span className="font-medium text-ink">
-                        {item.quantity} × {item.name}
+                        {formatQty(item.quantity)} × {item.name}
                       </span>
                       {item.notes ? (
                         <span className="mt-0.5 block text-xs text-muted">{item.notes}</span>

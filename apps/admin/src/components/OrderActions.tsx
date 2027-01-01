@@ -13,7 +13,7 @@ import { useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
-import { formatQty, roundQty } from '../lib/format';
+import { formatQty, formatQtyExact, roundQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import type { OrderItemResponse } from '../lib/types';
 import { Button, Dialog, Field, Input, Textarea } from './ui';
@@ -119,7 +119,7 @@ export function OrderActions({ items }: { items: OrderItemResponse[] }): React.J
       setReason('');
       setRevertQuantity(
         action === 'revertir'
-          ? formatQty(roundQty(items.reduce((sum, target) => sum + target.quantity, 0)))
+          ? formatQtyExact(roundQty(items.reduce((sum, target) => sum + target.quantity, 0)))
           : '',
       );
       setReasonError(null);
@@ -148,7 +148,7 @@ export function OrderActions({ items }: { items: OrderItemResponse[] }): React.J
       const quantity = Number(revertQuantity);
       if (!Number.isFinite(quantity) || quantity <= 0 || quantity > totalQuantity) {
         setReasonError(
-          `La cantidad a revertir debe ser mayor a 0 y no superar ${formatQty(totalQuantity)}.`,
+          `La cantidad a revertir debe ser mayor a 0 y no superar ${formatQtyExact(totalQuantity)}.`,
         );
         return;
       }

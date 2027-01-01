@@ -35,6 +35,8 @@ export interface TicketData {
   footer?: string;
 }
 
+import { formatQty } from './format';
+
 export function escapeTicketHtml(value: string): string {
   return value
     .replaceAll('&', '&amp;')
@@ -42,12 +44,6 @@ export function escapeTicketHtml(value: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
-}
-
-function formatTicketQty(value: number | string): string {
-  const num = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(num)) return String(value);
-  return Number.isInteger(num) ? String(num) : num.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
 }
 
 export function buildInternalTicketHtml(
@@ -82,7 +78,7 @@ export function buildInternalTicketHtml(
         .filter(Boolean)
         .join(' ');
       return `<tr>
-        <td class="qty">${escapeTicketHtml(formatTicketQty(item.quantity))}×</td>
+        <td class="qty">${escapeTicketHtml(formatQty(item.quantity))}×</td>
         <td>
           <div class="name">${escapeTicketHtml(item.name)}</div>
           ${sub ? `<div class="sub">${sub}</div>` : ''}

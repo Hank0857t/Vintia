@@ -27,7 +27,7 @@ import {
 } from '../components/ProductOptionsDialog';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
-import { formatDateTime, formatQty, parseQty, roundQty } from '../lib/format';
+import { formatDateTime, formatQty, formatQtyExact, parseQty, roundQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import { printInternalTicket, type TicketData, type TicketPayment } from '../lib/ticket';
 import type {
@@ -447,7 +447,7 @@ export function MostradorPage(): React.JSX.Element {
             const parsedQty = parseQty(line.discountQuantity);
             if (parsedQty === null || parsedQty > line.quantity) {
               throw new Error(
-                `La cantidad con descuento de ${line.name} debe ser mayor a 0 y no superar ${formatQty(line.quantity)}.`,
+                `La cantidad con descuento de ${line.name} debe ser mayor a 0 y no superar ${formatQtyExact(line.quantity)}.`,
               );
             }
             quantity = parsedQty;
@@ -929,14 +929,16 @@ export function MostradorPage(): React.JSX.Element {
                           <button
                             type="button"
                             aria-label={`Quitar una unidad de ${line.name}`}
-                            disabled={line.quantity <= 0.001}
-                            onClick={() =>
-                              setQuantity(
-                                line.key,
-                                Math.max(0.001, roundQty(line.quantity - 1)),
-                              )
-                            }
-                            className="flex h-full w-8 items-center justify-center text-muted hover:text-ink disabled:opacity-35"
+                            onClick={() => {
+                              if (line.quantity <= 1) {
+                                setLines((current) =>
+                                  current.filter((item) => item.key !== line.key),
+                                );
+                              } else {
+                                setQuantity(line.key, roundQty(line.quantity - 1));
+                              }
+                            }}
+                            className="flex h-full w-8 items-center justify-center text-muted hover:text-ink"
                           >
                             <Minus className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>

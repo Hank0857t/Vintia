@@ -10,6 +10,8 @@
   --login-accent: #d94a6b;
   --login-accent-hover: #e65b7c;
   --login-accent-ink: #ffffff;
+  --login-button: #c23a59;
+  --login-button-hover: #b93250;
   --login-error-bg: rgba(239, 68, 68, 0.1);
   --login-error-line: rgba(248, 113, 113, 0.35);
   --login-error-ink: #fecaca;
@@ -30,6 +32,8 @@ html:not([data-theme='dark']) .login-page {
   --login-field: rgba(33, 26, 30, 0.035);
   --login-field-hover: rgba(33, 26, 30, 0.055);
   --login-autofill: #f6efec;
+  --login-accent: #c23a59;
+  --login-accent-hover: #a82f4d;
   --login-error-bg: rgba(220, 38, 38, 0.08);
   --login-error-line: rgba(220, 38, 38, 0.28);
   --login-error-ink: #991b1b;
@@ -520,7 +524,7 @@ html:not([data-theme='dark']) .login-page {
   gap: 0.55rem;
   border: 1px solid transparent;
   border-radius: 0.65rem;
-  background: var(--login-accent);
+  background: var(--login-button);
   color: var(--login-accent-ink);
   font-size: 0.9rem;
   font-weight: 650;
@@ -533,7 +537,7 @@ html:not([data-theme='dark']) .login-page {
 }
 
 .login-submit:hover:not(:disabled) {
-  background: var(--login-accent-hover);
+  background: var(--login-button-hover);
   box-shadow: 0 14px 34px -16px color-mix(in oklab, var(--login-accent) 80%, transparent);
 }
 

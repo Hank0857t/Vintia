@@ -89,7 +89,7 @@ export function ProductCard({
     <article
       id={domId === null ? undefined : (domId ?? `menu-product-${product.id}`)}
       data-guide="menu-product"
-      className={`animate-rise hover-lift flex items-stretch gap-3 rounded-[1.45rem] border bg-surface p-3.5 transition-[border-color,box-shadow] duration-300 ${
+      className={`animate-rise hover-lift flex flex-wrap items-stretch gap-3 rounded-[1.45rem] border bg-surface p-3.5 transition-[border-color,box-shadow] duration-300 sm:flex-nowrap ${
         highlighted
           ? 'border-[var(--brand)] ring-2 ring-[var(--brand)]/35'
           : 'border-line'
@@ -113,7 +113,7 @@ export function ProductCard({
         ) : null}
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-col justify-between py-0.5">
+      <div className="flex min-w-0 shrink grow basis-[7.5rem] flex-col justify-between py-0.5 max-[359px]:basis-[6rem] sm:basis-0">
         <div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <h3 className="font-display text-[1.06rem] font-medium leading-snug text-ink">
@@ -235,7 +235,7 @@ export function ProductCard({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center">
+      <div className="ml-auto flex shrink-0 items-center">
         {!hasOptionGroups && quantity > 0 ? (
           <div className="animate-pop inline-flex items-center rounded-2xl border border-line bg-canvas p-0.5">
             <button

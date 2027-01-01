@@ -214,7 +214,7 @@ export function AttendancePage(): React.JSX.Element {
                 {option.label}
                 <span
                   className={`min-w-5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
-                    active ? 'bg-black/15 text-accent-ink' : 'bg-panel text-muted'
+                    active ? 'bg-black/10 text-accent-ink' : 'bg-panel text-muted'
                   }`}
                 >
                   {option.count}

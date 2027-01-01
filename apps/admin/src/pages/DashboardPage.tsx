@@ -35,7 +35,7 @@ import {
 import { DateRangePicker } from '../components/DatePicker';
 import { api, downloadFile, errorMessage } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
-import { formatSeconds, localDateOffset, localToday } from '../lib/format';
+import { formatQty, formatSeconds, localDateOffset, localToday } from '../lib/format';
 import type {
   DashboardCashResponse,
   DashboardLowStockResponse,
@@ -272,8 +272,11 @@ export function DashboardPage(): React.JSX.Element {
         title="Dashboard"
         subtitle="Ventas, caja y operación del local."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <div data-tour="dashboard-filters" className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5">
+            <div
+              data-tour="dashboard-filters"
+              className="grid w-full gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-1.5"
+            >
               <DateRangePicker
                 from={from}
                 to={to}
@@ -285,7 +288,7 @@ export function DashboardPage(): React.JSX.Element {
               <div
                 role="group"
                 aria-label="Periodo rápido"
-                className="flex h-9 items-center rounded-lg border border-line bg-surface p-0.5"
+                className="grid h-11 w-full grid-cols-3 items-center rounded-lg border border-line bg-surface p-0.5 sm:flex sm:h-9 sm:w-auto"
               >
                 {([1, 7, 30] as const).map((days) => {
                   const active = isPreset(days);
@@ -297,8 +300,8 @@ export function DashboardPage(): React.JSX.Element {
                       onClick={() => applyPreset(days)}
                       className={
                         active
-                          ? 'h-8 rounded-md bg-accent/15 px-2.5 text-xs font-semibold text-accent'
-                          : 'h-8 rounded-md px-2.5 text-xs font-medium text-muted transition-colors hover:text-ink'
+                          ? 'h-10 rounded-md bg-accent/15 px-2.5 text-center text-xs font-semibold text-accent sm:h-8'
+                          : 'h-10 rounded-md px-2.5 text-center text-xs font-medium text-muted transition-colors hover:text-ink sm:h-8'
                       }
                     >
                       {days === 1 ? 'Hoy' : `${days} días`}
@@ -307,7 +310,7 @@ export function DashboardPage(): React.JSX.Element {
                 })}
               </div>
             </div>
-            <div data-tour="page-actions" className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 variant="secondary"
                 size="sm"
@@ -326,19 +329,23 @@ export function DashboardPage(): React.JSX.Element {
                 size="sm"
                 loading={exportingExcel}
                 disabled={invalidRange || overviewQuery.isLoading}
+                aria-label="Exportar Excel"
                 onClick={() => void exportExcel()}
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
-                Exportar Excel
+                <span className="sm:hidden">Excel</span>
+                <span className="hidden sm:inline">Exportar Excel</span>
               </Button>
               <Button
                 variant="secondary"
                 size="sm"
                 disabled={invalidRange || !data}
+                aria-label="Exportar PDF"
                 onClick={exportPdf}
               >
                 <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                Exportar PDF
+                <span className="sm:hidden">PDF</span>
+                <span className="hidden sm:inline">Exportar PDF</span>
               </Button>
             </div>
           </div>
@@ -566,7 +573,7 @@ export function DashboardPage(): React.JSX.Element {
                     label: item.name,
                     value: numeric(item.revenue),
                     display: `S/ ${item.revenue}`,
-                    meta: `${item.quantity} uds`,
+                    meta: `${formatQty(item.quantity)} uds`,
                   }))}
                 />
               </ChartCard>
@@ -611,12 +618,12 @@ export function DashboardPage(): React.JSX.Element {
                               {item.name}
                             </p>
                             <p className="truncate text-[11px] text-muted">
-                              {item.categoryName} · mín. {item.minStock}
+                              {item.categoryName} · mín. {formatQty(item.minStock)}
                             </p>
                           </div>
                         </div>
                         <Badge tone="accent">
-                          {item.quantity} {item.unit}
+                          {formatQty(item.quantity)} {item.unit}
                         </Badge>
                       </li>
                     ))}
