@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
+import { ChevronDown, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { PERMISSIONS } from '@vintia/shared';
 import { Combobox } from '../components/Combobox';
@@ -75,6 +75,7 @@ export function PurchasesPage(): React.JSX.Element {
   const [annulTarget, setAnnulTarget] = useState<PurchaseResponse | null>(null);
   const [annulReason, setAnnulReason] = useState('');
   const [annulError, setAnnulError] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
 
   const invalidRange = Boolean(filterFrom && filterTo && filterFrom > filterTo);
   const listParams = new URLSearchParams({
@@ -404,9 +405,10 @@ export function PurchasesPage(): React.JSX.Element {
                         }`,
                     )
                     .join(' · ');
+                  const expanded = expandedId === purchase.id;
                   return (
+                    <Fragment key={purchase.id}>
                     <tr
-                      key={purchase.id}
                       className={cn('align-top', annulled && 'bg-red-500/[0.04]')}
                     >
                       <td className="max-w-[280px] px-3 py-2.5">
@@ -478,18 +480,83 @@ export function PurchasesPage(): React.JSX.Element {
                       >
                         S/ {purchase.total}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
-                        {canAnnul && !annulled ? (
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-wrap justify-end gap-1.5">
                           <Button
-                            variant="danger"
+                            variant="secondary"
                             size="sm"
-                            onClick={() => openAnnul(purchase)}
+                            className="whitespace-nowrap"
+                            aria-expanded={expanded}
+                            aria-controls={`purchase-detail-${purchase.id}`}
+                            onClick={() =>
+                              setExpandedId((current) =>
+                                current === purchase.id ? null : purchase.id,
+                              )
+                            }
                           >
-                            Anular
+                            {expanded ? 'Ver menos' : 'Ver más'}
+                            <ChevronDown
+                              className={cn(
+                                'h-3.5 w-3.5 transition-transform',
+                                expanded && 'rotate-180',
+                              )}
+                              aria-hidden="true"
+                            />
                           </Button>
-                        ) : null}
+                          {canAnnul && !annulled ? (
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              onClick={() => openAnnul(purchase)}
+                            >
+                              Anular
+                            </Button>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
+                    {expanded ? (
+                      <tr
+                        id={`purchase-detail-${purchase.id}`}
+                        className="bg-canvas/40"
+                      >
+                        <td colSpan={5} className="px-3 py-3">
+                          <div className="overflow-hidden rounded-xl border border-line bg-surface">
+                            <p className="border-b border-line px-3 py-2 text-[10px] font-semibold uppercase tracking-wide text-muted">
+                              Productos comprados ({purchase.items.length})
+                            </p>
+                            <ul className="divide-y divide-line">
+                              {purchase.items.map((item) => (
+                                <li
+                                  key={item.id}
+                                  className="flex items-start justify-between gap-3 px-3 py-2"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="break-words text-xs font-medium text-ink">
+                                      {item.product.name}
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] text-muted">
+                                      {formatQty(item.quantity)} ×{' '}
+                                      {item.presentationName
+                                        ? `${item.presentationName} (${formatQty(item.factor)} ${item.product.unit})`
+                                        : item.product.unit}{' '}
+                                      · Costo unit. S/ {item.unitCost}
+                                      {item.presentationName
+                                        ? ` · ${formatQty(item.baseQuantity)} ${item.product.unit}`
+                                        : ''}
+                                    </p>
+                                  </div>
+                                  <span className="shrink-0 font-mono text-xs font-semibold tabular-nums text-ink">
+                                    S/ {item.subtotal}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : null}
+                    </Fragment>
                   );
                 })}
               </tbody>

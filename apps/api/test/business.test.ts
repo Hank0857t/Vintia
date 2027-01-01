@@ -7931,6 +7931,40 @@ test('compras: mismo documento acumula productos en una sola compra', async () =
     3,
   );
 
+  const fourth = await api('/compras', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('purchase-acc-4'),
+    body: {
+      supplierId: state.supplierId,
+      documentNumber: 'FF03 - 7434',
+      items: [{ productId: productA, quantity: 1, unitCost: 12 }],
+    },
+  });
+  expectStatus(fourth, 201);
+  assert.equal(fourth.body.id, purchaseId);
+  assert.equal(fourth.body.total, '87.00');
+  assert.equal(fourth.body.items.length, 3);
+  const linesA = (
+    fourth.body.items as Array<{
+      productId: number;
+      unitCost: string;
+      quantity: string;
+      subtotal: string;
+    }>
+  ).filter((item) => item.productId === productA);
+  assert.equal(linesA.length, 2);
+  assert.equal(linesA.find((item) => item.unitCost === '10.00')?.quantity, '6.000');
+  assert.equal(linesA.find((item) => item.unitCost === '12.00')?.quantity, '1.000');
+  assert.equal(linesA.find((item) => item.unitCost === '12.00')?.subtotal, '12.00');
+  assert.equal(await stockOf(productA), '7.000');
+  assert.equal(await auditCount('purchase.updated', purchaseId), 3);
+  assert.equal(
+    await prisma.inventoryMovement.count({ where: { purchaseId, type: 'COMPRA' } }),
+    4,
+  );
+
   const annul = await api(`/compras/${purchaseId}/anular`, {
     method: 'POST',
     token,
