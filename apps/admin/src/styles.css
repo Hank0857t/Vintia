@@ -285,6 +285,80 @@ select {
   }
 }
 
+/* Sonner: notificaciones del panel adaptadas al tema y a pantallas táctiles. */
+html [data-sonner-toaster] {
+  font-family: var(--font-sans);
+  --border-radius: 14px;
+}
+
+html [data-sonner-toaster][data-sonner-theme='light'] {
+  --normal-bg: var(--color-surface);
+  --normal-border: var(--color-line);
+  --normal-text: var(--color-ink);
+  --success-bg: color-mix(in oklab, var(--color-success) 10%, var(--color-surface));
+  --success-border: color-mix(in oklab, var(--color-success) 30%, transparent);
+  --success-text: var(--color-success);
+  --info-bg: color-mix(in oklab, var(--color-info) 10%, var(--color-surface));
+  --info-border: color-mix(in oklab, var(--color-info) 30%, transparent);
+  --info-text: var(--color-info);
+  --warning-bg: color-mix(in oklab, var(--color-secondary) 12%, var(--color-surface));
+  --warning-border: color-mix(in oklab, var(--color-secondary) 34%, transparent);
+  --warning-text: var(--color-amber-200);
+  --error-bg: color-mix(in oklab, var(--color-danger) 10%, var(--color-surface));
+  --error-border: color-mix(in oklab, var(--color-danger) 30%, transparent);
+  --error-text: var(--color-danger);
+}
+
+html [data-sonner-toaster][data-sonner-theme='dark'] {
+  --normal-bg: var(--color-surface);
+  --normal-border: var(--color-line);
+  --normal-text: var(--color-ink);
+  --success-bg: color-mix(in oklab, var(--color-success) 14%, var(--color-surface));
+  --success-border: color-mix(in oklab, var(--color-success) 34%, transparent);
+  --success-text: var(--color-success);
+  --info-bg: color-mix(in oklab, var(--color-info) 14%, var(--color-surface));
+  --info-border: color-mix(in oklab, var(--color-info) 34%, transparent);
+  --info-text: var(--color-info);
+  --warning-bg: color-mix(in oklab, var(--color-secondary) 14%, var(--color-surface));
+  --warning-border: color-mix(in oklab, var(--color-secondary) 36%, transparent);
+  --warning-text: var(--color-amber-200);
+  --error-bg: color-mix(in oklab, var(--color-danger) 14%, var(--color-surface));
+  --error-border: color-mix(in oklab, var(--color-danger) 34%, transparent);
+  --error-text: var(--color-danger);
+}
+
+html [data-sonner-toast][data-styled='true'] [data-close-button] {
+  min-height: 0;
+  height: 24px;
+  width: 24px;
+}
+
+@media (pointer: coarse) {
+  html [data-sonner-toast][data-styled='true'] [data-close-button] {
+    height: 32px;
+    width: 32px;
+  }
+}
+
+@media (max-width: 600px) {
+  html [data-sonner-toaster][data-x-position] {
+    left: var(--mobile-offset-left);
+    right: var(--mobile-offset-right);
+    width: auto;
+    transform: none;
+  }
+
+  html [data-sonner-toaster] [data-sonner-toast] {
+    width: 100%;
+  }
+
+  /* En móvil se muestra una notificación a la vez; las demás esperan su turno sin asomar. */
+  html [data-sonner-toaster] [data-sonner-toast][data-front='false'] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dialog-overlay[data-state='open'],
   .dialog-content[data-state='open'],

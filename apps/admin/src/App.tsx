@@ -65,7 +65,18 @@ export function App(): React.JSX.Element {
           </Route>
         </Routes>
       </BrowserRouter>
-      <Toaster theme={theme} position="top-right" richColors closeButton />
+      <Toaster
+        theme={theme}
+        position="top-right"
+        richColors
+        closeButton
+        mobileOffset={{
+          top: 'max(16px, env(safe-area-inset-top))',
+          right: 'max(16px, env(safe-area-inset-right))',
+          bottom: 'max(16px, env(safe-area-inset-bottom))',
+          left: 'max(16px, env(safe-area-inset-left))',
+        }}
+      />
     </QueryClientProvider>
   );
 }

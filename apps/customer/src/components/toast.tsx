@@ -74,7 +74,7 @@ export function Toaster(): React.JSX.Element {
                   : 'bg-[var(--brand)]')
             }
           />
-          {item.message}
+          <span className="min-w-0 break-words">{item.message}</span>
         </div>
       ))}
     </div>
