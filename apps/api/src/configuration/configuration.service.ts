@@ -62,6 +62,7 @@ export interface LocalSettingsResponse {
   blockNewDebtsWhenOverdue: boolean;
   ticketPaperWidth: number;
   autoPrintTicket: boolean;
+  useTakeawayPriceForBilling: boolean;
   rouletteEnabled: boolean;
   roulettePrizes: RoulettePrizeResponse[];
   updatedAt: string;
@@ -97,6 +98,7 @@ function toResponse(
     blockNewDebtsWhenOverdue: settings.blockNewDebtsWhenOverdue,
     ticketPaperWidth: settings.ticketPaperWidth,
     autoPrintTicket: settings.autoPrintTicket,
+    useTakeawayPriceForBilling: settings.useTakeawayPriceForBilling,
     rouletteEnabled: settings.rouletteEnabled,
     roulettePrizes,
     updatedAt: settings.updatedAt.toISOString(),
@@ -321,6 +323,9 @@ export class ConfigurationService {
       }
       if (input.autoPrintTicket !== undefined) {
         data.autoPrintTicket = input.autoPrintTicket;
+      }
+      if (input.useTakeawayPriceForBilling !== undefined) {
+        data.useTakeawayPriceForBilling = input.useTakeawayPriceForBilling;
       }
       if (input.rouletteEnabled !== undefined) {
         data.rouletteEnabled = input.rouletteEnabled;

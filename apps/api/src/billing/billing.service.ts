@@ -35,6 +35,7 @@ import {
   type BillingDocumentWithItems,
 } from './billing-payload';
 import { formatBillingNumber } from './billing-guards';
+import { priceAndGroupBillingLines } from './billing-pricing';
 
 export interface BillingDocumentSummary {
   id: number;
@@ -104,7 +105,10 @@ export interface BillingSaleRow {
   table: { id: number; number: string; name: string | null; isVirtual: boolean };
   saleDate: Date | null;
   collectedAt: Date;
+  /** Total cobrado en la venta (cuenta / mostrador). */
   total: string;
+  /** Total que tendrá el comprobante (o el ya emitido si existe). */
+  billingTotal: string;
   items: Array<{
     id: number;
     productId: number;
@@ -330,6 +334,8 @@ export class BillingService {
       actor: AuthUser;
       meta: RequestMeta;
       request: BillingRequestInput;
+      /** Solo la bandeja /comprobantes aplica el precio para llevar configurado. */
+      applyTakeawayPrice?: boolean;
     },
   ): Promise<BillingDocumentSummary> {
     if (!this.provider.isConfigured()) {
@@ -337,7 +343,7 @@ export class BillingService {
         'La facturacion electronica no esta configurada. Configura APISPERU_BILLING_TOKEN para emitir comprobantes.',
       );
     }
-    const { checkId, branchId, actor, meta, request } = params;
+    const { checkId, branchId, actor, meta, request, applyTakeawayPrice = false } = params;
     await lockCheckRow(tx, checkId);
     const settings = await tx.localSettings.findUnique({ where: { branchId } });
     const taxId = settings?.taxId?.trim() ?? '';
@@ -369,8 +375,14 @@ export class BillingService {
           orderBy: { id: 'asc' },
           include: {
             product: {
-              select: { name: true, unit: { select: { abbreviation: true } } },
+              select: {
+                name: true,
+                salePrice: true,
+                takeawayPrice: true,
+                unit: { select: { abbreviation: true } },
+              },
             },
+            presentation: { select: { salePrice: true, takeawayPrice: true } },
           },
         },
         payments: { select: { id: true }, take: 1 },
@@ -433,37 +445,40 @@ export class BillingService {
     });
 
     const zero = new Prisma.Decimal(0);
+    const useTakeawayPrice =
+      applyTakeawayPrice && (settings?.useTakeawayPriceForBilling ?? false);
+    const lines = priceAndGroupBillingLines(check.orderItems, useTakeawayPrice);
     let taxableBase = zero;
     let exemptAmount = zero;
     let igvTotal = zero;
     let total = zero;
-    const itemsData = check.orderItems.map((item) => {
-      const base = roundMoney(item.taxableBase);
-      const igv = roundMoney(item.igvAmount);
-      const line = roundMoney(item.lineTotal);
-      if (item.taxAffectation === 'GRAVADO') {
+    const itemsData = lines.map((line) => {
+      const base = line.taxableBase;
+      const igv = line.igvAmount;
+      const lineTotal = line.lineTotal;
+      if (line.taxAffectation === 'GRAVADO') {
         taxableBase = taxableBase.plus(base);
         igvTotal = igvTotal.plus(igv);
       } else if (
-        item.taxAffectation === 'EXONERADO' ||
-        item.taxAffectation === 'INAFECTO' ||
-        item.taxAffectation === 'EXPORTACION'
+        line.taxAffectation === 'EXONERADO' ||
+        line.taxAffectation === 'INAFECTO' ||
+        line.taxAffectation === 'EXPORTACION'
       ) {
-        exemptAmount = exemptAmount.plus(line);
+        exemptAmount = exemptAmount.plus(lineTotal);
       }
-      total = total.plus(line);
+      total = total.plus(lineTotal);
       return {
-        orderItemId: item.id,
-        description: `${item.product.name}${item.presentationName ? ` - ${item.presentationName}` : ''}`,
-        unit: item.product.unit.abbreviation,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-        taxAffectation: item.taxAffectation,
-        taxRate: item.taxRate,
-        priceIncludesIgv: item.priceIncludesIgv,
+        orderItemId: line.orderItemId,
+        description: line.description,
+        unit: line.unit,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+        taxAffectation: line.taxAffectation,
+        taxRate: line.taxRate,
+        priceIncludesIgv: line.priceIncludesIgv,
         taxableBase: base,
         igvAmount: igv,
-        lineTotal: line,
+        lineTotal,
       };
     });
     taxableBase = roundMoney(taxableBase);
@@ -698,6 +713,7 @@ export class BillingService {
           actor,
           meta,
           request: entry,
+          applyTakeawayPrice: true,
         });
         summaries.push(summary);
       }
@@ -875,6 +891,11 @@ export class BillingService {
   async listSales(actor: AuthUser, query: ListBillingSalesQuery): Promise<BillingSalesResponse> {
     const timezone = await this.branchTimezone(actor.branchId);
     const range = resolveDateRange(timezone, query.from, query.to, 0);
+    const settings = await this.prisma.localSettings.findUnique({
+      where: { branchId: actor.branchId },
+      select: { useTakeawayPriceForBilling: true },
+    });
+    const useTakeawayPrice = settings?.useTakeawayPriceForBilling ?? false;
     const search = query.search?.trim();
     const where: Prisma.CheckWhereInput = {
       session: { branchId: actor.branchId },
@@ -955,10 +976,26 @@ export class BillingService {
           select: {
             id: true,
             productId: true,
+            presentationId: true,
             presentationName: true,
+            selectedOptions: true,
             quantity: true,
+            unitPrice: true,
+            taxAffectation: true,
+            taxRate: true,
+            priceIncludesIgv: true,
+            taxableBase: true,
+            igvAmount: true,
             lineTotal: true,
-            product: { select: { name: true } },
+            product: {
+              select: {
+                name: true,
+                salePrice: true,
+                takeawayPrice: true,
+                unit: { select: { abbreviation: true } },
+              },
+            },
+            presentation: { select: { salePrice: true, takeawayPrice: true } },
           },
         },
         payments: {
@@ -972,6 +1009,7 @@ export class BillingService {
           where: { status: { not: 'ANULADO' } },
           orderBy: { createdAt: 'desc' },
           take: 1,
+          include: { items: { orderBy: { id: 'asc' } } },
         },
       },
     });
@@ -989,6 +1027,31 @@ export class BillingService {
         ),
       );
       const existing = check.billingDocuments[0] ?? null;
+      const previewLines = priceAndGroupBillingLines(check.orderItems, useTakeawayPrice);
+      const previewTotal = roundMoney(
+        previewLines.reduce(
+          (sum, line) => sum.plus(line.lineTotal),
+          new Prisma.Decimal(0),
+        ),
+      );
+      const displayItems =
+        existing && existing.items.length > 0
+          ? existing.items.map((item) => ({
+              id: item.id,
+              productId: 0,
+              productName: item.description,
+              presentationName: null,
+              quantity: Number(item.quantity),
+              lineTotal: formatMoney(item.lineTotal),
+            }))
+          : previewLines.map((line, index) => ({
+              id: line.orderItemId ?? -(index + 1),
+              productId: line.productId,
+              productName: line.productName,
+              presentationName: line.presentationName,
+              quantity: Number(line.quantity),
+              lineTotal: formatMoney(line.lineTotal),
+            }));
       rows.push({
         checkId: check.id,
         sessionId: check.session.id,
@@ -997,14 +1060,8 @@ export class BillingService {
         saleDate: check.closedAt ?? check.createdAt,
         collectedAt: latestPayment.createdAt,
         total: formatMoney(total),
-        items: check.orderItems.map((item) => ({
-          id: item.id,
-          productId: item.productId,
-          productName: item.product.name,
-          presentationName: item.presentationName,
-          quantity: Number(item.quantity),
-          lineTotal: formatMoney(item.lineTotal),
-        })),
+        billingTotal: formatMoney(existing ? existing.total : previewTotal),
+        items: displayItems,
         payments: check.payments.map((payment) => ({
           id: payment.id,
           method: payment.method,

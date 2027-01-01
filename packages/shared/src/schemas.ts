@@ -1653,6 +1653,7 @@ export const updateLocalSettingsSchema = z
       })
       .optional(),
     autoPrintTicket: z.boolean().optional(),
+    useTakeawayPriceForBilling: z.boolean().optional(),
     rouletteEnabled: z.boolean().optional(),
     roulettePrizes: roulettePrizesSchema.optional(),
   })

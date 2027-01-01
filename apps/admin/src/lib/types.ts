@@ -81,6 +81,7 @@ export interface LocalSettingsResponse {
   blockNewDebtsWhenOverdue: boolean;
   ticketPaperWidth: number;
   autoPrintTicket: boolean;
+  useTakeawayPriceForBilling: boolean;
   rouletteEnabled: boolean;
   roulettePrizes: RoulettePrizeResponse[];
   updatedAt: string;
@@ -165,6 +166,7 @@ export interface BillingSaleRow {
   saleDate: string | null;
   collectedAt: string;
   total: string;
+  billingTotal: string;
   items: Array<{
     id: number;
     productId: number;

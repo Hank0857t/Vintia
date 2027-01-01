@@ -660,12 +660,22 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   de cobro (`MAX(Payment.createdAt)`) y expone `billingDocument`. `POST
   /api/comprobantes/emitir` (`facturacion.emitir`, idempotente, 1-20 ventas) crea una boleta
   o factura por venta. `POST /api/comprobantes/:id/reintentar` y `/descartar` (solo
-  `RECHAZADO`).
+  `RECHAZADO`). Cada venta expone `billingTotal` (total del comprobante o vista previa) y
+  `items` agrupados por producto/presentación/precio/opciones/impuestos; si está activo
+  `useTakeawayPriceForBilling`, la vista previa de las ventas pendientes ya muestra los
+  importes con precio para llevar y `total` conserva lo cobrado en la venta.
 - Mientras no existan notas de crédito, anular/devolver una venta (`Mostrador` o devolución
   fiada) con comprobante vigente responde `409`; descartar un `RECHAZADO` libera la venta.
 - Ticket interno 58/80 mm: `ticketPaperWidth` y `autoPrintTicket` en Configuración y
   `/auth/me.settings`; HTML compartido con impresión por iframe; autoimpresión al pasar un
   check a `PAGADA` sin comprobante y reimpresión en mesa, Mostrador y bandeja.
+- **Precio para llevar en comprobantes (ADR-043, 2026-12-31):**
+  `LocalSettings.useTakeawayPriceForBilling` (default `false`, migración
+  `20261231000000_billing_takeaway_price`) en Configuración → Comprobantes. Si está activo,
+  solo al emitir desde la bandeja `/comprobantes/emitir`, cada `BillingDocumentItem` usa el
+  precio para llevar efectivo (producto o presentación, más adicionales de opciones) y se
+  recalcula base/IGV/total. No altera `OrderItem`, cuenta, pagos, caja, ticket interno ni los
+  comprobantes generados desde el cobro con `billing`; tampoco cambia comprobantes ya emitidos.
 
 ## Presentaciones por producto (implementado 2026-12-26)
 
@@ -765,8 +775,10 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   vencimiento de pedidos activos), `autoCloseToleranceMinutes` (0-240),
   `attendanceQrRotationSeconds` (5–300), `activeClockMethods` (`APP`/`QR`/`MANUAL`, al menos uno),
   `autoGuidesEnabled`, `debtReminderDaysBefore` (0-30), `debtOverdueGraceDays` (0-30),
-  `blockNewDebtsWhenOverdue` (booleano), `ticketPaperWidth` (58 u 80) y
-  `autoPrintTicket` (booleano). `currency` y `geofenceRadiusMeters` no se editan.
+  `blockNewDebtsWhenOverdue` (booleano), `ticketPaperWidth` (58 u 80),
+  `autoPrintTicket` (booleano) y `useTakeawayPriceForBilling` (booleano, default `false`:
+  aplica precio para llevar a los ítems del comprobante al emitir, sin cambiar la venta).
+  `currency` y `geofenceRadiusMeters` no se editan.
 - `POST /api/configuracion/local/logo` (idempotente) sube el logo del local como `dataUrl`
   PNG/JPG/WebP/GIF (máx. 5 MB, valida firma), lo guarda en `apps/api/storage/branding/` y lo expone
   en `GET /api/uploads/branding/:filename`. Al reemplazarlo o quitarlo (`logoUrl: null`) se borra

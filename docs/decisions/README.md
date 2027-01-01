@@ -30,6 +30,7 @@ crea un ADR nuevo que referencia y reemplaza al anterior.
 | [ADR-022](ADR-022-guias-paso-a-paso.md) | Guías paso a paso por ruta con driver.js y progreso por JWT | Accepted | 2026-12-21 |
 | [ADR-041](ADR-041-opciones-producto-y-ruleta.md) | Opciones/adicionales por producto y ruleta promocional por sesión | Accepted | 2026-12-28 |
 | [ADR-042](ADR-042-branding-login.md) | Marca configurable en el login (logo, nombre, pestaña) e imagen de portada | Accepted | 2026-12-28 |
+| [ADR-043](ADR-043-precio-para-llevar-en-comprobantes.md) | Precio para llevar configurable al emitir comprobantes electrónicos | Accepted | 2026-12-31 |
 
 ## Cómo agregar un ADR
 

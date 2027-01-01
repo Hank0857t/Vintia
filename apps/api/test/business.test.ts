@@ -7519,3 +7519,321 @@ test('productos: opciones/adicionales obligatorios, multiples y precio autoritat
   assert.equal(saleItem.unitPrice, '24.00');
   assert.equal(saleItem.selectedOptions[0]?.optionName, 'BBQ');
 });
+
+test('comprobantes: precio para llevar configurable solo al emitir el comprobante', async () => {
+  await ensureAdminCashOpen();
+  const token = state.tokens.admin;
+  const provider = new FakeBillingProvider();
+  const service = billingService(provider);
+  const actor = billingActor();
+  const meta = billingMeta();
+  await prisma.localSettings.update({
+    where: { branchId: state.branchId },
+    data: {
+      businessName: 'Biz Licoreria SAC',
+      tradeName: 'Biz Licoreria',
+      taxId: '20123456789',
+      fiscalAddress: 'Av. Prueba 123',
+    },
+  });
+  await prisma.documentSeries.upsert({
+    where: {
+      branchId_documentType_serie: {
+        branchId: state.branchId,
+        documentType: 'BOLETA',
+        serie: 'B001',
+      },
+    },
+    update: { isActive: true },
+    create: {
+      branchId: state.branchId,
+      documentType: 'BOLETA',
+      serie: 'B001',
+      nextNumber: 1,
+      isActive: true,
+    },
+  });
+
+  const initialConfig = await api('/configuracion/local', { token, ip: IP.admin });
+  expectStatus(initialConfig, 200);
+  assert.equal(initialConfig.body.useTakeawayPriceForBilling, false);
+
+  const makeProduct = async (
+    name: string,
+    body: Record<string, unknown>,
+  ): Promise<number> => {
+    const res = await api('/productos', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`billing-takeaway-${name}`),
+      body: {
+        categoryId: state.categoryId,
+        areaId: state.barraAreaId,
+        name,
+        initialStock: 20,
+        ...body,
+      },
+    });
+    expectStatus(res, 201);
+    return res.body.id as number;
+  };
+  const gravadoId = await makeProduct('Biz Comprobante Gravado', {
+    salePrice: 10,
+    takeawayPrice: 12,
+    taxAffectation: 'GRAVADO',
+    taxRate: 18,
+    priceIncludesIgv: true,
+  });
+  const exoneradoId = await makeProduct('Biz Comprobante Exonerado', {
+    salePrice: 5,
+    takeawayPrice: 7,
+    taxAffectation: 'EXONERADO',
+  });
+
+  const makeLocalSale = async (
+    label: string,
+    items: Array<{ productId: number; quantity: number; presentationId?: number }>,
+    expectedTotal: number,
+  ): Promise<{ checkId: number; itemIds: number[] }> => {
+    const table = await api('/mesas', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`billing-takeaway-table-${label}`),
+      body: { number: `BZT${Date.now() % 100000}${label}` },
+    });
+    expectStatus(table, 201);
+    const session = await api(`/mesas/${table.body.id}/sesiones`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`billing-takeaway-session-${label}`),
+      body: { accountMode: 'SHARED' },
+    });
+    expectStatus(session, 201);
+    const sessionId = session.body.id as number;
+    const checkId = session.body.checks[0].id as number;
+    const order = await api(`/sesiones/${sessionId}/pedidos`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`billing-takeaway-order-${label}`),
+      body: { checkId, items },
+    });
+    expectStatus(order, 201);
+    const itemIds = (order.body.items as Array<{ id: number }>).map((item) => item.id);
+    for (const itemId of itemIds) {
+      for (const action of ['aceptar', 'preparar', 'listo', 'entregar']) {
+        const transition = await api(`/pedidos/${itemId}/${action}`, {
+          method: 'POST',
+          token,
+          ip: IP.admin,
+          idem: idem(`billing-takeaway-${label}-${itemId}-${action}`),
+          body: {},
+        });
+        expectStatus(transition, 200);
+      }
+    }
+    const charge = await api(`/cuentas/${checkId}/cobrar`, {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`billing-takeaway-charge-${label}`),
+      body: { method: 'EFECTIVO', amount: expectedTotal },
+    });
+    expectStatus(charge, 200);
+    return { checkId, itemIds };
+  };
+
+  const saleOff = await makeLocalSale('off', [{ productId: gravadoId, quantity: 1 }], 10);
+  const emitOff = await service.emitFromSales(
+    { entries: [{ checkId: saleOff.checkId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const docOff = emitOff.documents[0];
+  assert.ok(docOff);
+  assert.equal(docOff.total, '10.00');
+  const detailOff = await api(`/comprobantes/${docOff.id}`, { token, ip: IP.admin });
+  expectStatus(detailOff, 200);
+  assert.equal(detailOff.body.items[0].unitPrice, '10.00');
+  assert.equal(detailOff.body.items[0].taxableBase, '8.47');
+  assert.equal(detailOff.body.items[0].igvAmount, '1.53');
+
+  const enable = await api('/configuracion/local', {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-takeaway-config-on'),
+    body: { useTakeawayPriceForBilling: true },
+  });
+  expectStatus(enable, 200);
+  assert.equal(enable.body.useTakeawayPriceForBilling, true);
+
+  const saleOn = await makeLocalSale(
+    'on',
+    [
+      { productId: gravadoId, quantity: 1 },
+      { productId: exoneradoId, quantity: 1 },
+    ],
+    15,
+  );
+  const emitOn = await service.emitFromSales(
+    { entries: [{ checkId: saleOn.checkId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const docOn = emitOn.documents[0];
+  assert.ok(docOn);
+  assert.equal(docOn.total, '19.00');
+  const detailOn = await api(`/comprobantes/${docOn.id}`, { token, ip: IP.admin });
+  expectStatus(detailOn, 200);
+  assert.equal(detailOn.body.total, '19.00');
+  assert.equal(detailOn.body.taxableBase, '10.17');
+  assert.equal(detailOn.body.exemptAmount, '7.00');
+  assert.equal(detailOn.body.igvAmount, '1.83');
+  const itemsOn = detailOn.body.items as Array<{
+    description: string;
+    unitPrice: string;
+    taxableBase: string;
+    igvAmount: string;
+    lineTotal: string;
+  }>;
+  const gravado = itemsOn.find((item) => item.description.includes('Gravado'));
+  assert.ok(gravado);
+  assert.equal(gravado.unitPrice, '12.00');
+  assert.equal(gravado.taxableBase, '10.17');
+  assert.equal(gravado.igvAmount, '1.83');
+  assert.equal(gravado.lineTotal, '12.00');
+  const exonerado = itemsOn.find((item) => item.description.includes('Exonerado'));
+  assert.ok(exonerado);
+  assert.equal(exonerado.unitPrice, '7.00');
+  assert.equal(exonerado.taxableBase, '7.00');
+  assert.equal(exonerado.igvAmount, '0.00');
+  assert.equal(exonerado.lineTotal, '7.00');
+
+  // Tambien aplica en presentaciones: usa el precio para llevar de la presentacion.
+  const presentation = await api(`/productos/${gravadoId}/presentaciones`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-takeaway-presentation'),
+    body: { name: 'Biz Pack', factor: 6, salePrice: 60, takeawayPrice: 72 },
+  });
+  expectStatus(presentation, 201);
+  const salePres = await makeLocalSale(
+    'pres',
+    [{ productId: gravadoId, presentationId: presentation.body.id as number, quantity: 1 }],
+    60,
+  );
+  const emitPres = await service.emitFromSales(
+    { entries: [{ checkId: salePres.checkId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const docPres = emitPres.documents[0];
+  assert.ok(docPres);
+  assert.equal(docPres.total, '72.00');
+  const detailPres = await api(`/comprobantes/${docPres.id}`, { token, ip: IP.admin });
+  expectStatus(detailPres, 200);
+  assert.equal(detailPres.body.items[0].unitPrice, '72.00');
+  assert.equal(detailPres.body.items[0].lineTotal, '72.00');
+
+  // La emision desde cobro (mesa/mostrador) conserva el precio original del pedido.
+  const saleCheckout = await makeLocalSale(
+    'checkout',
+    [{ productId: gravadoId, quantity: 1 }],
+    10,
+  );
+  const checkoutDoc = await prisma.$transaction((tx) =>
+    service.createForCheckInTx(tx, {
+      checkId: saleCheckout.checkId,
+      branchId: state.branchId,
+      actor,
+      meta,
+      request: { documentType: 'BOLETA' },
+    }),
+  );
+  assert.equal(checkoutDoc.total, '10.00');
+  const detailCheckout = await api(`/comprobantes/${checkoutDoc.id}`, {
+    token,
+    ip: IP.admin,
+  });
+  expectStatus(detailCheckout, 200);
+  assert.equal(detailCheckout.body.items[0].unitPrice, '10.00');
+
+  // Agrupa el mismo producto en la bandeja y en el comprobante, y la vista previa ya usa el precio para llevar.
+  const today = localTodayOffset(0);
+  const saleGroup = await makeLocalSale(
+    'group',
+    [
+      { productId: gravadoId, quantity: 1 },
+      { productId: gravadoId, quantity: 1 },
+      { productId: exoneradoId, quantity: 1 },
+    ],
+    25,
+  );
+  const preview = await api(
+    `/comprobantes/ventas?from=${today}&to=${today}&page=1&pageSize=100`,
+    { token, ip: IP.admin },
+  );
+  expectStatus(preview, 200);
+  const previewRow = (preview.body.items as Array<{
+    checkId: number;
+    total: string;
+    billingTotal: string;
+    items: Array<{ productId: number; quantity: number; lineTotal: string }>;
+  }>).find((row) => row.checkId === saleGroup.checkId);
+  assert.ok(previewRow);
+  assert.equal(previewRow.total, '25.00');
+  assert.equal(previewRow.billingTotal, '31.00');
+  assert.equal(previewRow.items.length, 2);
+  assert.equal(previewRow.items.find((item) => item.productId === gravadoId)?.quantity, 2);
+  assert.equal(previewRow.items.find((item) => item.productId === gravadoId)?.lineTotal, '24.00');
+  assert.equal(previewRow.items.find((item) => item.productId === exoneradoId)?.lineTotal, '7.00');
+  const emitGroup = await service.emitFromSales(
+    { entries: [{ checkId: saleGroup.checkId, documentType: 'BOLETA' }] },
+    actor,
+    meta,
+  );
+  const docGroup = emitGroup.documents[0];
+  assert.ok(docGroup);
+  assert.equal(docGroup.total, '31.00');
+  const detailGroup = await api(`/comprobantes/${docGroup.id}`, { token, ip: IP.admin });
+  expectStatus(detailGroup, 200);
+  assert.equal(detailGroup.body.items.length, 2);
+  const groupedGravado = (detailGroup.body.items as Array<{
+    description: string;
+    quantity: number;
+    unitPrice: string;
+    lineTotal: string;
+  }>).find((item) => item.description.includes('Gravado'));
+  assert.ok(groupedGravado);
+  assert.equal(groupedGravado.quantity, 2);
+  assert.equal(groupedGravado.unitPrice, '12.00');
+  assert.equal(groupedGravado.lineTotal, '24.00');
+
+  // La venta, la cuenta y el pago originales no se alteran: solo cambia el comprobante.
+  const originalCheck = await prisma.check.findUniqueOrThrow({
+    where: { id: saleOn.checkId },
+    select: { total: true },
+  });
+  assert.equal(originalCheck.total.toFixed(2), '15.00');
+  const originalItem = await prisma.orderItem.findUniqueOrThrow({
+    where: { id: saleOn.itemIds[0] as number },
+    select: { unitPrice: true, lineTotal: true },
+  });
+  assert.equal(originalItem.unitPrice.toFixed(2), '10.00');
+  assert.equal(originalItem.lineTotal.toFixed(2), '10.00');
+
+  const disable = await api('/configuracion/local', {
+    method: 'PATCH',
+    token,
+    ip: IP.admin,
+    idem: idem('billing-takeaway-config-off'),
+    body: { useTakeawayPriceForBilling: false },
+  });
+  expectStatus(disable, 200);
+  assert.equal(disable.body.useTakeawayPriceForBilling, false);
+});

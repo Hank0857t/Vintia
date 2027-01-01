@@ -378,6 +378,8 @@ model LocalSettings {
   blockNewDebtsWhenOverdue    Boolean       @default(false)
   ticketPaperWidth            Int           @default(80)
   autoPrintTicket             Boolean       @default(true)
+  // Aplica el precio para llevar a los items del comprobante electronico aunque el pedido sea local.
+  useTakeawayPriceForBilling  Boolean       @default(false)
   rouletteEnabled             Boolean       @default(false)
 
   updatedAt DateTime @updatedAt

@@ -375,5 +375,13 @@ usuario). Las Skills no reemplazan `CONSTRAINTS.md`, los ADRs ni `docs/permisos.
   comprobante vigente responden `409` hasta implementar notas de crédito. Permisos
   `facturacion.ver/emitir` (seed: 112 nodos, 73 hojas; `Cajero` recibe ambos). ADR-040;
   suite **78/78 OK**.
+- **Precio para llevar en comprobantes (2026-12-31):** migración aditiva
+  `20261231000000_billing_takeaway_price` (`LocalSettings.useTakeawayPriceForBilling`, default
+  `false`). En Configuración → Comprobantes se habilita/inhabilita; si está activo, solo al
+  emitir desde la bandeja `/comprobantes/emitir`, `BillingService.createForCheckInTx` calcula
+  cada ítem del `BillingDocument` (boleta/factura) con el precio para llevar efectivo
+  (producto/presentación + adicionales de opciones) y recalcula base/IGV/total, sin tocar el
+  pedido, la cuenta, pagos, caja, ticket interno ni los comprobantes de cobro con `billing`.
+  Prueba de integración añadida; suite completa **87/87 OK**. ADR-043.
 - **Siguiente tarea:** despliegue real en VPS cuando proporcione dominio/accesos; validar en
   dispositivo físico PWA, Web Push e impresión de tarjeta QR.

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Clock3,
+  FileText,
   Gift,
   ImagePlus,
   Info,
@@ -66,6 +67,7 @@ interface ConfigForm {
   blockNewDebtsWhenOverdue: boolean;
   ticketPaperWidth: '58' | '80';
   autoPrintTicket: boolean;
+  useTakeawayPriceForBilling: boolean;
   rouletteEnabled: boolean;
   roulettePrizes: RoulettePrizeForm[];
 }
@@ -101,6 +103,7 @@ function toForm(settings: LocalSettingsResponse): ConfigForm {
     blockNewDebtsWhenOverdue: settings.blockNewDebtsWhenOverdue,
     ticketPaperWidth: settings.ticketPaperWidth === 58 ? '58' : '80',
     autoPrintTicket: settings.autoPrintTicket,
+    useTakeawayPriceForBilling: settings.useTakeawayPriceForBilling,
     rouletteEnabled: settings.rouletteEnabled,
     roulettePrizes: (settings.roulettePrizes ?? []).map((prize) => ({
       productId: String(prize.productId),
@@ -195,7 +198,7 @@ function ConfigForm({
   onSaved: (updated: LocalSettingsResponse) => void;
 }): React.JSX.Element {
   const [form, setForm] = useState<ConfigForm>(() => toForm(initial));
-  const [tab, setTab] = useState<'negocio' | 'pedidos' | 'ticket' | 'fiados' | 'asistencia' | 'marca' | 'ruleta'>('negocio');
+  const [tab, setTab] = useState<'negocio' | 'pedidos' | 'ticket' | 'comprobantes' | 'fiados' | 'asistencia' | 'marca' | 'ruleta'>('negocio');
   const [formError, setFormError] = useState<string | null>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
   const [loginCropFile, setLoginCropFile] = useState<File | null>(null);
@@ -375,6 +378,7 @@ function ConfigForm({
           blockNewDebtsWhenOverdue: form.blockNewDebtsWhenOverdue,
           ticketPaperWidth: form.ticketPaperWidth === '58' ? 58 : 80,
           autoPrintTicket: form.autoPrintTicket,
+          useTakeawayPriceForBilling: form.useTakeawayPriceForBilling,
           rouletteEnabled: form.rouletteEnabled,
           roulettePrizes,
         },
@@ -415,6 +419,7 @@ function ConfigForm({
           ['negocio', 'Negocio'],
           ['pedidos', 'Pedidos QR'],
           ['ticket', 'Ticket interno'],
+          ['comprobantes', 'Comprobantes'],
           ['fiados', 'Fiados'],
           ['asistencia', 'Asistencia'],
           ['marca', 'Marca'],
@@ -616,6 +621,24 @@ function ConfigForm({
                 description="Al cobrar una cuenta o venta sin boleta/factura, se abre la impresión del ticket interno en este navegador."
                 checked={form.autoPrintTicket}
                 onChange={(next) => update('autoPrintTicket', next)}
+              />
+            </div>
+          </Card>
+          </div>
+
+<div className={cn(tab !== 'comprobantes' && 'hidden')}>
+          <Card>
+            <SectionHeading
+              icon={FileText}
+              title="Comprobantes electrónicos"
+              description="Precio aplicado a los ítems solo al emitir desde la bandeja de Comprobantes, antes de enviarlos a SUNAT."
+            />
+            <div className="space-y-3">
+              <SettingRow
+                title="Aplicar precio para llevar en comprobantes"
+                description="Al emitir un comprobante desde Comprobantes, los ítems usan el precio para llevar aunque el pedido haya sido para consumo en local. No cambia la cuenta, caja, ticket interno ni el comprobante generado al cobrar; los comprobantes ya emitidos no se modifican."
+                checked={form.useTakeawayPriceForBilling}
+                onChange={(next) => update('useTakeawayPriceForBilling', next)}
               />
             </div>
           </Card>
