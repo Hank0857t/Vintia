@@ -1809,58 +1809,42 @@ export function TableDetailPage(): React.JSX.Element {
                   </div>
 
                   <div className="grid gap-4 px-3.5 py-4 sm:px-5 lg:grid-cols-[minmax(0,1fr)_270px]">
-                    <div className="space-y-3">
-                      <div className="relative">
-                        <Search
-                          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
-                          aria-hidden="true"
-                        />
-                        <Input
-                          id="order-product-search"
-                          aria-label="Buscar producto por nombre, marca o categoría"
-                          placeholder="Buscar producto…"
-                          value={productSearch}
-                          onChange={(event) => setProductSearch(event.target.value)}
-                          className="h-10 pl-9"
-                        />
-                      </div>
-
-                      {categories.length > 1 ? (
-                        <div className="flex flex-wrap gap-1.5" aria-label="Filtrar por categoría">
-                        <button
-                          type="button"
-                          aria-pressed={categoryFilter === 'ALL'}
-                          onClick={() => setCategoryFilter('ALL')}
-                          className={cn(
-                            'min-h-9 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors',
-                            categoryFilter === 'ALL'
-                              ? 'border-accent/60 bg-accent/15 text-accent'
-                              : 'border-line bg-canvas/40 text-muted hover:border-slate-600 hover:text-ink',
-                          )}
-                        >
-                          Todas
-                        </button>
-                        {categories.map((category) => {
-                          const active = categoryFilter === category;
-                          return (
-                            <button
-                              key={category}
-                              type="button"
-                              aria-pressed={active}
-                              onClick={() => setCategoryFilter(category)}
-                              className={cn(
-                                'min-h-9 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors',
-                                active
-                                  ? 'border-accent/60 bg-accent/15 text-accent'
-                                  : 'border-line bg-canvas/40 text-muted hover:border-slate-600 hover:text-ink',
-                              )}
-                            >
-                              {category}
-                            </button>
-                          );
-                        })}
+                    <div className="min-w-0 space-y-3">
+                      <div className="space-y-2">
+                        <div className="relative">
+                          <Search
+                            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+                            aria-hidden="true"
+                          />
+                          <Input
+                            id="order-product-search"
+                            aria-label="Buscar producto por nombre, marca o categoría"
+                            placeholder="Buscar producto…"
+                            value={productSearch}
+                            onChange={(event) => setProductSearch(event.target.value)}
+                            className="h-10 pl-9"
+                          />
                         </div>
-                      ) : null}
+
+                        {categories.length > 1 ? (
+                          <Select
+                            aria-label="Filtrar por categoría"
+                            value={categoryFilter}
+                            onChange={(event) => setCategoryFilter(event.target.value)}
+                            className={cn(
+                              'h-10 w-full min-w-0 max-w-full overflow-hidden [&>span]:min-w-0 [&>span]:truncate sm:w-60',
+                              categoryFilter !== 'ALL' && 'border-accent/55 text-accent',
+                            )}
+                          >
+                            <option value="ALL">Todas las categorías</option>
+                            {categories.map((category) => (
+                              <option key={category} value={category}>
+                                {category}
+                              </option>
+                            ))}
+                          </Select>
+                        ) : null}
+                      </div>
 
                       {productsQuery.isLoading ? (
                         <div className="space-y-1.5" role="status" aria-label="Cargando productos">

@@ -227,7 +227,7 @@ export function Select({
         <SelectPrimitive.Content
           position="popper"
           sideOffset={6}
-          className="z-[80] max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-lg border border-line bg-surface text-sm text-ink shadow-lg"
+          className="z-[80] max-h-72 min-w-[var(--radix-select-trigger-width)] max-w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-lg border border-line bg-surface text-sm text-ink shadow-lg"
         >
           <SelectPrimitive.Viewport className="p-1">
             {options.map((option) => (
@@ -235,9 +235,11 @@ export function Select({
                 key={option.value}
                 value={option.value}
                 disabled={option.disabled}
-                className="relative flex cursor-pointer select-none items-center rounded-md px-2.5 py-2 pr-8 outline-none transition-colors data-[highlighted]:bg-panel data-[state=checked]:font-medium data-[state=checked]:text-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-45"
+                className="relative flex cursor-pointer select-none items-center overflow-hidden rounded-md px-2.5 py-2 pr-8 outline-none transition-colors data-[highlighted]:bg-panel data-[state=checked]:font-medium data-[state=checked]:text-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-45"
               >
-                <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
+                <SelectPrimitive.ItemText className="min-w-0 flex-1 truncate">
+                  {option.label}
+                </SelectPrimitive.ItemText>
                 <SelectPrimitive.ItemIndicator className="absolute right-2 inline-flex">
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 </SelectPrimitive.ItemIndicator>
