@@ -8,6 +8,7 @@ const ADMIN_INVARIANT_LOCK_NS = 4105;
 const STOCK_PRODUCT_LOCK_NS = 4201;
 const CASH_BRANCH_LOCK_NS = 4202;
 const CATALOG_NAME_LOCK_NS = 4203;
+const PURCHASE_DOCUMENT_LOCK_NS = 4204;
 
 /**
  * Toma un lock de transacción por empleado para serializar la programación de
@@ -110,6 +111,17 @@ export async function lockCashBranch(
   branchId: number,
 ): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(${CASH_BRANCH_LOCK_NS}::int, ${branchId}::int)`;
+}
+
+/** Serializa las compras con el mismo documento por local/proveedor. */
+export async function lockPurchaseDocument(
+  tx: Prisma.TransactionClient,
+  branchId: number,
+  supplierId: number,
+  documentNumber: string,
+): Promise<void> {
+  const key = `purchase-doc:${branchId}:${supplierId}:${documentNumber}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PURCHASE_DOCUMENT_LOCK_NS}::int, hashtext(${key}::text))`;
 }
 
 /**

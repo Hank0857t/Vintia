@@ -117,6 +117,15 @@ export interface BillingSaleRow {
     quantity: number;
     lineTotal: string;
   }>;
+  /** Ítems reales de la venta (sin precio para llevar) para el ticket interno. */
+  saleItems: Array<{
+    id: number;
+    productName: string;
+    presentationName: string | null;
+    quantity: number;
+    unitPrice: string;
+    lineTotal: string;
+  }>;
   payments: Array<{
     id: number;
     method: string;
@@ -1028,6 +1037,7 @@ export class BillingService {
       );
       const existing = check.billingDocuments[0] ?? null;
       const previewLines = priceAndGroupBillingLines(check.orderItems, useTakeawayPrice);
+      const saleLines = priceAndGroupBillingLines(check.orderItems, false);
       const previewTotal = roundMoney(
         previewLines.reduce(
           (sum, line) => sum.plus(line.lineTotal),
@@ -1062,6 +1072,14 @@ export class BillingService {
         total: formatMoney(total),
         billingTotal: formatMoney(existing ? existing.total : previewTotal),
         items: displayItems,
+        saleItems: saleLines.map((line, index) => ({
+          id: line.orderItemId ?? -(index + 1),
+          productName: line.productName,
+          presentationName: line.presentationName,
+          quantity: Number(line.quantity),
+          unitPrice: formatMoney(line.unitPrice),
+          lineTotal: formatMoney(line.lineTotal),
+        })),
         payments: check.payments.map((payment) => ({
           id: payment.id,
           method: payment.method,

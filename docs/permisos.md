@@ -306,6 +306,11 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   lista ajustes y mermas. Cada producto nuevo crea su `StockLevel` en el local.
 - **Compras:** al registrarse suman stock por local y crean movimientos `COMPRA`; anular exige
   motivo, revierte con movimientos `REVERSA` y falla con `409` si el stock ya no alcanza.
+  Si el `documentNumber` normalizado (sin distinguir mayúsculas ni espacios alrededor del guion)
+  ya existe en una compra `RECIBIDA` del mismo local y proveedor, `POST /api/compras` acumula
+  los productos en esa compra: suma cantidades/costo si coincide producto, presentación y
+  costo unitario, o agrega una línea nueva; recalcula el total, audita `purchase.updated` y
+  registra un movimiento `COMPRA` por lo agregado. Un documento anulado no se reutiliza.
 - **Caja:** abrir exige asistencia abierta del usuario en el local y que no exista otra caja
   abierta (lock por local). Ingresos/egresos exigen monto, concepto y motivo y solo se aceptan
   con caja abierta. El **efectivo esperado** del cierre es
@@ -382,7 +387,7 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   `20261221000004_db_immutability` y `20261221000005_payment_immutable`, ADR-017) que rechazan
   cualquier modificación o borrado. Todas las operaciones de la Fase 4 escriben en `ActivityLog` dentro de la misma
   transacción (`area.*`, `work_area.*`, `category.*`, `brand.*`, `supplier.*`, `product.*`, `purchase.created`,
-  `purchase.annulled`, `stock.adjusted`, `cash.register.opened`, `cash.register.closed`,
+  `purchase.updated`, `purchase.annulled`, `stock.adjusted`, `cash.register.opened`, `cash.register.closed`,
   `cash.movement.created`, `table.created`, `table.updated`, `table.deactivated`,
   `table.qr.regenerated`, `table.session.opened`, `table.session.mode_changed`,
   `table.session.closed`, `check.split`, `check.items_moved`, `check.payment`, `check.paid`,
@@ -668,7 +673,8 @@ invitado. Salas: `user:{id}`, `branch:{branchId}:staff`, `branch:{branchId}:area
   fiada) con comprobante vigente responde `409`; descartar un `RECHAZADO` libera la venta.
 - Ticket interno 58/80 mm: `ticketPaperWidth` y `autoPrintTicket` en Configuración y
   `/auth/me.settings`; HTML compartido con impresión por iframe; autoimpresión al pasar un
-  check a `PAGADA` sin comprobante y reimpresión en mesa, Mostrador y bandeja.
+  check a `PAGADA` sin comprobante y reimpresión en mesa, Mostrador, Caja (detalle de
+  movimiento) y bandeja de Comprobantes (menú de venta y detalle del comprobante).
 - **Precio para llevar en comprobantes (ADR-043, 2026-12-31):**
   `LocalSettings.useTakeawayPriceForBilling` (default `false`, migración
   `20261231000000_billing_takeaway_price`) en Configuración → Comprobantes. Si está activo,

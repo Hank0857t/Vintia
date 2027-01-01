@@ -74,6 +74,7 @@ const ACTION_LABELS: Record<string, string> = {
   'roulette.spin': 'Giró la ruleta de una mesa',
   'purchase.annulled': 'Anuló una compra',
   'purchase.created': 'Registró una compra',
+  'purchase.updated': 'Agregó productos a una compra',
   'role.created': 'Creó un rol',
   'role.deleted': 'Eliminó un rol',
   'role.updated': 'Editó un rol',
@@ -686,6 +687,20 @@ function summaryFor(
       const total = formatMoneyValue(meta.total ?? 0);
       const count = Array.isArray(meta.items) ? meta.items.length : 0;
       return [supplier, `${count} producto${count === 1 ? '' : 's'}`, total]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    case 'purchase.updated': {
+      const supplier = asString(meta.supplierName);
+      const total = formatMoneyValue(meta.total ?? 0);
+      const added = formatMoneyValue(meta.addedTotal ?? 0);
+      const count = Array.isArray(meta.items) ? meta.items.length : 0;
+      return [
+        supplier,
+        `${count} producto${count === 1 ? '' : 's'} agregado${count === 1 ? '' : 's'}`,
+        `+${added}`,
+        `Total ${total}`,
+      ]
         .filter(Boolean)
         .join(' · ');
     }

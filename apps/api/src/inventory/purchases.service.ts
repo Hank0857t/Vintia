@@ -25,7 +25,7 @@ import {
   sumMoney,
 } from '../common/money';
 import { baseQuantityFor, resolvePresentation } from '../common/presentations';
-import { lockPurchaseRow, lockStockProducts } from '../common/prisma-locks';
+import { lockPurchaseDocument, lockPurchaseRow, lockStockProducts } from '../common/prisma-locks';
 import { PrismaService } from '../prisma/prisma.service';
 
 const purchaseInclude = {
@@ -117,6 +117,24 @@ function toPurchaseResponse(purchase: PurchaseWithRelations): PurchaseResponse {
       subtotal: formatMoney(item.subtotal),
     })),
   };
+}
+
+function normalizeDocumentNumber(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const normalized = value
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/\s*-\s*/g, '-')
+    .toUpperCase();
+  return normalized.length > 0 ? normalized : null;
+}
+
+function mergeNotes(existing: string | null, incoming: string | null | undefined): string | null {
+  const parts = [existing, incoming?.trim()].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
+  const unique = Array.from(new Set(parts));
+  return unique.length > 0 ? unique.join(' · ').slice(0, 500) : null;
 }
 
 function buildActivity(
@@ -216,6 +234,23 @@ export class PurchasesService {
         throw new BadRequestException('El proveedor indicado no existe o está inactivo.');
       }
 
+      const documentNumber = normalizeDocumentNumber(input.documentNumber);
+      let existingPurchase: Prisma.PurchaseGetPayload<{ include: { items: true } }> | null = null;
+      if (documentNumber) {
+        await lockPurchaseDocument(tx, actor.branchId, supplier.id, documentNumber);
+        existingPurchase = await tx.purchase.findFirst({
+          where: {
+            branchId: actor.branchId,
+            supplierId: supplier.id,
+            documentNumber,
+            status: 'RECIBIDA',
+          },
+          orderBy: { id: 'desc' },
+          include: { items: true },
+        });
+        if (existingPurchase) await lockPurchaseRow(tx, existingPurchase.id);
+      }
+
       const productIds = input.items.map((item) => item.productId);
       const products = await tx.product.findMany({
         where: { id: { in: productIds } },
@@ -264,32 +299,53 @@ export class PurchasesService {
       });
       const total = sumMoney(lines.map((line) => line.subtotal));
 
-      const purchase = await tx.purchase.create({
-        data: {
-          branchId: actor.branchId,
-          supplierId: supplier.id,
-          documentNumber: input.documentNumber ?? null,
-          status: 'RECIBIDA',
-          total,
-          notes: input.notes ?? null,
-          createdById: actor.id,
-        },
-      });
+      const purchase = existingPurchase
+        ? existingPurchase
+        : await tx.purchase.create({
+            data: {
+              branchId: actor.branchId,
+              supplierId: supplier.id,
+              documentNumber,
+              status: 'RECIBIDA',
+              total,
+              notes: input.notes ?? null,
+              createdById: actor.id,
+            },
+          });
 
       for (const line of lines) {
-        const purchaseItem = await tx.purchaseItem.create({
-          data: {
-            purchaseId: purchase.id,
-            productId: line.productId,
-            presentationId: line.presentationId,
-            presentationName: line.presentationName,
-            factor: line.factor,
-            quantity: line.quantity,
-            baseQuantity: line.baseQuantity,
-            unitCost: line.unitCost,
-            subtotal: line.subtotal,
-          },
-        });
+        const matchingItem = existingPurchase?.items.find(
+          (item) =>
+            item.productId === line.productId &&
+            item.presentationId === line.presentationId &&
+            roundMoney(item.unitCost).equals(roundMoney(line.unitCost)),
+        );
+        const purchaseItem = matchingItem
+          ? await tx.purchaseItem.update({
+              where: { id: matchingItem.id },
+              data: {
+                quantity: matchingItem.quantity.plus(line.quantity),
+                baseQuantity: matchingItem.baseQuantity.plus(line.baseQuantity),
+                subtotal: roundMoney(
+                  matchingItem.quantity.plus(line.quantity).times(matchingItem.unitCost),
+                ),
+              },
+              select: { id: true },
+            })
+          : await tx.purchaseItem.create({
+              data: {
+                purchaseId: purchase.id,
+                productId: line.productId,
+                presentationId: line.presentationId,
+                presentationName: line.presentationName,
+                factor: line.factor,
+                quantity: line.quantity,
+                baseQuantity: line.baseQuantity,
+                unitCost: line.unitCost,
+                subtotal: line.subtotal,
+              },
+              select: { id: true },
+            });
         await tx.stockLevel.upsert({
           where: {
             productId_branchId: { productId: line.productId, branchId: actor.branchId },
@@ -317,25 +373,52 @@ export class PurchasesService {
         });
       }
 
+      let finalTotal = total;
+      let finalNotes = input.notes ?? null;
+      if (existingPurchase) {
+        const itemSubtotals = await tx.purchaseItem.findMany({
+          where: { purchaseId: purchase.id },
+          select: { subtotal: true },
+        });
+        finalTotal = sumMoney(itemSubtotals.map((item) => item.subtotal));
+        finalNotes = mergeNotes(existingPurchase.notes, input.notes);
+        await tx.purchase.update({
+          where: { id: purchase.id },
+          data: {
+            total: finalTotal,
+            notes: finalNotes,
+            documentNumber,
+          },
+        });
+      }
+
       await this.activity.record(
-        buildActivity(actor, meta, 'purchase.created', 'Purchase', purchase.id, {
-          supplierId: supplier.id,
-          supplierName: supplier.name,
-          documentNumber: input.documentNumber ?? null,
-          total: formatMoney(total),
-          notes: input.notes ?? null,
-          items: lines.map((line) => ({
-            productId: line.productId,
-            productName: line.productName,
-            presentationId: line.presentationId,
-            presentationName: line.presentationName,
-            factor: formatQuantity(line.factor),
-            quantity: formatQuantity(line.quantity),
-            baseQuantity: formatQuantity(line.baseQuantity),
-            unitCost: formatMoney(line.unitCost),
-            subtotal: formatMoney(line.subtotal),
-          })),
-        }),
+        buildActivity(
+          actor,
+          meta,
+          existingPurchase ? 'purchase.updated' : 'purchase.created',
+          'Purchase',
+          purchase.id,
+          {
+            supplierId: supplier.id,
+            supplierName: supplier.name,
+            documentNumber,
+            total: formatMoney(finalTotal),
+            ...(existingPurchase ? { addedTotal: formatMoney(total) } : {}),
+            notes: finalNotes,
+            items: lines.map((line) => ({
+              productId: line.productId,
+              productName: line.productName,
+              presentationId: line.presentationId,
+              presentationName: line.presentationName,
+              factor: formatQuantity(line.factor),
+              quantity: formatQuantity(line.quantity),
+              baseQuantity: formatQuantity(line.baseQuantity),
+              unitCost: formatMoney(line.unitCost),
+              subtotal: formatMoney(line.subtotal),
+            })),
+          },
+        ),
         tx,
       );
 

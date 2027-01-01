@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Download,
   FileText,
+  Printer,
   RefreshCw,
   Search,
   Send,
@@ -38,9 +39,11 @@ import {
   Select,
 } from '../components/ui';
 import { api, downloadFile, errorMessage, newIdempotencyKey } from '../lib/api';
+import { useAuthStore } from '../lib/auth-store';
 import { cn } from '../lib/cn';
 import { formatDateTime, formatQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
+import { printInternalTicket, type TicketData } from '../lib/ticket';
 import type {
   BillingDocumentListResponse,
   BillingDocumentResponse,
@@ -133,6 +136,57 @@ function saleTitle(row: BillingSaleRow): string {
   return [tableLabel(row), row.label].filter(Boolean).join(' · ');
 }
 
+const PAYMENT_LABEL: Record<string, string> = {
+  EFECTIVO: 'Efectivo',
+  TARJETA: 'Tarjeta',
+  YAPE_PLIN: 'Yape / Plin',
+  OTRO: 'Otro',
+};
+
+function saleTicketData(row: BillingSaleRow): TicketData {
+  return {
+    kindLabel: row.table.isVirtual ? 'Mostrador' : 'Mesa',
+    reference:
+      row.table.isVirtual
+        ? `Venta #${row.checkId}`
+        : [row.table.number ? `Mesa ${row.table.number}` : null, row.label]
+            .filter(Boolean)
+            .join(' · '),
+    dateText: formatDateTime(row.saleDate ?? row.collectedAt),
+    items: row.saleItems.map((item) => ({
+      name: `${item.productName}${item.presentationName ? ` (${item.presentationName})` : ''}`,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      lineTotal: item.lineTotal,
+    })),
+    total: row.total,
+    payments: row.payments.map((payment) => ({
+      label: PAYMENT_LABEL[payment.method] ?? payment.method,
+      amount: payment.amount,
+    })),
+    customerName: row.customer?.name ?? null,
+    footer: 'Ticket interno · No es comprobante de pago',
+  };
+}
+
+function documentTicketData(detail: BillingDocumentResponse): TicketData {
+  return {
+    kindLabel: DOC_LABEL[detail.documentType],
+    reference: detail.fullNumber,
+    dateText: formatDateTime(detail.issueDate),
+    items: detail.items.map((item) => ({
+      name: item.description,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      lineTotal: item.lineTotal,
+    })),
+    total: detail.total,
+    payments: [],
+    customerName: detail.customerName,
+    footer: 'Ticket interno · Copia de control',
+  };
+}
+
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -220,7 +274,16 @@ function ComprobanteDetailDialog({
     queryFn: () => api<BillingDocumentResponse>(`/comprobantes/${documentId}`),
     enabled: documentId !== null,
   });
+  const userSettings = useAuthStore((state) => state.user?.settings);
   const detail = detailQuery.data;
+  const printDetailTicket = (): void => {
+    if (!detail) return;
+    try {
+      printInternalTicket(documentTicketData(detail), userSettings ?? {});
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
   return (
     <Dialog
       open={documentId !== null}
@@ -229,7 +292,17 @@ function ComprobanteDetailDialog({
       }}
       title={detail ? `${DOC_LABEL[detail.documentType]} ${detail.fullNumber}` : 'Comprobante'}
       wide
-      footer={<Button onClick={onClose}>Cerrar</Button>}
+      footer={
+        <>
+          {detail ? (
+            <Button variant="secondary" onClick={printDetailTicket}>
+              <Printer className="h-4 w-4" aria-hidden="true" />
+              Imprimir ticket interno
+            </Button>
+          ) : null}
+          <Button onClick={onClose}>Cerrar</Button>
+        </>
+      }
     >
       {detailQuery.isLoading ? <LoadingBlock /> : null}
       {detailQuery.isError ? (
@@ -347,6 +420,7 @@ function ComprobanteDetailDialog({
 
 function VentasTab({ canEmit }: { canEmit: boolean }): React.JSX.Element {
   const queryClient = useQueryClient();
+  const userSettings = useAuthStore((state) => state.user?.settings);
   const [period, setPeriod] = useState<'dia' | 'semana' | 'mes'>('dia');
   const [anchor, setAnchor] = useState(limaToday());
   const [productId, setProductId] = useState('');
@@ -509,6 +583,14 @@ function VentasTab({ canEmit }: { canEmit: boolean }): React.JSX.Element {
     }
     setFacturaError(null);
     setFacturaSale(row);
+  };
+
+  const printSaleTicket = (row: BillingSaleRow): void => {
+    try {
+      printInternalTicket(saleTicketData(row), userSettings ?? {});
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
   };
 
   const resetFilters = (): void => {
@@ -809,25 +891,29 @@ function VentasTab({ canEmit }: { canEmit: boolean }): React.JSX.Element {
                             <PendingTicketChip />
                           )}
                           {canSelect ? (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                loading={rowPending}
-                                disabled={emitBoletas.isPending}
-                                onClick={() => emitBoletas.mutate([row.checkId])}
-                              >
-                                <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                                Emitir boleta
-                              </Button>
-                              <MoreMenu label="Más">
-                                <MenuItem onClick={() => openFactura(row)}>
-                                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                                  Emitir factura
-                                </MenuItem>
-                              </MoreMenu>
-                            </>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              loading={rowPending}
+                              disabled={emitBoletas.isPending}
+                              onClick={() => emitBoletas.mutate([row.checkId])}
+                            >
+                              <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                              Emitir boleta
+                            </Button>
                           ) : null}
+                          <MoreMenu label="Más">
+                            {canSelect ? (
+                              <MenuItem onClick={() => openFactura(row)}>
+                                <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                                Emitir factura
+                              </MenuItem>
+                            ) : null}
+                            <MenuItem onClick={() => printSaleTicket(row)}>
+                              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                              Imprimir ticket interno
+                            </MenuItem>
+                          </MoreMenu>
                         </div>
                       </div>
                       {doc?.errorMessage ? (
@@ -952,6 +1038,7 @@ function VentasTab({ canEmit }: { canEmit: boolean }): React.JSX.Element {
 
 function DocumentosTab({ canEmit }: { canEmit: boolean }): React.JSX.Element {
   const queryClient = useQueryClient();
+  const userSettings = useAuthStore((state) => state.user?.settings);
   const today = limaToday();
   const [from, setFrom] = useState(addDays(today, -30));
   const [to, setTo] = useState(today);
@@ -1021,6 +1108,15 @@ function DocumentosTab({ canEmit }: { canEmit: boolean }): React.JSX.Element {
     try {
       const file = await downloadFile(`/comprobantes/${doc.id}/pdf`, `${doc.fullNumber}.pdf`);
       openBlob(file.blob);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
+
+  const printDocumentTicket = async (doc: BillingDocumentSummary): Promise<void> => {
+    try {
+      const detail = await api<BillingDocumentResponse>(`/comprobantes/${doc.id}`);
+      printInternalTicket(documentTicketData(detail), userSettings ?? {});
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -1178,6 +1274,10 @@ function DocumentosTab({ canEmit }: { canEmit: boolean }): React.JSX.Element {
                           Ver detalle
                         </Button>
                         <MoreMenu label="Más">
+                          <MenuItem onClick={() => void printDocumentTicket(doc)}>
+                            <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                            Imprimir ticket interno
+                          </MenuItem>
                           <MenuItem onClick={() => void downloadXml(doc)}>
                             <Download className="h-3.5 w-3.5" aria-hidden="true" />
                             Descargar XML

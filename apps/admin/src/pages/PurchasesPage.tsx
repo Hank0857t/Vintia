@@ -586,9 +586,13 @@ export function PurchasesPage(): React.JSX.Element {
                 id="purchase-document"
                 value={documentNumber}
                 maxLength={60}
-                placeholder="Factura, boleta o guía"
+                placeholder="Factura, boleta o guía (ej. FF03 - 7434)"
                 onChange={(event) => setDocumentNumber(event.target.value)}
               />
+              <p className="mt-1 text-[11px] text-muted">
+                Si ya existe una compra recibida con este documento y proveedor, los productos se
+                acumulan en ese mismo registro.
+              </p>
             </Field>
             <Field label="Notas (opcional)" htmlFor="purchase-notes">
               <Input

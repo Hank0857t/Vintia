@@ -27,6 +27,7 @@ import {
 } from '../components/ProductOptionsDialog';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
+import { cn } from '../lib/cn';
 import { formatDateTime, formatQty, formatQtyExact, parseQty, roundQty } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
 import { printInternalTicket, type TicketData, type TicketPayment } from '../lib/ticket';
@@ -77,7 +78,12 @@ interface SaleVariant {
   productId: number;
   presentationId: number | null;
   name: string;
-  detail: string;
+  brandName: string | null;
+  categoryName: string;
+  imageUrl: string | null;
+  unit: string;
+  presentationDetail: string | null;
+  searchText: string;
   price: string;
   stock: number;
   factor: number;
@@ -283,12 +289,19 @@ export function MostradorPage(): React.JSX.Element {
     const products = productsQuery.data?.items ?? [];
     return products.flatMap((product) => {
       const baseStock = Number(product.stock.quantity);
+      const brandName = product.brand?.name ?? null;
+      const categoryName = product.category.name;
       const base: SaleVariant = {
         key: `${product.id}:0`,
         productId: product.id,
         presentationId: null,
         name: product.name,
-        detail: product.category.name,
+        brandName,
+        categoryName,
+        imageUrl: product.imageUrl,
+        unit: product.unit,
+        presentationDetail: null,
+        searchText: `${product.name} ${brandName ?? ''} ${categoryName} ${product.sku ?? ''} ${product.barcode ?? ''}`,
         price: product.takeawayPrice,
         stock: roundQty(baseStock),
         factor: 1,
@@ -310,7 +323,12 @@ export function MostradorPage(): React.JSX.Element {
             productId: product.id,
             presentationId: presentation.id,
             name: `${product.name} (${presentation.name})`,
-            detail: `${formatQty(factor)} ${product.unit}`,
+            brandName,
+            categoryName,
+            imageUrl: product.imageUrl,
+            unit: product.unit,
+            presentationDetail: `${formatQty(factor)} ${product.unit}`,
+            searchText: `${product.name} ${presentation.name} ${brandName ?? ''} ${categoryName} ${product.sku ?? ''} ${product.barcode ?? ''}`,
             price: presentation.takeawayPrice,
             stock: roundQty(baseStock / factor),
             factor,
@@ -332,9 +350,7 @@ export function MostradorPage(): React.JSX.Element {
   const filteredVariants = useMemo(() => {
     const term = search.trim().toLowerCase();
     if (!term) return variants;
-    return variants.filter((variant) =>
-      `${variant.name} ${variant.detail}`.toLowerCase().includes(term),
-    );
+    return variants.filter((variant) => variant.searchText.toLowerCase().includes(term));
   }, [variants, search]);
 
   const subtotal = round2(lines.reduce((sum, line) => sum + linePreviewTotal(line), 0));
@@ -729,7 +745,7 @@ export function MostradorPage(): React.JSX.Element {
               />
               <Input
                 aria-label="Buscar producto para mostrador"
-                placeholder="Buscar producto..."
+                placeholder="Buscar por nombre, marca o categoría…"
                 value={search}
                 className="h-10 pl-9"
                 onChange={(event) => setSearch(event.target.value)}
@@ -751,7 +767,7 @@ export function MostradorPage(): React.JSX.Element {
             />
           ) : null}
           {filteredVariants.length > 0 ? (
-            <div data-tour="mostrador-products" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <div data-tour="mostrador-products" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {filteredVariants.map((variant) => {
                 const inCart = lines.find((line) => line.key === variant.key);
                 const soldOut = variant.stock <= 0;
@@ -762,25 +778,70 @@ export function MostradorPage(): React.JSX.Element {
                     type="button"
                     disabled={soldOut || maxed}
                     onClick={() => addVariant(variant)}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface p-3 text-left transition-colors hover:border-accent/50 hover:bg-panel/40 disabled:cursor-not-allowed disabled:opacity-45"
+                    className={cn(
+                      'group relative flex items-stretch gap-3 rounded-2xl border border-line bg-surface p-3 text-left transition-all duration-200 hover:border-accent/50 hover:bg-panel/30 disabled:cursor-not-allowed disabled:opacity-55',
+                      inCart && 'border-accent/60 bg-accent/[0.04]',
+                    )}
                   >
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium text-ink">
-                        {variant.name}
+                    <span className="relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-line bg-canvas">
+                      <span
+                        className="font-display text-xl leading-none text-muted"
+                        aria-hidden="true"
+                      >
+                        {(variant.name.trim().slice(0, 1) || 'P').toUpperCase()}
                       </span>
-                      <span className="mt-0.5 block truncate text-[11px] text-muted">
-                        {variant.detail} · Stock {formatQty(variant.stock)}
-                      </span>
-                    </span>
-                    <span className="shrink-0 text-right">
-                      <span className="block font-mono text-sm font-semibold text-ink">
-                        S/ {variant.price}
-                      </span>
+                      {variant.imageUrl ? (
+                        <img
+                          src={variant.imageUrl}
+                          alt=""
+                          loading="lazy"
+                          onError={(event) => {
+                            event.currentTarget.style.display = 'none';
+                          }}
+                          className="absolute inset-0 h-full w-full object-cover"
+                        />
+                      ) : null}
+                      {soldOut ? (
+                        <span className="absolute inset-0 flex items-center justify-center bg-black/60 text-[9px] font-bold uppercase tracking-wide text-white">
+                          Agotado
+                        </span>
+                      ) : null}
                       {inCart ? (
-                        <span className="mt-0.5 block text-[10px] font-semibold text-accent">
+                        <span className="absolute right-1 top-1 rounded-full bg-accent px-1.5 py-0.5 text-[9px] font-bold leading-none text-accent-ink shadow-sm">
                           x{formatQty(inCart.quantity)}
                         </span>
                       ) : null}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col justify-between py-0.5">
+                      <span className="min-w-0">
+                        <span className="line-clamp-2 text-sm font-semibold leading-snug text-ink">
+                          {variant.name}
+                        </span>
+                        <span className="mt-0.5 block truncate text-[11px] text-muted">
+                          {variant.brandName ?? 'Sin marca'} · {variant.categoryName}
+                        </span>
+                      </span>
+                      <span className="mt-2 flex items-end justify-between gap-2">
+                        <span className="min-w-0">
+                          <span className="block text-[10px] font-semibold uppercase tracking-wide text-muted">
+                            Stock
+                          </span>
+                          <span
+                            className={cn(
+                              'font-mono block text-xs font-semibold',
+                              soldOut ? 'text-[var(--color-danger)]' : 'text-ink',
+                            )}
+                          >
+                            {formatQty(variant.stock)}{' '}
+                            <span className="font-sans text-[10px] font-normal text-muted">
+                              {variant.presentationDetail ?? variant.unit}
+                            </span>
+                          </span>
+                        </span>
+                        <span className="font-mono shrink-0 text-sm font-semibold tabular-nums text-ink">
+                          S/ {variant.price}
+                        </span>
+                      </span>
                     </span>
                   </button>
                 );

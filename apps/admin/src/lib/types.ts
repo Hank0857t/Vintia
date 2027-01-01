@@ -175,6 +175,14 @@ export interface BillingSaleRow {
     quantity: number;
     lineTotal: string;
   }>;
+  saleItems: Array<{
+    id: number;
+    productName: string;
+    presentationName: string | null;
+    quantity: number;
+    unitPrice: string;
+    lineTotal: string;
+  }>;
   payments: Array<{ id: number; method: PaymentMethod; amount: string; createdAt: string }>;
   customer: { id: number; documentType: DocumentType; documentNumber: string; name: string } | null;
   billingDocument: BillingDocumentSummary | null;

@@ -5,6 +5,7 @@ import {
   CalendarClock,
   Info,
   LockKeyhole,
+  Printer,
   RefreshCw,
   TrendingDown,
   TrendingUp,
@@ -33,8 +34,10 @@ import {
   Select,
 } from '../components/ui';
 import { api, errorMessage, newIdempotencyKey } from '../lib/api';
+import { useAuthStore } from '../lib/auth-store';
 import { formatDateTime, formatQty, formatTime } from '../lib/format';
 import { usePermissions } from '../lib/permissions';
+import { printInternalTicket, type TicketData, type TicketPayment } from '../lib/ticket';
 import type {
   CashCurrentResponse,
   CashMovementDetailResponse,
@@ -63,12 +66,57 @@ function paymentMethodLabel(method: PaymentMethod): string {
 function saleDetailTitle(sale: CashMovementSaleDetailResponse): string {
   if (sale.kind === 'MOSTRADOR') return `Venta de mostrador #${sale.checkId}`;
   if (sale.kind === 'FIADO') return `Abono de deuda · ${sale.checkLabel}`;
-  return `Mesa ${sale.tableNumber ?? '—'} · ${sale.checkLabel}`;
+  return `Mesa ${sale.tableNumber ?? '-'} · ${sale.checkLabel}`;
+}
+
+function movementTicketData(detail: CashMovementDetailResponse): TicketData | null {
+  const sale = detail.sale;
+  if (!sale) return null;
+  const movement = detail.movement;
+  const kindLabel =
+    sale.kind === 'MOSTRADOR' ? 'Mostrador' : sale.kind === 'FIADO' ? 'Abono fiado' : 'Mesa';
+  const reference =
+    sale.kind === 'MOSTRADOR'
+      ? `Venta #${sale.checkId}`
+      : sale.kind === 'FIADO'
+        ? sale.checkLabel
+        : [sale.tableNumber ? `Mesa ${sale.tableNumber}` : null, sale.checkLabel]
+            .filter(Boolean)
+            .join(' · ');
+  const payments: TicketPayment[] = movement.payment
+    ? [
+        {
+          label: paymentMethodLabel(movement.payment.method),
+          amount: sale.paymentAmount,
+          reference: movement.payment.reference,
+        },
+      ]
+    : [];
+  return {
+    kindLabel,
+    reference,
+    dateText: formatDateTime(movement.createdAt),
+    items: sale.items.map((line) => ({
+      name: line.label,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice ?? undefined,
+      discountAmount: Number(line.discountTotal) > 0 ? line.discountTotal : undefined,
+      lineTotal: line.lineTotal,
+      notes:
+        [line.optionsLabel, line.notes ? `Nota: ${line.notes}` : null]
+          .filter(Boolean)
+          .join(' · ') || undefined,
+    })),
+    total: sale.total,
+    payments,
+    footer: 'Ticket interno · No es comprobante de pago',
+  };
 }
 
 export function CashPage(): React.JSX.Element {
   const queryClient = useQueryClient();
   const { can } = usePermissions();
+  const userSettings = useAuthStore((state) => state.user?.settings);
   const canView = can(PERMISSIONS.caja.movimientos.ver);
   const canOpen = can(PERMISSIONS.caja.apertura.ejecutar);
   const canClose = can(PERMISSIONS.caja.cierre.ejecutar);
@@ -132,6 +180,21 @@ export function CashPage(): React.JSX.Element {
     },
     enabled: canView && detailMovementId !== null,
   });
+
+  const printDetailTicket = (): void => {
+    const detail = detailQuery.data;
+    if (!detail) return;
+    const ticket = movementTicketData(detail);
+    if (!ticket) {
+      toast.info('Este movimiento no tiene una venta con productos para imprimir.');
+      return;
+    }
+    try {
+      printInternalTicket(ticket, userSettings ?? {});
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  };
   const historyHasFilters = Boolean(historyFrom || historyTo || historyType || historyRegister);
   const historyTotal = historyQuery.data?.total ?? 0;
   const historyTotalPages = Math.max(1, Math.ceil(historyTotal / historyPageSize));
@@ -801,9 +864,17 @@ export function CashPage(): React.JSX.Element {
         }
         wide
         footer={
-          <Button variant="secondary" onClick={() => setDetailMovement(null)}>
-            Cerrar
-          </Button>
+          <>
+            {detailQuery.data?.sale ? (
+              <Button variant="secondary" onClick={printDetailTicket}>
+                <Printer className="h-4 w-4" aria-hidden="true" />
+                Imprimir ticket interno
+              </Button>
+            ) : null}
+            <Button variant="secondary" onClick={() => setDetailMovement(null)}>
+              Cerrar
+            </Button>
+          </>
         }
       >
         {detailQuery.isLoading ? <LoadingBlock label="Cargando detalle…" /> : null}

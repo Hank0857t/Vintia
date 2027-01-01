@@ -7837,3 +7837,123 @@ test('comprobantes: precio para llevar configurable solo al emitir el comprobant
   expectStatus(disable, 200);
   assert.equal(disable.body.useTakeawayPriceForBilling, false);
 });
+
+test('compras: mismo documento acumula productos en una sola compra', async () => {
+  const token = state.tokens.admin;
+  const makeProduct = async (name: string): Promise<number> => {
+    const res = await api('/productos', {
+      method: 'POST',
+      token,
+      ip: IP.admin,
+      idem: idem(`purchase-acc-product-${name}`),
+      body: {
+        categoryId: state.categoryId,
+        areaId: state.barraAreaId,
+        name,
+        salePrice: 10,
+        taxAffectation: 'EXONERADO',
+        initialStock: 0,
+      },
+    });
+    expectStatus(res, 201);
+    return res.body.id as number;
+  };
+  const productA = await makeProduct('Biz Compra Acumulada A');
+  const productB = await makeProduct('Biz Compra Acumulada B');
+
+  const first = await api('/compras', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('purchase-acc-1'),
+    body: {
+      supplierId: state.supplierId,
+      documentNumber: 'FF03 - 7434',
+      items: [{ productId: productA, quantity: 2, unitCost: 10 }],
+    },
+  });
+  expectStatus(first, 201);
+  assert.equal(first.body.documentNumber, 'FF03-7434');
+  assert.equal(first.body.total, '20.00');
+  assert.equal(first.body.items.length, 1);
+  assert.equal(await stockOf(productA), '2.000');
+  const purchaseId = first.body.id as number;
+
+  const second = await api('/compras', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('purchase-acc-2'),
+    body: {
+      supplierId: state.supplierId,
+      documentNumber: 'ff03-7434',
+      items: [{ productId: productB, quantity: 3, unitCost: 5 }],
+    },
+  });
+  expectStatus(second, 201);
+  assert.equal(second.body.id, purchaseId);
+  assert.equal(second.body.documentNumber, 'FF03-7434');
+  assert.equal(second.body.total, '35.00');
+  assert.equal(second.body.items.length, 2);
+  assert.equal(await stockOf(productB), '3.000');
+
+  const third = await api('/compras', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('purchase-acc-3'),
+    body: {
+      supplierId: state.supplierId,
+      documentNumber: 'FF03 - 7434',
+      items: [{ productId: productA, quantity: 4, unitCost: 10 }],
+    },
+  });
+  expectStatus(third, 201);
+  assert.equal(third.body.id, purchaseId);
+  assert.equal(third.body.total, '75.00');
+  assert.equal(third.body.items.length, 2);
+  const itemA = (third.body.items as Array<{ productId: number; quantity: string; subtotal: string }>).find(
+    (item) => item.productId === productA,
+  );
+  assert.equal(itemA?.quantity, '6.000');
+  assert.equal(itemA?.subtotal, '60.00');
+  assert.equal(await stockOf(productA), '6.000');
+  assert.equal(
+    await prisma.purchase.count({
+      where: { branchId: state.branchId, documentNumber: 'FF03-7434', status: 'RECIBIDA' },
+    }),
+    1,
+  );
+  assert.equal(await auditCount('purchase.created', purchaseId), 1);
+  assert.equal(await auditCount('purchase.updated', purchaseId), 2);
+  assert.equal(
+    await prisma.inventoryMovement.count({ where: { purchaseId, type: 'COMPRA' } }),
+    3,
+  );
+
+  const annul = await api(`/compras/${purchaseId}/anular`, {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('purchase-acc-annul'),
+    body: { reason: 'Prueba de anulacion acumulada' },
+  });
+  expectStatus(annul, 200);
+  assert.equal(annul.body.status, 'ANULADA');
+  assert.equal(await stockOf(productA), '0.000');
+  assert.equal(await stockOf(productB), '0.000');
+
+  const afterAnnul = await api('/compras', {
+    method: 'POST',
+    token,
+    ip: IP.admin,
+    idem: idem('purchase-acc-after-annul'),
+    body: {
+      supplierId: state.supplierId,
+      documentNumber: 'FF03 - 7434',
+      items: [{ productId: productA, quantity: 1, unitCost: 10 }],
+    },
+  });
+  expectStatus(afterAnnul, 201);
+  assert.notEqual(afterAnnul.body.id, purchaseId);
+});
